@@ -397,6 +397,11 @@ export const en: TranslationSchema = {
       discordRpcDesc: 'Choose how your playback activity is displayed in Discord.',
       discordModeListening: 'Music Mode (Listening status with progress bar)',
       discordModePlaying: 'Game Mode (App icon in voice channels)',
+      obsOverlay: 'OBS Studio Overlay (Now Playing)',
+      obsOverlayDesc: 'Local microserver to display the currently playing track in your stream on port 19847.',
+      obsOverlayCopyUrl: 'Copy URL',
+      obsOverlayCopied: 'Copied!',
+      obsOverlayHelp: 'In OBS, add a "Browser" source, paste this URL, and set dimensions to 460 × 120.',
     },
     startup: {
       sectionTitle: 'Startup and Window Behaviour',

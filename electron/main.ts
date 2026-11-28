@@ -21,6 +21,7 @@ import authService from './services/authService.js';
 import cloudSyncService from './services/cloudSyncService.js';
 import updateService from './services/updateService.js';
 import discordRpc from './services/discordRpcService.js';
+import obsOverlayService from './services/obsOverlayService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -308,12 +309,36 @@ ipcMain.handle('music:search-playlists', async (_event, { query, source }: { que
 
 ipcMain.handle('discord:update-presence', async (_event, payload: any) => {
   discordRpc.updatePresence(payload);
+  obsOverlayService.updateState(payload);
   return true;
 });
 
 ipcMain.handle('discord:clear-presence', async () => {
   discordRpc.clearPresence();
+  obsOverlayService.updateState({ isPlaying: false });
   return true;
+});
+
+ipcMain.handle('obs:update-state', async (_event, payload: any) => {
+  obsOverlayService.updateState(payload);
+  return true;
+});
+
+ipcMain.handle('obs:set-enabled', async (_event, { enabled }: { enabled: boolean }) => {
+  if (enabled) {
+    obsOverlayService.start();
+  } else {
+    obsOverlayService.stop();
+  }
+  return true;
+});
+
+ipcMain.handle('obs:get-status', async () => {
+  return {
+    enabled: obsOverlayService.isRunning(),
+    port: 19847,
+    url: 'http://localhost:19847'
+  };
 });
 
 ipcMain.handle('music:get-playlist-tracks', async (_event, { id, source }: { id: string; source: 'YT' | 'SC' }) => {
@@ -1359,6 +1384,7 @@ app.whenReady().then(() => {
   });
 
   createWindow();
+  obsOverlayService.start();
 
   if (closeToTray) {
     createTray();
@@ -1398,6 +1424,7 @@ app.on('before-quit', () => {
 });
 
 app.on('will-quit', () => {
+  obsOverlayService.stop();
   discordRpc.destroy();
   globalShortcut.unregisterAll();
 });

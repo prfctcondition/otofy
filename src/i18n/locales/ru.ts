@@ -397,6 +397,11 @@ export const ru: TranslationSchema = {
       discordRpcDesc: 'Выберите, как активность воспроизведения отображается в Discord.',
       discordModeListening: 'Музыкальный режим (Статус «Слушает» со строкой прослушивания)',
       discordModePlaying: 'Игровой режим (Иконка приложения в голосовых каналах)',
+      obsOverlay: 'Оверлей для OBS Studio (Now Playing)',
+      obsOverlayDesc: 'Локальный микросервер для отображения играющего трека в стриме на порту 19847.',
+      obsOverlayCopyUrl: 'Скопировать URL',
+      obsOverlayCopied: 'Скопировано!',
+      obsOverlayHelp: 'В OBS добавьте источник «Браузер», вставьте эту ссылку и укажите размер 460 × 120.',
     },
     startup: {
       sectionTitle: 'Запуск и поведение окна',

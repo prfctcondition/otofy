@@ -356,6 +356,8 @@ declare global {
       searchMusic: (query: string, source?: SearchSourceFilter) => Promise<UnifiedSearchResponse | SearchResult[]>;
       updateDiscordPresence?: (payload: any) => Promise<boolean>;
       clearDiscordPresence?: () => Promise<boolean>;
+      setObsOverlayEnabled?: (enabled: boolean) => Promise<boolean>;
+      getObsOverlayStatus?: () => Promise<{ enabled: boolean; port: number; url: string }>;
       searchPlaylists?: (query: string, source?: SearchSourceFilter) => Promise<SearchPlaylistResult[]>;
       getPlaylistTracks?: (payload: { id: string; source: 'YT' | 'SC' }) => Promise<{
         title: string;

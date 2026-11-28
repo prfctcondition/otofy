@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Otofy OBS Now Playing Overlay</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="otofy-card" id="otofy-card">
+    <div class="card-inner">
+      <div class="dither-strip-50"></div>
+      
+      <div class="art-box">
+        <div class="art-frame">
+          <canvas id="art-canvas" class="art-canvas" width="74" height="74"></canvas>
+        </div>
+      </div>
+
+      <div class="meta-section">
+        <div class="tag-line">
+          <span class="cyber-tag" id="cyber-tag">NOW PLAYING // 再生中</span>
+          <span class="status-badge" id="status-badge">STANDBY</span>
+        </div>
+
+        <div class="title-row" id="title-container">
+          <span class="track-title" id="track-title">STANDBY</span>
+        </div>
+
+        <div class="track-artist" id="track-artist">WAITING FOR AUDIO</div>
+
+        <div class="vis-row">
+          <span class="time-num" id="time-current">00:00</span>
+          <div class="eq-container" id="eq-container">
+            <div class="eq-bar"></div>
+            <div class="eq-bar"></div>
+            <div class="eq-bar"></div>
+            <div class="eq-bar"></div>
+            <div class="eq-bar"></div>
+            <div class="eq-bar"></div>
+            <div class="eq-bar"></div>
+            <div class="eq-bar"></div>
+            <div class="eq-bar"></div>
+            <div class="eq-bar"></div>
+            <div class="eq-bar"></div>
+            <div class="eq-bar"></div>
+            <div class="eq-bar"></div>
+            <div class="eq-bar"></div>
+            <div class="eq-bar"></div>
+            <div class="eq-bar"></div>
+            <div class="eq-bar"></div>
+            <div class="eq-bar"></div>
+          </div>
+          <span class="time-num" id="time-total">00:00</span>
+        </div>
+
+        <div class="progress-row">
+          <canvas id="progress-canvas" class="progress-canvas" width="310" height="7"></canvas>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./dither.js"></script>
+  <script src="./overlay.js"></script>
+</body>
+</html>

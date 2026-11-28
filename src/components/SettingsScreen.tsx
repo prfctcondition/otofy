@@ -25,6 +25,7 @@ import {
   Moon,
   Upload,
   Download,
+  Copy,
 } from 'lucide-react';
 import { useSettingsStore, StreamingQuality, AutoLaunchMode } from '../store/settingsStore';
 import { usePlayerStore } from '../store/playerStore';
@@ -57,9 +58,16 @@ export const SettingsScreen: React.FC = () => {
   const [isDownloadingUpdate, setIsDownloadingUpdate] = useState<boolean>(false);
   const [updateProgress, setUpdateProgress] = useState<{ percent: number; transferred: number; total: number } | null>(null);
   const [appVersion, setAppVersion] = useState<string>(
-    typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.7'
+    typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.2.9'
   );
   const [isExportingBackup, setIsExportingBackup] = useState<boolean>(false);
+  const [copiedObsUrl, setCopiedObsUrl] = useState<boolean>(false);
+
+  const handleCopyObsUrl = () => {
+    navigator.clipboard.writeText('http://localhost:19847');
+    setCopiedObsUrl(true);
+    setTimeout(() => setCopiedObsUrl(false), 2000);
+  };
 
   // Fetch cache size and audio output devices
   useEffect(() => {
@@ -675,6 +683,84 @@ export const SettingsScreen: React.FC = () => {
                   {t.settings?.playback?.discordModePlaying || 'Game Mode (App icon in voice channels)'}
                 </option>
               </select>
+            </div>
+
+            <div className="pt-4 border-t border-black/5 dark:border-white/5 space-y-3">
+              <div className="flex items-center justify-between gap-4">
+                <div className="max-w-xl">
+                  <span className="text-sm font-semibold block">
+                    {t.settings?.playback?.obsOverlay || 'OBS Studio Overlay (Now Playing)'}
+                  </span>
+                  <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
+                    {t.settings?.playback?.obsOverlayDesc || 'Local microserver to display the currently playing track in your stream on port 19847.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  id="toggle-obs-overlay-btn"
+                  onClick={() => settings.setObsOverlayEnabled(settings.obsOverlayEnabled === false)}
+                  className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer shrink-0 ${
+                    settings.obsOverlayEnabled !== false ? 'bg-[#142347] dark:bg-white' : 'bg-slate-300 dark:bg-white/20'
+                  }`}
+                >
+                  <div
+                    className={`w-5 h-5 rounded-full transition-transform transform shadow-sm ${
+                      settings.obsOverlayEnabled !== false ? 'translate-x-6 bg-white dark:bg-black' : 'translate-x-0.5 bg-white dark:bg-zinc-300'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {settings.obsOverlayEnabled !== false && (
+                <div className="bg-black/[0.03] dark:bg-white/[0.04] border border-black/5 dark:border-white/10 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-pulse flex-shrink-0" />
+                    <code className="text-xs font-mono bg-black/5 dark:bg-white/10 px-2 py-1 rounded text-neutral-800 dark:text-neutral-200 select-all">
+                      http://localhost:19847
+                    </code>
+                    <span className="text-[11px] text-[#64748B] dark:text-white/50 hidden md:inline truncate">
+                      {t.settings?.playback?.obsOverlayHelp || 'In OBS, add a "Browser" source (460 × 120).'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleCopyObsUrl}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-white/10 hover:bg-black/5 dark:hover:bg-white/15 border border-black/10 dark:border-white/15 rounded-lg text-xs font-medium transition-colors shadow-xs"
+                    >
+                      {copiedObsUrl ? (
+                        <>
+                          <Check size={14} className="text-emerald-500" />
+                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                            {t.settings?.playback?.obsOverlayCopied || 'Copied!'}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy size={14} />
+                          <span>{t.settings?.playback?.obsOverlayCopyUrl || 'Copy URL'}</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (window.electronAPI?.openExternal) {
+                          window.electronAPI.openExternal('http://localhost:19847');
+                        } else {
+                          window.open('http://localhost:19847', '_blank');
+                        }
+                      }}
+                      className="p-1.5 text-[#64748B] dark:text-white/60 hover:text-black dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 rounded-lg transition-colors"
+                      title="Open in browser"
+                    >
+                      <ExternalLink size={15} />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </section>

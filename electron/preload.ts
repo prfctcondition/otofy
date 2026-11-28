@@ -9,6 +9,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('discord:update-presence', payload),
   clearDiscordPresence: () =>
     ipcRenderer.invoke('discord:clear-presence'),
+  setObsOverlayEnabled: (enabled: boolean) =>
+    ipcRenderer.invoke('obs:set-enabled', { enabled }),
+  getObsOverlayStatus: () =>
+    ipcRenderer.invoke('obs:get-status'),
   getArtistDetails: (artistName: string, source?: 'YT' | 'SC', browseId?: string) =>
     ipcRenderer.invoke('music:get-artist-details', { artistName, source, browseId }),
   getArtistFullTracks: (channelId: string, artistName?: string) =>

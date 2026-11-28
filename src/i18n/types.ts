@@ -300,6 +300,11 @@ export interface TranslationSchema {
       discordRpcDesc?: string;
       discordModeListening?: string;
       discordModePlaying?: string;
+      obsOverlay?: string;
+      obsOverlayDesc?: string;
+      obsOverlayCopyUrl?: string;
+      obsOverlayCopied?: string;
+      obsOverlayHelp?: string;
     };
     startup: {
       sectionTitle: string;

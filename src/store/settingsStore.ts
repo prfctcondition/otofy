@@ -40,7 +40,8 @@ export interface SettingsState {
 
   // 6. System / Performance
   hardwareAcceleration: boolean;
-  discordPresenceMode: 'listening' | 'listening';
+  discordPresenceMode: 'listening' | 'playing';
+  obsOverlayEnabled: boolean;
 
   // 7. Localization
   language: SupportedLanguage;
@@ -65,7 +66,8 @@ export interface SettingsState {
   setCloseToTray: (closeToTray: boolean) => Promise<void>;
   setDownloadsPath: (downloadsPath: string) => void;
   setHardwareAcceleration: (hardwareAcceleration: boolean) => Promise<void>;
-  setDiscordPresenceMode: (discordPresenceMode: 'listening' | 'listening') => void;
+  setDiscordPresenceMode: (discordPresenceMode: 'listening' | 'playing') => void;
+  setObsOverlayEnabled: (enabled: boolean) => Promise<void>;
   setLanguage: (language: SupportedLanguage) => void;
   setOnboardingCompleted: (completed: boolean) => void;
   setFavoriteArtists: (artists: string[], avatars?: Record<string, string>) => void;
@@ -92,6 +94,7 @@ export const useSettingsStore = create<SettingsState>()(
       downloadsPath: '',
       hardwareAcceleration: true,
       discordPresenceMode: 'listening',
+      obsOverlayEnabled: true,
       language: getInitialLanguage(),
       onboardingCompleted: false,
       favoriteArtists: [],
@@ -172,6 +175,13 @@ export const useSettingsStore = create<SettingsState>()(
       setDownloadsPath: (downloadsPath) => set({ downloadsPath }),
       setDiscordPresenceMode: (discordPresenceMode) => set({ discordPresenceMode }),
 
+      setObsOverlayEnabled: async (obsOverlayEnabled) => {
+        set({ obsOverlayEnabled });
+        if (typeof window !== 'undefined' && window.electronAPI?.setObsOverlayEnabled) {
+          await window.electronAPI.setObsOverlayEnabled(obsOverlayEnabled).catch(() => {});
+        }
+      },
+
       setHardwareAcceleration: async (hardwareAcceleration) => {
         set({ hardwareAcceleration });
         if (window.electronAPI?.setHardwareAcceleration) {
@@ -210,6 +220,10 @@ export const useSettingsStore = create<SettingsState>()(
           }
         } catch (err) {
           console.warn('[SettingsStore] Failed to initialize from system:', err);
+        }
+
+        if (window.electronAPI?.setObsOverlayEnabled) {
+          window.electronAPI.setObsOverlayEnabled(state.obsOverlayEnabled !== false).catch(() => {});
         }
       },
     }),
