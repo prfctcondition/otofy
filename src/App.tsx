@@ -287,9 +287,10 @@ export default function App() {
 
   const handleLoadMoreArtistTracks = async () => {
     if (isLoadingMoreTracks) return;
-    const viewing = libraryStore.viewingPlaylist;
+    const currentLib = useLibraryStore.getState();
+    const viewing = currentLib.viewingPlaylist;
     if (!viewing || viewing.type !== 'Artist') return;
-    const channelId = libraryStore.currentArtistDetails?.channelId || libraryStore.currentArtistDetails?.browseId;
+    const channelId = currentLib.currentArtistDetails?.channelId || currentLib.currentArtistDetails?.browseId;
     if (!channelId) return;
 
     setIsLoadingMoreTracks(true);
@@ -305,7 +306,8 @@ export default function App() {
       }
 
       if (fullResults && fullResults.length > 0) {
-        const currentTracks = libraryStore.currentPlaylistTracks;
+        const freshState = useLibraryStore.getState();
+        const currentTracks = freshState.currentPlaylistTracks;
         const existingIds = new Set(currentTracks.map((t) => t.sourceId || t.id));
         const canonicalIndexMap = new Map<string, number>();
 
@@ -391,21 +393,22 @@ export default function App() {
           await repo.putTracks(newTracks);
         }
         await repo.putTracks(updatedCurrentTracks);
-        const currentDetails = libraryStore.currentArtistDetails;
+        const latestState = useLibraryStore.getState();
+        const currentDetails = latestState.currentArtistDetails;
         const releaseCount = (currentDetails?.albums?.length || 0) + (currentDetails?.singles?.length || 0);
         const subs = currentDetails?.subscribers;
         const updatedSubtitle = `${combined.length} Official Songs${subs ? ` • ${subs}` : ''}${releaseCount > 0 ? ` • ${releaseCount} Releases` : ''}`;
 
-            useLibraryStore.setState({
-              currentPlaylistTracks: combined,
-              viewingPlaylist: libraryStore.viewingPlaylist
-                ? {
-                    ...libraryStore.viewingPlaylist,
-                    creator: updatedSubtitle,
-                    songCount: combined.length,
-                  }
-                : null,
-            });
+        useLibraryStore.setState({
+          currentPlaylistTracks: combined,
+          viewingPlaylist: latestState.viewingPlaylist
+            ? {
+                ...latestState.viewingPlaylist,
+                creator: updatedSubtitle,
+                songCount: combined.length,
+              }
+            : null,
+        });
 
             // If user is actively playing from this artist, append newly loaded discography tracks to player queue
             const currentPlayerState = usePlayerStore.getState();
@@ -966,11 +969,8 @@ export default function App() {
               details.avatarUrl = details.topTracks[0].artworkUrl;
             }
             detailsResult = details;
-            const moreTracksAvailable = Boolean(details.hasMore || (details.topTracks && details.topTracks.length > 50));
-            const realTracksCount = details.totalTracksCount || (details.topTracks ? details.topTracks.length : 0);
-            if (details.topTracks && details.topTracks.length > 50) {
-              details.topTracks = details.topTracks.slice(0, 50);
-            }
+            const realTracksCount = Math.max(details.totalTracksCount || 0, details.topTracks ? details.topTracks.length : 0);
+            const moreTracksAvailable = Boolean(details.hasMore);
             setHasMoreTracks(moreTracksAvailable);
             libraryStore.setCurrentArtistDetails(details);
 
@@ -1025,11 +1025,8 @@ export default function App() {
                 details.avatarUrl = details.topTracks[0].artworkUrl;
               }
               detailsResult = details;
-              const moreTracksAvailable = Boolean(details.hasMore || (details.topTracks && details.topTracks.length > 50));
-              const realTracksCount = details.totalTracksCount || (details.topTracks ? details.topTracks.length : 0);
-              if (details.topTracks && details.topTracks.length > 50) {
-                details.topTracks = details.topTracks.slice(0, 50);
-              }
+              const realTracksCount = Math.max(details.totalTracksCount || 0, details.topTracks ? details.topTracks.length : 0);
+              const moreTracksAvailable = Boolean(details.hasMore);
               setHasMoreTracks(moreTracksAvailable);
               libraryStore.setCurrentArtistDetails(details);
               if (details.topTracks && details.topTracks.length > 0) {
@@ -1174,11 +1171,7 @@ export default function App() {
             : undefined),
       });
 
-      if (detailsResult && (detailsResult.hasMore || (detailsResult.topTracks && detailsResult.topTracks.length >= 50))) {
-        setTimeout(() => {
-          handleLoadMoreArtistTracks();
-        }, 250);
-      }
+
     } catch (e) {
       console.warn('[App] handleOpenArtistView error:', e);
     } finally {

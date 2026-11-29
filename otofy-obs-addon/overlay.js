@@ -178,21 +178,37 @@
 
   const STEP_HEIGHTS = [2, 4, 6, 8, 10, 12, 14];
   let eqPhase = 0;
+  let lastEqPacketTime = 0;
 
   setInterval(() => {
-    eqPhase = (eqPhase + 1) % 1000;
-    eqBars.forEach((bar, i) => {
-      if (!isPlaying) {
+    // If live spectrum packets arrived within 150ms, the live SSE stream is driving the bars!
+    if (Date.now() - lastEqPacketTime < 150) {
+      return;
+    }
+
+    if (!isPlaying) {
+      eqBars.forEach((bar) => {
         bar.style.height = '2px';
-        return;
-      }
-      const seed = Math.sin(mul(eqPhase, 0.15) + mul(i, 0.45)) + Math.cos(mul(eqPhase, 0.22) - mul(i, 0.3));
-      const normalized = Math.max(0, Math.min(1, (seed + 2) / 4));
-      const stepIdx = Math.floor(mul(normalized, STEP_HEIGHTS.length));
-      const chosenHeight = STEP_HEIGHTS[Math.min(STEP_HEIGHTS.length - 1, stepIdx)];
-      bar.style.height = chosenHeight + 'px';
-    });
-  }, 65);
+      });
+      return;
+    }
+
+    // Fallback simulation only when demo mode is active
+    if (isDemoExplicit) {
+      eqPhase = (eqPhase + 1) % 1000;
+      eqBars.forEach((bar, i) => {
+        const seed = Math.sin(mul(eqPhase, 0.15) + mul(i, 0.45)) + Math.cos(mul(eqPhase, 0.22) - mul(i, 0.3));
+        const normalized = Math.max(0, Math.min(1, (seed + 2) / 4));
+        const stepIdx = Math.floor(mul(normalized, STEP_HEIGHTS.length));
+        const chosenHeight = STEP_HEIGHTS[Math.min(STEP_HEIGHTS.length - 1, stepIdx)];
+        bar.style.height = chosenHeight + 'px';
+      });
+    } else {
+      eqBars.forEach((bar) => {
+        bar.style.height = '2px';
+      });
+    }
+  }, 50);
 
   setInterval(() => {
     if (!isPlaying || durationSec <= 0) return;
@@ -219,6 +235,20 @@
           updateState(parsed);
         } catch (e) {}
       };
+
+      sse.addEventListener('eq', (evt) => {
+        try {
+          const bars = JSON.parse(evt.data);
+          if (Array.isArray(bars) && bars.length > 0) {
+            lastEqPacketTime = Date.now();
+            bars.forEach((h, idx) => {
+              if (eqBars[idx]) {
+                eqBars[idx].style.height = h + 'px';
+              }
+            });
+          }
+        } catch (e) {}
+      });
 
       sse.onerror = () => {};
     } catch (e) {}

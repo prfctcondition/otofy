@@ -83,6 +83,27 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // 1.5 API: Spectrum stream
+  if (pathname === '/api/spectrum' && req.method === 'POST') {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      try {
+        const bars = JSON.parse(body);
+        const payload = 'event: eq\ndata: ' + JSON.stringify(bars) + '\n\n';
+        for (const client of sseClients) {
+          try { client.write(payload); } catch (err) { sseClients.delete(client); }
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      } catch (e) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Invalid JSON' }));
+      }
+    });
+    return;
+  }
+
   // 2. API: Server-Sent Events stream
   if (pathname === '/api/events') {
     res.writeHead(200, {

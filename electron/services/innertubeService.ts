@@ -1443,7 +1443,7 @@ async function fetchTopSongsPlaylistFromShelf(yt: Innertube, artistPage: any, to
     try {
       let current = playlistShelf;
       let pages = 0;
-      while (current && current.has_continuation && pages < 2) {
+      while (current && current.has_continuation && pages < 15) {
         current = await current.getContinuation();
         if (Array.isArray(current?.contents)) {
           items.push(...current.contents);
@@ -1744,15 +1744,8 @@ export async function getArtist(artistNameOrId: string, fallbackArtistName?: str
     return (originalRank.get(a.id) ?? 0) - (originalRank.get(b.id) ?? 0);
   });
 
-  const totalTracksCount =
-    totalOfficialCount ||
-    (hasMore ? Math.max(topTracks.length, 100) : topTracks.length);
-
-  let initialTopTracks = topTracks;
-  if (initialTopTracks.length > 50) {
-    hasMore = true;
-    initialTopTracks = initialTopTracks.slice(0, 50);
-  }
+  const totalTracksCount = Math.max(totalOfficialCount || 0, topTracks.length);
+  const initialTopTracks = topTracks;
 
   const artistBrowseId = channelId.startsWith('UC') ? channelId : undefined;
   const artistUrl = artistBrowseId ? `https://music.youtube.com/channel/${artistBrowseId}` : undefined;

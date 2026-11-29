@@ -215,25 +215,38 @@ export async function inspectSpotifyPlaylist(urlOrId: string): Promise<SpotifyPl
     };
   });
 
-  // If playlist has 100 tracks in initial embed, paginate to get ALL remaining tracks!
-  if (tracks.length >= 100) {
-    try {
-      const token = await fetchSpotifyToken(playlistId);
-      if (token) {
-        let offset = tracks.length;
-        let total = tracks.length + 1;
-        while (offset < total) {
-          const page = await fetchSpotifyPlaylistContentsGraphQL(playlistId, token, offset, 100);
-          if (page.items.length === 0) break;
-          tracks.push(...page.items);
-          total = page.totalCount || total;
-          offset += page.items.length;
-          if (tracks.length >= total || page.items.length < 100) break;
+  // Fetch full contents via GraphQL when playlist has more tracks than initial embed
+  try {
+    const token = await fetchSpotifyToken(playlistId);
+    if (token) {
+      const firstPage = await fetchSpotifyPlaylistContentsGraphQL(playlistId, token, 0, 100);
+      if (firstPage.totalCount > tracks.length) {
+        const allGraphQLTracks: SpotifyTrackItem[] = [...firstPage.items];
+        const total = firstPage.totalCount;
+        const pageOffsets: number[] = [];
+        for (let off = 100; off < total; off += 100) {
+          pageOffsets.push(off);
+        }
+
+        const BATCH_SIZE = 5;
+        for (let i = 0; i < pageOffsets.length; i += BATCH_SIZE) {
+          const batch = pageOffsets.slice(i, i + BATCH_SIZE);
+          const batchResults = await Promise.all(
+            batch.map((offset) => fetchSpotifyPlaylistContentsGraphQL(playlistId, token, offset, 100))
+          );
+          for (const res of batchResults) {
+            allGraphQLTracks.push(...res.items);
+          }
+        }
+
+        if (allGraphQLTracks.length > tracks.length) {
+          tracks.length = 0;
+          tracks.push(...allGraphQLTracks);
         }
       }
-    } catch (graphQLErr) {
-      console.warn('[spotifyService] GraphQL pagination error:', graphQLErr);
     }
+  } catch (graphQLErr) {
+    console.warn('[spotifyService] GraphQL pagination error:', graphQLErr);
   }
 
   return {

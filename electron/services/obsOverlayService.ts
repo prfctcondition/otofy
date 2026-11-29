@@ -188,6 +188,18 @@ class ObsOverlayService {
     }
   }
 
+  public broadcastSpectrum(bars: number[]): void {
+    if (this.sseClients.size === 0) return;
+    const sseMessage = 'event: eq\ndata: ' + JSON.stringify(bars) + '\n\n';
+    for (const client of this.sseClients) {
+      try {
+        client.write(sseMessage);
+      } catch {
+        this.sseClients.delete(client);
+      }
+    }
+  }
+
   public isRunning(): boolean {
     return this.server !== null;
   }

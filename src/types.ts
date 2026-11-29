@@ -358,6 +358,7 @@ declare global {
       clearDiscordPresence?: () => Promise<boolean>;
       setObsOverlayEnabled?: (enabled: boolean) => Promise<boolean>;
       getObsOverlayStatus?: () => Promise<{ enabled: boolean; port: number; url: string }>;
+      sendObsSpectrum?: (bars: number[]) => void;
       searchPlaylists?: (query: string, source?: SearchSourceFilter) => Promise<SearchPlaylistResult[]>;
       getPlaylistTracks?: (payload: { id: string; source: 'YT' | 'SC' }) => Promise<{
         title: string;

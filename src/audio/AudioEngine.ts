@@ -67,6 +67,7 @@ export class AudioEngine {
 
   private masterGainNode: GainNode | null = null;
   private analyserNode: AnalyserNode | null = null;
+  private visualizerFreqData: Uint8Array | null = null;
   private limiterNode: DynamicsCompressorNode | null = null;
   private eqFilters: BiquadFilterNode[] = [];
   private isInitialized = false;
@@ -211,10 +212,11 @@ export class AudioEngine {
     this.masterGainNode = ctx.createGain();
     this.masterGainNode.gain.value = this.isMuted ? 0 : Math.pow(this.currentVolume, 2.5);
 
-    // 2. Initialize Analyser
+    // 2. Initialize Analyser with fast transient response for bass drops and punchy drums
     this.analyserNode = ctx.createAnalyser();
-    this.analyserNode.fftSize = 128;
-    this.analyserNode.smoothingTimeConstant = 0.8;
+    this.analyserNode.fftSize = 256;
+    this.analyserNode.smoothingTimeConstant = 0.65;
+    this.visualizerFreqData = new Uint8Array(this.analyserNode.frequencyBinCount);
 
     // 3. Initialize Limiter / DynamicsCompressor
     this.limiterNode = ctx.createDynamicsCompressor();
@@ -410,7 +412,7 @@ export class AudioEngine {
     }
 
     if (incoming.gain) {
-      incoming.gain.linearRampToValueAtTime(1.0, now + duration);
+      incoming.gain.gain.linearRampToValueAtTime(1.0, now + duration);
     }
 
     // 3. Switch active deck ID
@@ -670,6 +672,70 @@ export class AudioEngine {
     }
   }
 
+  getVisualizerBars(barCount: number = 18): number[] {
+    const defaultBars = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2];
+    if (!this.analyserNode || !this.isInitialized || !this.visualizerFreqData) {
+      return defaultBars;
+    }
+    this.analyserNode.getByteFrequencyData(this.visualizerFreqData);
+
+    const binRanges = [
+      [0, 0],
+      [1, 1],
+      [2, 2],
+      [3, 3],
+      [4, 4],
+      [5, 6],
+      [7, 8],
+      [9, 11],
+      [12, 15],
+      [16, 20],
+      [21, 27],
+      [28, 36],
+      [37, 47],
+      [48, 60],
+      [61, 75],
+      [76, 92],
+      [93, 110],
+      [111, 127]
+    ];
+
+    const stepHeights = [2, 4, 6, 8, 10, 12, 14];
+    const boostMultipliers = [
+      1.0, 1.0, 1.05, 1.1, 1.15, 1.2, 1.25, 1.3, 1.35,
+      1.4, 1.45, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 2.1
+    ];
+
+    const result: number[] = [];
+    const maxStepsIdx = stepHeights.length - 1;
+
+    for (let i = 0; i < barCount; i++) {
+      const range = binRanges[i] || [i, i];
+      let maxVal = 0;
+      for (let b = range[0]; b <= range[1]; b++) {
+        if (this.visualizerFreqData[b] > maxVal) {
+          maxVal = this.visualizerFreqData[b];
+        }
+      }
+
+      const norm = maxVal / 255;
+      const boost = boostMultipliers[i] || 1.0;
+      const amplified = Math.min(1.0, norm / (1 / boost));
+
+      if (amplified < 0.05) {
+        result.push(2);
+        continue;
+      }
+
+      const punchy = Math.pow(amplified, 0.85);
+      const stepIdx = Math.floor(punchy / (1 / maxStepsIdx));
+      const clampedIdx = Math.max(0, Math.min(maxStepsIdx, stepIdx));
+      result.push(stepHeights[clampedIdx]);
+    }
+
+    return result;
+  }
+
   destroy(): void {
     this.stopAndUnloadDeck(this.deckA);
     this.stopAndUnloadDeck(this.deckB);
@@ -684,6 +750,7 @@ export class AudioEngine {
     this.deckB.gain = null;
     this.masterGainNode = null;
     this.analyserNode = null;
+    this.visualizerFreqData = null;
     this.limiterNode = null;
     this.ctx = null;
   }

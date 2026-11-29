@@ -324,6 +324,10 @@ ipcMain.handle('obs:update-state', async (_event, payload: any) => {
   return true;
 });
 
+ipcMain.on('obs:spectrum', (_event, bars: number[]) => {
+  obsOverlayService.broadcastSpectrum(bars);
+});
+
 ipcMain.handle('obs:set-enabled', async (_event, { enabled }: { enabled: boolean }) => {
   if (enabled) {
     obsOverlayService.start();

@@ -201,12 +201,44 @@ const commitTrackToHistory = async (track: Track | null | undefined) => {
   }
 };
 
+let obsSpectrumTimer: any = null;
+
+const startObsSpectrumLoop = () => {
+  if (obsSpectrumTimer) return;
+  obsSpectrumTimer = setInterval(() => {
+    if (typeof window === 'undefined' || !window.electronAPI?.sendObsSpectrum) return;
+    const isPlaying = usePlayerStore.getState().isPlaying;
+    if (!isPlaying) {
+      stopObsSpectrumLoop();
+      return;
+    }
+    const bars = audioEngine.getVisualizerBars(18);
+    window.electronAPI.sendObsSpectrum(bars);
+  }, 40);
+};
+
+const stopObsSpectrumLoop = () => {
+  if (obsSpectrumTimer) {
+    clearInterval(obsSpectrumTimer);
+    obsSpectrumTimer = null;
+  }
+  if (typeof window !== 'undefined' && window.electronAPI?.sendObsSpectrum) {
+    window.electronAPI.sendObsSpectrum([2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
+  }
+};
+
 const syncDiscordPresence = (
   track: Track | null | undefined,
   isPlaying: boolean,
   currentSec: number,
   durationSec: number
 ) => {
+  if (isPlaying && track) {
+    startObsSpectrumLoop();
+  } else {
+    stopObsSpectrumLoop();
+  }
+
   if (typeof window !== 'undefined' && window.electronAPI?.updateDiscordPresence) {
     if (!track || !isPlaying) {
       window.electronAPI.updateDiscordPresence({ isPlaying: false }).catch(() => {});
