@@ -1646,7 +1646,8 @@ export async function getArtist(artistNameOrId: string, fallbackArtistName?: str
     if (expandedSongs.totalCount) {
       totalOfficialCount = expandedSongs.totalCount;
     }
-    if (expandedSongs.hasMore) {
+    const hasReleases = Boolean(fullAlbums.length > 0 || fullSingles.length > 0);
+    if (expandedSongs.hasMore || (totalOfficialCount && totalOfficialCount > topTracks.length) || hasReleases) {
       hasMore = true;
     }
 

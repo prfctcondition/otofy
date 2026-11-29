@@ -969,8 +969,13 @@ export default function App() {
               details.avatarUrl = details.topTracks[0].artworkUrl;
             }
             detailsResult = details;
+            const hasReleases = Boolean((details.albums && details.albums.length > 0) || (details.singles && details.singles.length > 0));
             const realTracksCount = Math.max(details.totalTracksCount || 0, details.topTracks ? details.topTracks.length : 0);
-            const moreTracksAvailable = Boolean(details.hasMore);
+            const moreTracksAvailable = Boolean(
+              details.hasMore ||
+              (details.totalTracksCount && details.totalTracksCount > (details.topTracks?.length || 0)) ||
+              hasReleases
+            );
             setHasMoreTracks(moreTracksAvailable);
             libraryStore.setCurrentArtistDetails(details);
 
@@ -1025,8 +1030,13 @@ export default function App() {
                 details.avatarUrl = details.topTracks[0].artworkUrl;
               }
               detailsResult = details;
+              const hasReleases = Boolean((details.albums && details.albums.length > 0) || (details.singles && details.singles.length > 0));
               const realTracksCount = Math.max(details.totalTracksCount || 0, details.topTracks ? details.topTracks.length : 0);
-              const moreTracksAvailable = Boolean(details.hasMore);
+              const moreTracksAvailable = Boolean(
+                details.hasMore ||
+                (details.totalTracksCount && details.totalTracksCount > (details.topTracks?.length || 0)) ||
+                hasReleases
+              );
               setHasMoreTracks(moreTracksAvailable);
               libraryStore.setCurrentArtistDetails(details);
               if (details.topTracks && details.topTracks.length > 0) {

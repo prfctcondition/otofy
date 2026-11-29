@@ -1137,12 +1137,12 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
               {isLoadingMoreTracks ? (
                 <>
                   <Loader2 size={14} className="animate-spin" />
-                  <span>Loading remaining tracks...</span>
+                  <span>{t?.common?.loading || 'Loading remaining tracks...'}</span>
                 </>
               ) : (
                 <>
                   <ChevronDown size={14} strokeWidth={2.5} />
-                  <span>Show more tracks</span>
+                  <span>{t?.common?.showMore || 'Show more tracks'}</span>
                 </>
               )}
             </button>
