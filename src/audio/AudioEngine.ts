@@ -212,10 +212,12 @@ export class AudioEngine {
     this.masterGainNode = ctx.createGain();
     this.masterGainNode.gain.value = this.isMuted ? 0 : Math.pow(this.currentVolume, 2.5);
 
-    // 2. Initialize Analyser with fast transient response for bass drops and punchy drums
+    // 2. Initialize Analyser with fast transient response for lively beat bouncing
     this.analyserNode = ctx.createAnalyser();
     this.analyserNode.fftSize = 256;
-    this.analyserNode.smoothingTimeConstant = 0.65;
+    this.analyserNode.smoothingTimeConstant = 0.45;
+    this.analyserNode.minDecibels = -90;
+    this.analyserNode.maxDecibels = -15;
     this.visualizerFreqData = new Uint8Array(this.analyserNode.frequencyBinCount);
 
     // 3. Initialize Limiter / DynamicsCompressor
@@ -690,20 +692,22 @@ export class AudioEngine {
       [9, 11],
       [12, 15],
       [16, 20],
-      [21, 27],
-      [28, 36],
-      [37, 47],
-      [48, 60],
-      [61, 75],
-      [76, 92],
-      [93, 110],
-      [111, 127]
+      [21, 26],
+      [27, 33],
+      [34, 41],
+      [42, 50],
+      [51, 60],
+      [61, 70],
+      [71, 80],
+      [81, 92]
     ];
 
     const stepHeights = [2, 4, 6, 8, 10, 12, 14];
-    const boostMultipliers = [
-      1.0, 1.0, 1.05, 1.1, 1.15, 1.2, 1.25, 1.3, 1.35,
-      1.4, 1.45, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 2.1
+    const bandWeights = [
+      0.88, 0.90, 0.94, 0.98, 1.02,
+      1.06, 1.12, 1.18, 1.24, 1.30,
+      1.36, 1.42, 1.48, 1.54, 1.62,
+      1.70, 1.80, 1.95
     ];
 
     const result: number[] = [];
@@ -711,24 +715,22 @@ export class AudioEngine {
 
     for (let i = 0; i < barCount; i++) {
       const range = binRanges[i] || [i, i];
-      let maxVal = 0;
+      let sum = 0;
+      let count = 0;
       for (let b = range[0]; b <= range[1]; b++) {
-        if (this.visualizerFreqData[b] > maxVal) {
-          maxVal = this.visualizerFreqData[b];
-        }
+        sum += this.visualizerFreqData[b];
+        count++;
       }
+      const avg = sum / Math.max(1, count);
 
-      const norm = maxVal / 255;
-      const boost = boostMultipliers[i] || 1.0;
-      const amplified = Math.min(1.0, norm / (1 / boost));
+      const activeVal = Math.max(0, avg - 25);
+      const weight = bandWeights[i] || 1.0;
+      const amplified = activeVal / (1 / weight);
 
-      if (amplified < 0.05) {
-        result.push(2);
-        continue;
-      }
+      const norm = Math.max(0, Math.min(1.0, amplified / 215));
 
-      const punchy = Math.pow(amplified, 0.85);
-      const stepIdx = Math.floor(punchy / (1 / maxStepsIdx));
+      const shaped = Math.pow(norm, 1.4);
+      const stepIdx = Math.floor(shaped / (1 / maxStepsIdx));
       const clampedIdx = Math.max(0, Math.min(maxStepsIdx, stepIdx));
       result.push(stepHeights[clampedIdx]);
     }
