@@ -576,6 +576,7 @@ const FEATURED_SUBGENRE_IDS = [
   'hyperpop',
   'drift-phonk',
   'hardstyle',
+  'hardtekk',
   'shoegaze',
   'cloud-rap',
   'uk-garage',
@@ -585,6 +586,7 @@ const FEATURED_SUBGENRE_IDS = [
   'lofi',
   'future-bass',
   'techno',
+  'post-punk',
 ] as const;
 
 export const HOME_FEATURED_GENRES: SubgenreFeaturedTile[] = FEATURED_SUBGENRE_IDS.map((id) => {

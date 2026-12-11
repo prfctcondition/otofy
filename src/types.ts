@@ -5,18 +5,6 @@ export type IconType =
   | 'mic' | 'zap' | 'sparkles' | 'flame' | 'heart'
   | 'user' | 'sliders' | 'download' | 'history';
 
-export interface TrackAlternative {
-  id: string;
-  title: string;
-  artist: string;
-  artists?: string[];
-  duration: string;
-  durationSec: number;
-  sourceId: string;
-  artworkUrl?: string;
-  thumbnail?: string;
-}
-
 export interface MoodOrGenreItem {
   id: string;
   title: string;
@@ -51,10 +39,6 @@ export interface Track {
   artworkUrl?: string;
   thumbnail?: string;
   sourceId?: string; // YouTube video ID or SoundCloud track ID
-  unresolved?: boolean;
-  needsMatch?: boolean;
-  alternatives?: TrackAlternative[];
-  originalSpotifyPreview?: string;
   // Canonical identifiers & external references
   releaseDate?: string;
   releaseYear?: string;
@@ -406,13 +390,18 @@ declare global {
           uri?: string;
         }>;
       }>;
-      importAndMatchSpotify?: (payload: { tracks: any[]; playlistTitle: string }) => Promise<Track[]>;
+      importAndMatchSpotify?: (payload: { tracks: any[]; playlistTitle: string }) => Promise<{
+        tracks: Track[];
+        total: number;
+        matchedCount: number;
+        skippedCount: number;
+      }>;
       onSpotifyImportProgress?: (
         callback: (data: {
           current: number;
           total: number;
           matched: number;
-          unresolved: number;
+          skipped: number;
           currentTrackTitle: string;
         }) => void
       ) => () => void;
@@ -444,6 +433,7 @@ declare global {
       isMaximized?: () => Promise<boolean>;
       onWindowState?: (callback: (isMaximized: boolean) => void) => () => void;
       onWindowVisibility?: (callback: (visible: boolean) => void) => () => void;
+      onWindowFocus?: (callback: (focused: boolean) => void) => () => void;
       onMediaKey: (callback: (key: string) => void) => () => void;
       onPlayerCommand?: (callback: (command: 'toggle-play' | 'next' | 'prev') => void) => () => void;
       getUserProfile?: () => Promise<{ username: string; avatarUrl?: string | null }>;

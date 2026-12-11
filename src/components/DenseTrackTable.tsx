@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
@@ -10,14 +10,12 @@ import {
   Loader2,
   Download,
   Check,
-  HelpCircle,
   GripVertical,
   ChevronDown,
 } from 'lucide-react';
 import { Track, Playlist, isUserPlaylist } from '../types';
 import { PlaceholderArtwork } from './PlaceholderArtwork';
 import { ArtistLinks } from './ArtistLinks';
-import { TrackConflictModal } from './TrackConflictModal';
 import { useLibraryStore } from '../store/libraryStore';
 import { usePlayerStore } from '../store/playerStore';
 import { useDownloadStore, IDLE_DOWNLOAD } from '../store/downloadStore';
@@ -42,6 +40,7 @@ interface DenseTrackTableProps {
   onToggleLike: (trackId: string, track?: Track) => void;
   onSelectArtist?: (artist: string, source?: 'YT' | 'SC', browseId?: string) => void;
   onSelectAlbum?: (browseId?: string, albumTitle?: string, artistName?: string, source?: 'YT' | 'SC') => void;
+  scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
 }
 
 interface TrackRowProps {
@@ -59,6 +58,10 @@ interface TrackRowProps {
   isDragged?: boolean;
   isDragOver?: boolean;
   dropPosition?: 'above' | 'below' | null;
+  playLabel: string;
+  pauseLabel: string;
+  likeLabel: string;
+  unlikeLabel: string;
   onRowMouseDown?: (e: React.MouseEvent, track: Track, index: number) => void;
   onRowClick: (e: React.MouseEvent, track: Track, index: number) => void;
   onDoubleClick: (track: Track) => void;
@@ -67,7 +70,6 @@ interface TrackRowProps {
   onSelectArtist?: (artist: string, source?: 'YT' | 'SC', browseId?: string) => void;
   onSelectAlbum?: (browseId?: string, albumTitle?: string, artistName?: string, source?: 'YT' | 'SC') => void;
   onOpenContextMenu: (e: React.MouseEvent, track: Track) => void;
-  onOpenConflictModal: (track: Track) => void;
 }
 
 const formatPopularity = (track: Track): string => {
@@ -92,123 +94,177 @@ const formatPopularity = (track: Track): string => {
   return '—';
 };
 
+const RE_YEAR_4 = /\b(19|20)\d{2}\b/;
+const RE_REL_YEARS = /(\d+)\s*(?:years?|yr|лет|года?)\s*(?:ago|назад)?/i;
+const RE_REL_RECENT = /(?:days?|months?|weeks?|hours?|дней|месяц|недел|дня)\s*(?:ago|назад)?/i;
+
+const TIME_FMT = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+const MONTH_DAY_FMT = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+const FULL_DATE_FMT = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+
+const MAX_FORMAT_CACHE = 4000;
+const uploadedDateCache = new Map<string, string>();
+const addedDateCache = new Map<string, string>();
+
 const formatUploadedDate = (track: Track): string => {
+  const relYear = track.releaseYear;
+  const rawYear = (track as any).year;
+  const relDate = track.releaseDate;
+  const dateAdded = track.dateAdded;
+  const published = (track as any).published;
+  const cacheKey = `${relYear ?? ''}|${rawYear ?? ''}|${relDate ?? ''}|${dateAdded ?? ''}|${published ?? ''}`;
+  const cached = uploadedDateCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  let result = '—';
+
   // 1. Direct releaseYear check (e.g. "2024", "2018")
-  if (track.releaseYear) {
-    const match = String(track.releaseYear).match(/\b(19|20)\d{2}\b/);
-    if (match) return match[0];
+  if (relYear) {
+    const match = String(relYear).match(RE_YEAR_4);
+    if (match) result = match[0];
   }
 
   // 2. Direct year property if present on object
-  if ((track as any).year) {
-    const match = String((track as any).year).match(/\b(19|20)\d{2}\b/);
-    if (match) return match[0];
+  if (result === '—' && rawYear) {
+    const match = String(rawYear).match(RE_YEAR_4);
+    if (match) result = match[0];
   }
 
   // 3. Check releaseDate (e.g. "2024", "2024-05-18", "May 18, 2024", "18 мая 2024 г.")
-  if (track.releaseDate) {
-    const match = String(track.releaseDate).match(/\b(19|20)\d{2}\b/);
-    if (match) return match[0];
-    const timestamp = Date.parse(track.releaseDate);
-    if (!isNaN(timestamp)) {
-      const yr = new Date(timestamp).getFullYear();
-      if (yr >= 1900 && yr <= 2100) return String(yr);
+  if (result === '—' && relDate) {
+    const str = String(relDate);
+    const match = str.match(RE_YEAR_4);
+    if (match) {
+      result = match[0];
+    } else {
+      const timestamp = Date.parse(str);
+      if (!isNaN(timestamp)) {
+        const yr = new Date(timestamp).getFullYear();
+        if (yr >= 1900 && yr <= 2100) result = String(yr);
+      }
     }
   }
 
   // 4. Check dateAdded (if ISO timestamp or date with 4-digit year)
-  if (track.dateAdded) {
-    const match = String(track.dateAdded).match(/\b(19|20)\d{2}\b/);
-    if (match) return match[0];
-    const timestamp = Date.parse(track.dateAdded);
-    if (!isNaN(timestamp)) {
-      const yr = new Date(timestamp).getFullYear();
-      if (yr >= 1900 && yr <= 2100) return String(yr);
+  if (result === '—' && dateAdded) {
+    const str = String(dateAdded);
+    const match = str.match(RE_YEAR_4);
+    if (match) {
+      result = match[0];
+    } else {
+      const timestamp = Date.parse(str);
+      if (!isNaN(timestamp)) {
+        const yr = new Date(timestamp).getFullYear();
+        if (yr >= 1900 && yr <= 2100) result = String(yr);
+      }
     }
   }
 
   // 5. Check relative date strings (e.g. "3 years ago", "3 года назад")
-  const relStr = track.releaseDate || track.dateAdded || (track as any).published;
-  if (relStr) {
-    const relMatch = String(relStr).match(/(\d+)\s*(?:years?|yr|лет|года?)\s*(?:ago|назад)?/i);
-    if (relMatch) {
-      const yearsAgo = parseInt(relMatch[1], 10);
-      if (!isNaN(yearsAgo) && yearsAgo > 0 && yearsAgo < 100) {
-        return String(new Date().getFullYear() - yearsAgo);
+  if (result === '—') {
+    const relStr = relDate || dateAdded || published;
+    if (relStr) {
+      const str = String(relStr);
+      const relMatch = str.match(RE_REL_YEARS);
+      if (relMatch) {
+        const yearsAgo = parseInt(relMatch[1], 10);
+        if (!isNaN(yearsAgo) && yearsAgo > 0 && yearsAgo < 100) {
+          result = String(new Date().getFullYear() - yearsAgo);
+        }
+      } else if (RE_REL_RECENT.test(str)) {
+        result = String(new Date().getFullYear());
       }
-    }
-    const daysOrMonths = String(relStr).match(/(?:days?|months?|weeks?|hours?|дней|месяц|недел|дня)\s*(?:ago|назад)?/i);
-    if (daysOrMonths) {
-      return String(new Date().getFullYear());
     }
   }
 
-  return '—';
+  if (uploadedDateCache.size >= MAX_FORMAT_CACHE) uploadedDateCache.clear();
+  uploadedDateCache.set(cacheKey, result);
+  return result;
 };
 
 const formatAddedDate = (track: Track): string => {
   const dateStr = track.dateAdded;
   if (!dateStr) return 'Just now';
 
-  // Check if string is already formatted relative text like "2 days ago"
-  if (
-    dateStr.toLowerCase().includes('ago') ||
-    dateStr.toLowerCase().includes('yesterday') ||
-    dateStr.toLowerCase().includes('today')
-  ) {
+  const lower = dateStr.toLowerCase();
+  if (lower.includes('ago') || lower.includes('yesterday') || lower.includes('today')) {
     return dateStr;
   }
+
+  const nowMs = Date.now();
+  const minuteBucket = Math.floor(nowMs / 60_000);
+  const recentKey = `${dateStr}|m${minuteBucket}`;
+  const recentHit = addedDateCache.get(recentKey);
+  if (recentHit !== undefined) return recentHit;
 
   const timestamp = Date.parse(dateStr);
   if (isNaN(timestamp)) {
     return dateStr;
   }
 
-  const date = new Date(timestamp);
-  const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
-  const diffMinutes = Math.floor(diffMs / (1000 * 60));
+  const diffMs = nowMs - timestamp;
+  // For dates older than 48h, day-level cache key survives across minutes
+  if (diffMs > 172_800_000) {
+    const currentYear = new Date(nowMs).getFullYear();
+    const stableKey = `${dateStr}|y${currentYear}`;
+    const stableHit = addedDateCache.get(stableKey);
+    if (stableHit !== undefined) return stableHit;
 
-  const timeStr = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+    const date = new Date(timestamp);
+    const timeStr = TIME_FMT.format(date);
+    const formatted =
+      date.getFullYear() === currentYear
+        ? `${MONTH_DAY_FMT.format(date)}, ${timeStr}`
+        : `${FULL_DATE_FMT.format(date)}, ${timeStr}`;
 
+    if (addedDateCache.size >= MAX_FORMAT_CACHE) addedDateCache.clear();
+    addedDateCache.set(stableKey, formatted);
+    return formatted;
+  }
+
+  const diffMinutes = Math.floor(diffMs / 60_000);
+  let formatted: string;
   if (diffMinutes < 1) {
-    return 'Just now';
+    formatted = 'Just now';
+  } else if (diffMinutes < 60) {
+    formatted = `${diffMinutes}m ago`;
+  } else {
+    const date = new Date(timestamp);
+    const now = new Date(nowMs);
+    const timeStr = TIME_FMT.format(date);
+
+    const isToday =
+      date.getDate() === now.getDate() &&
+      date.getMonth() === now.getMonth() &&
+      date.getFullYear() === now.getFullYear();
+
+    if (isToday) {
+      formatted = `Today at ${timeStr}`;
+    } else {
+      const yesterday = new Date(nowMs - 86_400_000);
+      const isYesterday =
+        date.getDate() === yesterday.getDate() &&
+        date.getMonth() === yesterday.getMonth() &&
+        date.getFullYear() === yesterday.getFullYear();
+
+      if (isYesterday) {
+        formatted = `Yesterday at ${timeStr}`;
+      } else if (date.getFullYear() === now.getFullYear()) {
+        formatted = `${MONTH_DAY_FMT.format(date)}, ${timeStr}`;
+      } else {
+        formatted = `${FULL_DATE_FMT.format(date)}, ${timeStr}`;
+      }
+    }
   }
-  if (diffMinutes < 60) {
-    return `${diffMinutes}m ago`;
-  }
 
-  const isToday =
-    date.getDate() === now.getDate() &&
-    date.getMonth() === now.getMonth() &&
-    date.getFullYear() === now.getFullYear();
-
-  if (isToday) {
-    return `Today at ${timeStr}`;
-  }
-
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  const isYesterday =
-    date.getDate() === yesterday.getDate() &&
-    date.getMonth() === yesterday.getMonth() &&
-    date.getFullYear() === yesterday.getFullYear();
-
-  if (isYesterday) {
-    return `Yesterday at ${timeStr}`;
-  }
-
-  if (date.getFullYear() === now.getFullYear()) {
-    const monthDay = date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-    return `${monthDay}, ${timeStr}`;
-  }
-
-  return `${date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}, ${timeStr}`;
+  if (addedDateCache.size >= MAX_FORMAT_CACHE) addedDateCache.clear();
+  addedDateCache.set(recentKey, formatted);
+  return formatted;
 };
 
 const renderSourceBadge = (source: Track['source']) => {
   return (
-    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wide bg-white/70 dark:bg-white/10 text-[#334155] dark:text-white/70 border border-white/90 dark:border-white/10 shadow-[inset_0_1px_1px_#FFFFFF] dark:shadow-none">
+    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wide bg-white/75 dark:bg-white/10 text-[#334155] dark:text-white/70 border border-black/10 dark:border-white/10">
       {source === 'Master' ? 'MQA' : source}
     </span>
   );
@@ -229,6 +285,10 @@ const TrackRow = React.memo<TrackRowProps>(({
   isDragged = false,
   isDragOver = false,
   dropPosition = null,
+  playLabel,
+  pauseLabel,
+  likeLabel,
+  unlikeLabel,
   onRowClick,
   onDoubleClick,
   onPlayToggle,
@@ -236,19 +296,36 @@ const TrackRow = React.memo<TrackRowProps>(({
   onSelectArtist,
   onSelectAlbum,
   onOpenContextMenu,
-  onOpenConflictModal,
   onRowMouseDown,
 }) => {
-  const { t } = useTranslation();
   const dlStatus = useDownloadStore((s) => s.downloads[track.id] || IDLE_DOWNLOAD);
-  const startDownload = useDownloadStore((s) => s.startDownload);
-  const openDownloadedFile = useDownloadStore((s) => s.openDownloadedFile);
+
+  const metaColumnText = useMemo(() => {
+    if (tracklistSortBy === 'popularity') {
+      return formatPopularity(track);
+    }
+    if (isArtistView || isAlbumView) {
+      return formatUploadedDate(track) || '—';
+    }
+    return formatAddedDate(track);
+  }, [
+    track,
+    tracklistSortBy,
+    isArtistView,
+    isAlbumView,
+    track.views,
+    track.playbackCount,
+    track.releaseYear,
+    track.releaseDate,
+    track.dateAdded,
+  ]);
 
   return (
     <div
       id={`track-row-${track.id}`}
       data-track-row-id={track.id}
       draggable={false}
+      style={{ contain: 'layout style paint' }}
       onMouseDown={(e) => onRowMouseDown?.(e, track, index)}
       onClick={(e) => onRowClick(e, track, index)}
       onDoubleClick={() => onDoubleClick(track)}
@@ -259,15 +336,15 @@ const TrackRow = React.memo<TrackRowProps>(({
         isDragged ? 'opacity-40 scale-[0.99] border-dashed border-[#142347]/40 bg-[#142347]/5 dark:border-white/40 dark:bg-white/5' : ''
       } ${
         isDragOver && dropPosition === 'above'
-          ? 'before:content-[""] before:absolute before:top-[-2px] before:left-2 before:right-2 before:h-[3px] before:bg-[#142347] dark:before:bg-white before:rounded-full before:z-30 before:shadow-[0_0_8px_rgba(20, 35, 71,0.4)] dark:before:shadow-[0_0_8px_rgba(255,255,255,0.7)]'
+          ? 'before:content-[""] before:absolute before:top-[-2px] before:left-2 before:right-2 before:h-[3px] before:bg-[#142347] dark:before:bg-white before:rounded-full before:z-30'
           : ''
       } ${
         isDragOver && dropPosition === 'below'
-          ? 'after:content-[""] after:absolute after:bottom-[-2px] after:left-2 after:right-2 after:h-[3px] after:bg-[#142347] dark:after:bg-white after:rounded-full after:z-30 after:shadow-[0_0_8px_rgba(20, 35, 71,0.4)] dark:after:shadow-[0_0_8px_rgba(255,255,255,0.7)]'
+          ? 'after:content-[""] after:absolute after:bottom-[-2px] after:left-2 after:right-2 after:h-[3px] after:bg-[#142347] dark:after:bg-white after:rounded-full after:z-30'
           : ''
       } ${
         isSelected
-          ? 'bg-black/[0.08] dark:bg-white/[0.14] border-black/20 dark:border-white/20 shadow-xs'
+          ? 'bg-black/[0.08] dark:bg-white/[0.14] border-black/20 dark:border-white/20'
           : !isDragged
           ? 'border-transparent hover:bg-black/[0.03] dark:hover:bg-white/[0.05]'
           : ''
@@ -293,7 +370,7 @@ const TrackRow = React.memo<TrackRowProps>(({
           className={`w-7 h-7 rounded-full items-center justify-center text-[#142347] dark:text-white hover:scale-110 active:scale-95 transition-transform cursor-pointer ${
             isCurrent && isBuffering ? 'hidden' : 'hidden group-hover:flex'
           }`}
-          title={isCurrent && isPlaying ? t.player.pause : t.player.play}
+          title={isCurrent && isPlaying ? pauseLabel : playLabel}
         >
           {isCurrent && isPlaying ? (
             <Pause size={14} fill="currentColor" />
@@ -344,7 +421,7 @@ const TrackRow = React.memo<TrackRowProps>(({
           gradientTo={track.gradientTo}
           size={42}
           rounded="rounded-lg"
-          className="shrink-0 shadow-sm border border-white/80 dark:border-white/10"
+          className="shrink-0 border border-white/80 dark:border-white/10"
         />
         <div className="flex flex-col min-w-0 flex-1">
           <span
@@ -388,11 +465,7 @@ const TrackRow = React.memo<TrackRowProps>(({
       </div>
 
       <div className="hidden lg:flex items-center text-xs text-[#64748B] dark:text-white/70 min-w-0 truncate">
-        {tracklistSortBy === 'popularity'
-          ? formatPopularity(track)
-          : (isArtistView || isAlbumView)
-          ? (formatUploadedDate(track) || '—')
-          : formatAddedDate(track)}
+        {metaColumnText}
       </div>
 
       <div className="flex items-center justify-end gap-1.5 pr-1 shrink-0 whitespace-nowrap">
@@ -408,7 +481,7 @@ const TrackRow = React.memo<TrackRowProps>(({
               ? 'text-rose-500 hover:text-rose-600 opacity-100'
               : 'text-[#94A3B8] hover:text-[#142347] dark:hover:text-white opacity-0 group-hover:opacity-100'
           }`}
-          title={track.isLiked ? t.player.unlike : t.player.like}
+          title={track.isLiked ? unlikeLabel : likeLabel}
         >
           <Heart
             size={15}
@@ -416,22 +489,8 @@ const TrackRow = React.memo<TrackRowProps>(({
           />
         </button>
 
-        {/* Unresolved match review button OR Background download button */}
-        {track.unresolved || track.needsMatch ? (
-          <button
-            draggable={false}
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenConflictModal(track);
-            }}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-600 dark:text-amber-400 transition-colors text-[11px] font-bold cursor-pointer shrink-0 shadow-xs"
-            title="Unresolved match: Click to review candidates"
-          >
-            <HelpCircle size={13} className="shrink-0 animate-pulse text-amber-500" />
-            <span>Match?</span>
-          </button>
-        ) : dlStatus.status === 'downloading' ? (
+        {/* Background download button */}
+        {dlStatus.status === 'downloading' ? (
           <button
             draggable={false}
             onMouseDown={(e) => e.stopPropagation()}
@@ -478,7 +537,7 @@ const TrackRow = React.memo<TrackRowProps>(({
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
-              openDownloadedFile(track);
+              useDownloadStore.getState().openDownloadedFile(track);
             }}
             className="p-1 rounded-full text-[#142347] dark:text-white hover:opacity-80 transition-colors cursor-pointer shrink-0"
             title="Downloaded (Click to show in folder)"
@@ -491,7 +550,7 @@ const TrackRow = React.memo<TrackRowProps>(({
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
-              startDownload(track);
+              useDownloadStore.getState().startDownload(track);
             }}
             className={`p-1 rounded-full transition-colors cursor-pointer shrink-0 ${
               dlStatus.status === 'error'
@@ -542,8 +601,13 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
   onToggleLike,
   onSelectArtist,
   onSelectAlbum,
+  scrollContainerRef,
 }) => {
   const { t } = useTranslation();
+  const playLabel = t.player.play;
+  const pauseLabel = t.player.pause;
+  const likeLabel = t.player.like;
+  const unlikeLabel = t.player.unlike;
   const selectedPlaylistId = useLibraryStore((s) => s.selectedPlaylistId);
   const viewingPlaylist = useLibraryStore((s) => s.viewingPlaylist);
   const playlists = useLibraryStore((s) => s.playlists);
@@ -570,7 +634,11 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
 
   const tableRef = useRef<HTMLDivElement>(null);
   const listContainerRef = useRef<HTMLDivElement>(null);
-  const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
+  const fallbackScrollElRef = useRef<HTMLElement | null>(null);
+  const checkedTrackIdsRef = useRef<Set<string>>(new Set());
+  const [scrollElement, setScrollElement] = useState<HTMLElement | null>(
+    () => scrollContainerRef?.current ?? null
+  );
   const [scrollMargin, setScrollMargin] = useState<number>(0);
 
   const isDraggingRef = useRef<boolean>(false);
@@ -607,7 +675,6 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
   const [lastSelectedId, setLastSelectedId] = useState<string | null>(null);
   const lastSelectedIdRef = useRef<string | null>(null);
   lastSelectedIdRef.current = lastSelectedId;
-  const [conflictTrack, setConflictTrack] = useState<Track | null>(null);
 
   const selectedPlaylistIdRef = useRef(selectedPlaylistId);
   selectedPlaylistIdRef.current = selectedPlaylistId;
@@ -616,18 +683,32 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
   const onTrackSelectRef = useRef(onTrackSelect);
   onTrackSelectRef.current = onTrackSelect;
 
-  useLayoutEffect(() => {
-    const scrollEl =
+  const resolveScrollElement = useCallback((): HTMLElement | null => {
+    if (scrollContainerRef?.current) {
+      fallbackScrollElRef.current = scrollContainerRef.current;
+      return scrollContainerRef.current;
+    }
+    if (fallbackScrollElRef.current && fallbackScrollElRef.current.isConnected) {
+      return fallbackScrollElRef.current;
+    }
+    const found =
       (tableRef.current?.closest('.overflow-y-auto') as HTMLElement | null) ||
       (document.querySelector('.overflow-y-auto') as HTMLElement | null);
-    setScrollElement(scrollEl);
+    fallbackScrollElRef.current = found;
+    return found;
+  }, [scrollContainerRef]);
+
+  useLayoutEffect(() => {
+    const scrollEl = resolveScrollElement();
+    setScrollElement((prev) => (prev === scrollEl ? prev : scrollEl));
 
     const updateMargin = () => {
+      const currentScrollEl = resolveScrollElement();
       const listEl = listContainerRef.current;
-      if (!scrollEl || !listEl) return;
-      const scrollRect = scrollEl.getBoundingClientRect();
+      if (!currentScrollEl || !listEl) return;
+      const scrollRect = currentScrollEl.getBoundingClientRect();
       const listRect = listEl.getBoundingClientRect();
-      const nextMargin = Math.max(0, Math.round(listRect.top - scrollRect.top + scrollEl.scrollTop));
+      const nextMargin = Math.max(0, Math.round(listRect.top - scrollRect.top + currentScrollEl.scrollTop));
       setScrollMargin((prev) => (prev === nextMargin ? prev : nextMargin));
     };
 
@@ -635,26 +716,27 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
 
     if (!scrollEl || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(updateMargin);
-    const headerSibling = tableRef.current?.previousElementSibling as HTMLElement | null;
+    // Observe the hero header sibling and scroll container only (never tableRef, whose height changes with tracks.length)
+    const headerSibling = (
+      tableRef.current?.previousElementSibling ||
+      tableRef.current?.parentElement?.previousElementSibling
+    ) as HTMLElement | null;
     if (headerSibling) ro.observe(headerSibling);
-    if (tableRef.current) ro.observe(tableRef.current);
+    ro.observe(scrollEl);
     return () => ro.disconnect();
-  }, [tracks.length, isLoading, isArtist, isAlbum, selectedPlaylistId]);
+  }, [isLoading, isArtist, isAlbum, selectedPlaylistId, resolveScrollElement]);
 
   const rowVirtualizer = useVirtualizer({
     count: !isLoading ? tracks.length : 0,
-    getScrollElement: () => scrollElement,
+    getScrollElement: () => scrollContainerRef?.current ?? scrollElement,
     estimateSize: () => 62,
-    overscan: 10,
+    overscan: 6,
     scrollMargin,
   });
 
   const getScrollContainer = useCallback((): HTMLElement | null => {
-    return (
-      (tableRef.current?.closest('.overflow-y-auto') as HTMLElement | null) ||
-      (document.querySelector('.overflow-y-auto') as HTMLElement | null)
-    );
-  }, []);
+    return resolveScrollElement();
+  }, [resolveScrollElement]);
 
   const updateDropTarget = useCallback((clientX: number, clientY: number) => {
     const el = document.elementFromPoint(clientX, clientY);
@@ -747,7 +829,7 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
           const curTrack = dragPendingRef.current.track;
           let idsToDrag: string[] = [];
           if (selectedTrackIdsRef.current.has(curTrack.id)) {
-            idsToDrag = tracks.filter((t) => selectedTrackIdsRef.current.has(t.id)).map((t) => t.id);
+            idsToDrag = tracksRef.current.filter((t) => selectedTrackIdsRef.current.has(t.id)).map((t) => t.id);
           } else {
             idsToDrag = [curTrack.id];
             setSelectedTrackIds(new Set([curTrack.id]));
@@ -811,7 +893,7 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
 
         const dropTarget = dragOverTrackIdRef.current;
         const pos = dropPositionRef.current;
-        const ids = tracks.filter((t) => draggedTrackIdsRef.current.has(t.id)).map((t) => t.id);
+        const ids = tracksRef.current.filter((t) => draggedTrackIdsRef.current.has(t.id)).map((t) => t.id);
 
         if (dropTarget && pos && ids.length > 0 && !draggedTrackIdsRef.current.has(dropTarget)) {
           reorderCurrentPlaylistTracks(ids, dropTarget, pos);
@@ -868,12 +950,30 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
     };
-  }, [tracks, getScrollContainer, updateDropTarget, startAutoScrollLoop, stopAutoScrollLoop, reorderCurrentPlaylistTracks]);
+  }, [getScrollContainer, updateDropTarget, startAutoScrollLoop, stopAutoScrollLoop, reorderCurrentPlaylistTracks]);
 
   useEffect(() => {
-    if (tracks && tracks.length > 0) {
-      checkStatus(tracks);
+    if (!tracks || tracks.length === 0) return;
+    const unchecked: Track[] = [];
+    for (let i = 0; i < tracks.length; i++) {
+      const t = tracks[i];
+      if (t?.id && !checkedTrackIdsRef.current.has(t.id)) {
+        unchecked.push(t);
+      }
     }
+    if (unchecked.length === 0) return;
+
+    const timer = setTimeout(() => {
+      if (checkedTrackIdsRef.current.size + unchecked.length > 5000) {
+        checkedTrackIdsRef.current.clear();
+      }
+      for (let i = 0; i < unchecked.length; i++) {
+        checkedTrackIdsRef.current.add(unchecked[i].id);
+      }
+      void checkStatus(unchecked);
+    }, 60);
+
+    return () => clearTimeout(timer);
   }, [tracks, checkStatus]);
 
   const clearSelection = useCallback(() => {
@@ -1185,6 +1285,10 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
                     isDragged={draggedTrackIds.has(track.id)}
                     isDragOver={dragOverTrackId === track.id}
                     dropPosition={dragOverTrackId === track.id ? dropPosition : null}
+                    playLabel={playLabel}
+                    pauseLabel={pauseLabel}
+                    likeLabel={likeLabel}
+                    unlikeLabel={unlikeLabel}
                     onRowMouseDown={handleRowMouseDown}
                     onRowClick={handleRowClick}
                     onDoubleClick={handleDoubleClick}
@@ -1193,7 +1297,6 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
                     onSelectArtist={onSelectArtist}
                     onSelectAlbum={onSelectAlbum}
                     onOpenContextMenu={handleOpenContextMenu}
-                    onOpenConflictModal={setConflictTrack}
                   />
                 </div>
               );
@@ -1223,12 +1326,6 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
           </div>
         )}
       </div>
-
-      <TrackConflictModal
-        isOpen={Boolean(conflictTrack)}
-        track={conflictTrack}
-        onClose={() => setConflictTrack(null)}
-      />
 
       {typeof document !== 'undefined' && isDragging && ghostPos && leadTrack && createPortal(
         <div

@@ -53,7 +53,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       current: number;
       total: number;
       matched: number;
-      unresolved: number;
+      skipped: number;
       currentTrackTitle: string;
     }) => void
   ) => {
@@ -134,6 +134,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const handler = (_event: unknown, visible: boolean) => callback(visible);
     ipcRenderer.on('window:visibility-change', handler);
     return () => ipcRenderer.removeListener('window:visibility-change', handler);
+  },
+  onWindowFocus: (callback: (focused: boolean) => void) => {
+    const handler = (_event: unknown, focused: boolean) => callback(focused);
+    ipcRenderer.on('window:focus-change', handler);
+    return () => ipcRenderer.removeListener('window:focus-change', handler);
   },
   onMediaKey: (callback: (key: string) => void) => {
     const handler = (_event: unknown, key: string) => callback(key);

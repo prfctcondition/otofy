@@ -2,7 +2,12 @@ import React, { useEffect, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { usePlayerStore, parseDurationToSeconds } from '../store/playerStore';
 import { audioEngine } from '../audio/AudioEngine';
-import { isAppVisible, subscribeAppVisibility } from '../utils/windowVisibility';
+import {
+  isAppVisible,
+  shouldAnimateVisuals,
+  subscribeAppVisibility,
+  subscribeVisualActivity,
+} from '../utils/windowVisibility';
 
 interface PlaybackProgressBarProps {
   variant?: 'dock' | 'fullscreen';
@@ -104,7 +109,7 @@ export const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = ({ varian
     });
   }, []);
 
-  // High-frequency DOM rAF strictly active only while playing AND visible
+  // High-frequency DOM rAF while visually active; 1 Hz tick if visible but unfocused; 0 timers when hidden
   useEffect(() => {
     if (!isPlaying) {
       if (!isSeekingRef.current) {
@@ -114,10 +119,25 @@ export const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = ({ varian
     }
 
     let rafId = 0;
+    let intervalId: ReturnType<typeof setInterval> | null = null;
     let running = true;
 
+    const stopRaf = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const stopInterval = () => {
+      if (intervalId !== null) {
+        clearInterval(intervalId);
+        intervalId = null;
+      }
+    };
+
     const tick = () => {
-      if (!running || !isAppVisible()) {
+      if (!running || !shouldAnimateVisuals()) {
         rafId = 0;
         return;
       }
@@ -127,30 +147,48 @@ export const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = ({ varian
       rafId = requestAnimationFrame(tick);
     };
 
-    const handleVisibility = (visible: boolean) => {
+    const syncScheduling = () => {
       if (!running) return;
-      if (visible) {
+      if (shouldAnimateVisuals()) {
+        stopInterval();
         if (!isSeekingRef.current) {
           applyDomProgress(audioEngine.currentTime || 0, safeDurationRef.current);
         }
         if (!rafId) {
           rafId = requestAnimationFrame(tick);
         }
-      } else if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
+      } else if (isAppVisible()) {
+        stopRaf();
+        if (!isSeekingRef.current) {
+          applyDomProgress(audioEngine.currentTime || 0, safeDurationRef.current);
+        }
+        if (intervalId === null) {
+          intervalId = setInterval(() => {
+            if (!running || !isAppVisible() || shouldAnimateVisuals()) {
+              syncScheduling();
+              return;
+            }
+            if (!isSeekingRef.current) {
+              applyDomProgress(audioEngine.currentTime || 0, safeDurationRef.current);
+            }
+          }, 1000);
+        }
+      } else {
+        stopRaf();
+        stopInterval();
       }
     };
 
-    if (isAppVisible()) {
-      rafId = requestAnimationFrame(tick);
-    }
-    const unsubscribeVisibility = subscribeAppVisibility(handleVisibility);
+    syncScheduling();
+    const unsubscribeVisibility = subscribeAppVisibility(syncScheduling);
+    const unsubscribeVisuals = subscribeVisualActivity(syncScheduling);
 
     return () => {
       running = false;
       unsubscribeVisibility();
-      if (rafId) cancelAnimationFrame(rafId);
+      unsubscribeVisuals();
+      stopRaf();
+      stopInterval();
     };
   }, [isPlaying]);
 

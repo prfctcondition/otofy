@@ -49,6 +49,80 @@ export function escapeRegexLiteral(str: string): string {
   return str.replace(/[.\x2a+?^${}()|[\]\\-]/g, '\\$&');
 }
 
+// Pre-compiled module-level RegExps (compiled ONCE instead of per-track)
+const RE_TOPIC_SUFFIX = /\s{0,}-\s{0,}topic$/i;
+const RE_VEVO_SUFFIX = /vevo$/i;
+const RE_OFFICIAL_SUFFIX = /\s{0,}official$/i;
+const RE_MIX_SUFFIX = /\s{0,}mix$/i;
+const RE_BRACKET_TAGS =
+  /\[\s{0,}(copyright\s{0,}free|no\s{0,}copyright|ncs(\s{0,}release)?|free(\s{0,}download)?|official\s{0,}(music\s{0,})?video|official\s{0,}audio|lyrics?\s{0,}(video)?|lyric\s{0,}(music\s{0,})?video|hd|4k|hq|audio|visualizer)\s{0,}\]/gi;
+const RE_PAREN_TAGS =
+  /\(\s{0,}(copyright\s{0,}free|no\s{0,}copyright|ncs(\s{0,}release)?|free(\s{0,}download)?|official\s{0,}(music\s{0,})?video|official\s{0,}audio|lyrics?\s{0,}(video)?|lyric\s{0,}(music\s{0,})?video|hd|4k|hq|audio|visualizer)\s{0,}\)/gi;
+const RE_MULTI_SPACE = /\s+/g;
+const RE_LEADING_DASH_SEP = /^\s{0,}[-–—]\s{0,}/;
+const RE_PIPE_TRAILER = /\s{0,}\|\s{0,}[^|]+$/;
+const RE_SURROUND_QUOTES = /^["'«]([\s\S]{0,})["'»]$/;
+const RE_BEAT_PREFIX = /^\[\s{0,}(free|prod\.?)\s{0,}\]\s{0,}/i;
+const RE_TYPE_BEAT_SUFFIX = /\s{0,}type\s{0,}beat$/i;
+
+const RE_COMMA_GLOBAL = /,/g;
+const RE_AMP_GLOBAL = /&/g;
+const RE_RU_AND_GLOBAL = /\s+и\s+/gi;
+const RE_COMMA_PLACEHOLDER = new RegExp(COMMA_PLACEHOLDER, 'g');
+const RE_AMP_PLACEHOLDER = new RegExp(AMP_PLACEHOLDER, 'g');
+const RE_RU_AND_PLACEHOLDER = new RegExp(RU_AND_PLACEHOLDER, 'g');
+const RE_ARTIST_SPLIT = /(?:,|\/|;|&|\s+и\s+|\s+and\s+|\b(?:feat\.?|ft\.?|featuring)\b)/i;
+const RE_KNOWN_ARTISTS_WITH_COMMA = new RegExp(
+  [...KNOWN_ARTISTS_WITH_COMMA]
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegexLiteral)
+    .join('|'),
+  'gi'
+);
+
+const RE_SC_TRAILING_DIGITS = /(\d+)$/;
+const RE_YT_TRAILING_ID = /([a-zA-Z0-9_-]{11})$/;
+const RE_PREFIX_DM_MULTI = /^dm-(?:yt-|sc-)?\d+-\d+-/;
+const RE_PREFIX_DM_SINGLE = /^dm-(?:yt-|sc-)?\d+-/;
+const RE_PREFIX_ARTIST = /^artist-(?:yt|sc)-[^-]+-\d+-/;
+const RE_PREFIX_ALBUM = /^album-(?:yt|sc)-\d+-/;
+const RE_PREFIX_SOURCE = /^(?:sc-|yt-|dm-)/;
+
+const RE_NON_ALNUM_UNICODE = /[^\p{L}\p{N}]/gu;
+const RE_NON_ALNUM_SPACE_UNICODE = /[^\p{L}\p{N}]+/gu;
+const RE_CANONICAL_TITLE_TAGS =
+  /\s{0,}[\(\[]\s{0,}(remaster(ed)?(\s{0,}\d{4})?|digital\s{0,}remaster|\d{4}\s{0,}remaster|deluxe(\s{0,}edition)?|bonus\s{0,}track|official\s{0,}(video|audio)|visualizer)\s{0,}[\)\]]/gi;
+
+const INVALID_ARTISTS = new Set([
+  'unknown artist',
+  'unknown',
+  'song',
+  'video',
+  'single',
+  'ep',
+  'album',
+  'various artists',
+  'track',
+  'audio',
+  'undefined',
+  'null',
+]);
+
+const SPLIT_SEPARATORS = [' - ', ' – ', ' — ', ' // '];
+
+const isGenericChannel = (name: string): boolean => {
+  const l = name.toLowerCase();
+  return (
+    l.includes('records') ||
+    l.includes('nation') ||
+    l.includes('city') ||
+    l.includes('trap') ||
+    l.includes('chill') ||
+    l.includes('upload') ||
+    l.includes('leak')
+  );
+};
+
 export function cleanArtistAndTitle(
   rawTitle: string,
   rawArtist?: string,
@@ -56,82 +130,44 @@ export function cleanArtistAndTitle(
 ): { title: string; artist: string } {
   let title = (rawTitle || '').trim();
   let artist = (rawArtist || '').trim();
-  let channel = (channelTitle || '')
+  const channel = (channelTitle || '')
     .trim()
-    .replace(/\s{0,}-\s{0,}topic$/i, '')
-    .replace(/vevo$/i, '')
-    .replace(/\s{0,}official$/i, '')
-    .replace(/\s{0,}mix$/i, '')
+    .replace(RE_TOPIC_SUFFIX, '')
+    .replace(RE_VEVO_SUFFIX, '')
+    .replace(RE_OFFICIAL_SUFFIX, '')
+    .replace(RE_MIX_SUFFIX, '')
     .trim();
 
   // Strip useless video upload tags, but KEEP music mix versions (slowed, sped up, remix, reverb, instrumental)
   title = title
-    .replace(
-      /\[\s{0,}(copyright\s{0,}free|no\s{0,}copyright|ncs(\s{0,}release)?|free(\s{0,}download)?|official\s{0,}(music\s{0,})?video|official\s{0,}audio|lyrics?\s{0,}(video)?|lyric\s{0,}(music\s{0,})?video|hd|4k|hq|audio|visualizer)\s{0,}\]/gi,
-      ''
-    )
-    .replace(
-      /\(\s{0,}(copyright\s{0,}free|no\s{0,}copyright|ncs(\s{0,}release)?|free(\s{0,}download)?|official\s{0,}(music\s{0,})?video|official\s{0,}audio|lyrics?\s{0,}(video)?|lyric\s{0,}(music\s{0,})?video|hd|4k|hq|audio|visualizer)\s{0,}\)/gi,
-      ''
-    )
-    .replace(/\s+/g, ' ')
+    .replace(RE_BRACKET_TAGS, '')
+    .replace(RE_PAREN_TAGS, '')
+    .replace(RE_MULTI_SPACE, ' ')
     .trim();
 
   // Clean channel/reposter clutter from artist
   artist = artist
-    .replace(/\s{0,}-\s{0,}topic$/i, '')
-    .replace(/vevo$/i, '')
-    .replace(/\s{0,}official$/i, '')
+    .replace(RE_TOPIC_SUFFIX, '')
+    .replace(RE_VEVO_SUFFIX, '')
+    .replace(RE_OFFICIAL_SUFFIX, '')
     .trim();
 
-  const invalidArtists = [
-    'unknown artist',
-    'unknown',
-    'song',
-    'video',
-    'single',
-    'ep',
-    'album',
-    'various artists',
-    'track',
-    'audio',
-    'undefined',
-    'null',
-  ];
-
-  if (invalidArtists.includes(artist.toLowerCase())) {
+  if (INVALID_ARTISTS.has(artist.toLowerCase())) {
     artist = '';
   }
 
-  const isGenericChannel = (name: string) => {
-    const l = name.toLowerCase();
-    return (
-      l.includes('records') ||
-      l.includes('nation') ||
-      l.includes('city') ||
-      l.includes('trap') ||
-      l.includes('chill') ||
-      l.includes('upload') ||
-      l.includes('leak')
-    );
-  };
-
-  const splitSeparators = [' - ', ' – ', ' — ', ' // '];
-
   // If artist is already valid and not a generic channel:
   if (artist && !isGenericChannel(artist)) {
-    try {
-      const escapedArtist = escapeRegexLiteral(artist);
-      const prefixRegex = new RegExp('^' + escapedArtist + '\\s{0,}[-–—]\\s{0,}', 'i');
-      if (prefixRegex.test(title)) {
-        title = title.replace(prefixRegex, '').trim();
+    if (title.length > artist.length && title.slice(0, artist.length).toLowerCase() === artist.toLowerCase()) {
+      const rest = title.slice(artist.length);
+      const sepMatch = RE_LEADING_DASH_SEP.exec(rest);
+      if (sepMatch) {
+        title = rest.slice(sepMatch[0].length).trim();
       }
-    } catch {
-      // Defensive fallback if regex fails
     }
   } else {
     // Artist is missing or generic channel: attempt to extract "Artist - Title" from video title
-    for (const sep of splitSeparators) {
+    for (const sep of SPLIT_SEPARATORS) {
       if (title.includes(sep)) {
         const parts = title.split(sep);
         if (parts.length >= 2) {
@@ -149,26 +185,26 @@ export function cleanArtistAndTitle(
 
   // Final cleanup of surrounding quotes and YouTube trailer pipe tags
   title = title
-    .replace(/\s{0,}\|\s{0,}[^|]+$/, '')
-    .replace(/^["'«]([\s\S]{0,})["'»]$/, '$1')
+    .replace(RE_PIPE_TRAILER, '')
+    .replace(RE_SURROUND_QUOTES, '$1')
     .trim();
 
   // Clean common beat/freestyle tags from artist
   artist = artist
-    .replace(/^\[\s{0,}(free|prod\.?)\s{0,}\]\s{0,}/i, '')
-    .replace(/\s{0,}type\s{0,}beat$/i, '')
-    .replace(/^["'«]([\s\S]{0,})["'»]$/, '$1')
-    .replace(/\s{0,}official$/i, '')
+    .replace(RE_BEAT_PREFIX, '')
+    .replace(RE_TYPE_BEAT_SUFFIX, '')
+    .replace(RE_SURROUND_QUOTES, '$1')
+    .replace(RE_OFFICIAL_SUFFIX, '')
     .trim();
 
   // If artist is still unknown/empty, fallback to channel title
-  if (!artist || invalidArtists.includes(artist.toLowerCase())) {
-    if (channel && !invalidArtists.includes(channel.toLowerCase()) && !isGenericChannel(channel)) {
+  if (!artist || INVALID_ARTISTS.has(artist.toLowerCase())) {
+    if (channel && !INVALID_ARTISTS.has(channel.toLowerCase()) && !isGenericChannel(channel)) {
       artist = channel;
     }
   }
 
-  if (!artist || invalidArtists.includes(artist.toLowerCase())) {
+  if (!artist || INVALID_ARTISTS.has(artist.toLowerCase())) {
     artist = channel || 'Unknown Artist';
   }
   if (!title) {
@@ -202,29 +238,30 @@ export function splitArtists(artistString?: string, explicitArtists?: string[]):
   }
   if (!artistString || typeof artistString !== 'string') return [];
 
+  // Fast path: no split delimiters at all
+  if (!RE_ARTIST_SPLIT.test(artistString)) {
+    const single = normalizeLocalizedArtistName(artistString);
+    return [single];
+  }
+
   let escaped = artistString;
-  for (const known of KNOWN_ARTISTS_WITH_COMMA) {
-    try {
-      const escapedKnown = escapeRegexLiteral(known);
-      escaped = escaped.replace(new RegExp(escapedKnown, 'gi'), (match) =>
-        match
-          .replace(/,/g, COMMA_PLACEHOLDER)
-          .replace(/&/g, AMP_PLACEHOLDER)
-          .replace(/\s+и\s+/gi, RU_AND_PLACEHOLDER)
-      );
-    } catch {
-      // Defensive fallback
-    }
+  if (escaped.includes(',') || escaped.includes('&') || escaped.includes(' и ') || escaped.includes(' И ')) {
+    escaped = escaped.replace(RE_KNOWN_ARTISTS_WITH_COMMA, (match) =>
+      match
+        .replace(RE_COMMA_GLOBAL, COMMA_PLACEHOLDER)
+        .replace(RE_AMP_GLOBAL, AMP_PLACEHOLDER)
+        .replace(RE_RU_AND_GLOBAL, RU_AND_PLACEHOLDER)
+    );
   }
 
   const rawParts = escaped
-    .split(/(?:,|\/|;|&|\s+и\s+|\s+and\s+|\b(?:feat\.?|ft\.?|featuring)\b)/i)
+    .split(RE_ARTIST_SPLIT)
     .map((s) =>
       normalizeLocalizedArtistName(
         s
-          .replace(new RegExp(COMMA_PLACEHOLDER, 'g'), ',')
-          .replace(new RegExp(AMP_PLACEHOLDER, 'g'), '&')
-          .replace(new RegExp(RU_AND_PLACEHOLDER, 'g'), ' и ')
+          .replace(RE_COMMA_PLACEHOLDER, ',')
+          .replace(RE_AMP_PLACEHOLDER, '&')
+          .replace(RE_RU_AND_PLACEHOLDER, ' и ')
           .trim()
       )
     )
@@ -246,18 +283,18 @@ export function splitArtists(artistString?: string, explicitArtists?: string[]):
 export function extractCanonicalTrackId(id: string | undefined | null): string {
   if (!id) return '';
   if (id.startsWith('sc-') || id.startsWith('dm-sc-') || id.includes('-sc-')) {
-    const scMatch = id.match(/(\d+)$/);
+    const scMatch = id.match(RE_SC_TRAILING_DIGITS);
     if (scMatch) return scMatch[1];
   }
-  const ytMatch = id.match(/([a-zA-Z0-9_-]{11})$/);
+  const ytMatch = id.match(RE_YT_TRAILING_ID);
   if (ytMatch) return ytMatch[1];
 
   return id
-    .replace(/^dm-(?:yt-|sc-)?\d+-\d+-/, '')
-    .replace(/^dm-(?:yt-|sc-)?\d+-/, '')
-    .replace(/^artist-(?:yt|sc)-[^-]+-\d+-/, '')
-    .replace(/^album-(?:yt|sc)-\d+-/, '')
-    .replace(/^(?:sc-|yt-|dm-)/, '')
+    .replace(RE_PREFIX_DM_MULTI, '')
+    .replace(RE_PREFIX_DM_SINGLE, '')
+    .replace(RE_PREFIX_ARTIST, '')
+    .replace(RE_PREFIX_ALBUM, '')
+    .replace(RE_PREFIX_SOURCE, '')
     .trim();
 }
 
@@ -267,6 +304,91 @@ export interface MinimalTrackInfo {
   artist?: string;
   sourceId?: string;
   durationSec?: number;
+}
+
+const normalizeAlphaNum = (s: string): string =>
+  (s || '').toLowerCase().replace(RE_NON_ALNUM_UNICODE, '');
+
+export function getNormalizedTrackKey(track: MinimalTrackInfo): string | null {
+  const { title, artist } = cleanArtistAndTitle(track.title || '', track.artist || '');
+  const normT = normalizeAlphaNum(title);
+  const normA = normalizeAlphaNum(artist);
+  return normT.length >= 2 && normA.length >= 2 ? `${normT}\0${normA}` : null;
+}
+
+export interface TrackDedupeIndex {
+  has: (track: MinimalTrackInfo) => boolean;
+  add: (track: MinimalTrackInfo) => void;
+  hasOrAdd: (track: MinimalTrackInfo) => boolean;
+}
+
+/**
+ * O(N) track deduplication index matching exact `areTracksDuplicate` semantics.
+ * Uses Set<string> for id, sourceId, canonicalId, and Map<string, number[]> buckets for title+artist+duration tolerance.
+ */
+export function createTrackDedupeIndex(initialTracks?: MinimalTrackInfo[]): TrackDedupeIndex {
+  const seenIds = new Set<string>();
+  const seenSourceIds = new Set<string>();
+  const seenCanonicalIds = new Set<string>();
+  const metaBuckets = new Map<string, number[]>();
+
+  const has = (track: MinimalTrackInfo): boolean => {
+    if (!track) return false;
+    if (track.id && seenIds.has(track.id)) return true;
+    if (track.sourceId && seenSourceIds.has(track.sourceId)) return true;
+
+    const cid = extractCanonicalTrackId(track.sourceId || track.id);
+    if (cid && seenCanonicalIds.has(cid)) return true;
+
+    const mk = getNormalizedTrackKey(track);
+    if (mk) {
+      const durations = metaBuckets.get(mk);
+      if (durations && durations.length > 0) {
+        const dur = typeof track.durationSec === 'number' && track.durationSec > 0 ? track.durationSec : -1;
+        if (dur < 0) return true;
+        for (let i = 0; i < durations.length; i++) {
+          const d = durations[i];
+          if (d < 0 || Math.abs(d - dur) <= 6) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+
+  const add = (track: MinimalTrackInfo): void => {
+    if (!track) return;
+    if (track.id) seenIds.add(track.id);
+    if (track.sourceId) seenSourceIds.add(track.sourceId);
+    const cid = extractCanonicalTrackId(track.sourceId || track.id);
+    if (cid) seenCanonicalIds.add(cid);
+
+    const mk = getNormalizedTrackKey(track);
+    if (mk) {
+      const dur = typeof track.durationSec === 'number' && track.durationSec > 0 ? track.durationSec : -1;
+      const bucket = metaBuckets.get(mk);
+      if (bucket) {
+        bucket.push(dur);
+      } else {
+        metaBuckets.set(mk, [dur]);
+      }
+    }
+  };
+
+  const hasOrAdd = (track: MinimalTrackInfo): boolean => {
+    if (has(track)) return true;
+    add(track);
+    return false;
+  };
+
+  if (initialTracks && initialTracks.length > 0) {
+    for (let i = 0; i < initialTracks.length; i++) {
+      add(initialTracks[i]);
+    }
+  }
+
+  return { has, add, hasOrAdd };
 }
 
 export function areTracksDuplicate(a: Record<string, any>, b: Record<string, any>): boolean {
@@ -282,11 +404,10 @@ export function areTracksDuplicate(a: Record<string, any>, b: Record<string, any
   const { title: tA, artist: aA } = cleanArtistAndTitle(a.title || '', a.artist || '');
   const { title: tB, artist: aB } = cleanArtistAndTitle(b.title || '', b.artist || '');
 
-  const norm = (s: string) => (s || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-  const normTA = norm(tA);
-  const normTB = norm(tB);
-  const normAA = norm(aA);
-  const normAB = norm(aB);
+  const normTA = normalizeAlphaNum(tA);
+  const normTB = normalizeAlphaNum(tB);
+  const normAA = normalizeAlphaNum(aA);
+  const normAB = normalizeAlphaNum(aB);
 
   if (normTA.length >= 2 && normTA === normTB && normAA.length >= 2 && normAA === normAB) {
     if (
@@ -304,9 +425,12 @@ export function areTracksDuplicate(a: Record<string, any>, b: Record<string, any
 }
 
 export function filterUniqueTracks<T extends Record<string, any>>(tracks: T[]): T[] {
+  if (!tracks || tracks.length <= 1) return tracks ? [...tracks] : [];
+  const index = createTrackDedupeIndex();
   const result: T[] = [];
-  for (const track of tracks) {
-    if (!result.some((existing) => areTracksDuplicate(existing, track))) {
+  for (let i = 0; i < tracks.length; i++) {
+    const track = tracks[i];
+    if (!index.hasOrAdd(track)) {
       result.push(track);
     }
   }
@@ -317,8 +441,8 @@ export function getTrackCanonicalKey(rawTitle: string): string {
   if (!rawTitle) return '';
   return rawTitle
     .toLowerCase()
-    .replace(/\s{0,}[\(\[]\s{0,}(remaster(ed)?(\s{0,}\d{4})?|digital\s{0,}remaster|\d{4}\s{0,}remaster|deluxe(\s{0,}edition)?|bonus\s{0,}track|official\s{0,}(video|audio)|visualizer)\s{0,}[\)\]]/gi, '')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(RE_CANONICAL_TITLE_TAGS, '')
+    .replace(RE_NON_ALNUM_SPACE_UNICODE, ' ')
     .trim();
 }
 
@@ -332,4 +456,6 @@ export default {
   filterUniqueTracks,
   escapeRegexLiteral,
   getTrackCanonicalKey,
+  getNormalizedTrackKey,
+  createTrackDedupeIndex,
 };

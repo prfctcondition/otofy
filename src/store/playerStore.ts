@@ -62,7 +62,7 @@ interface PlayerActions {
 
 export const cleanTrackId = (id: string): string => {
   if (!id) return '';
-  if (id.startsWith('wave-') || id.startsWith('track-') || id.startsWith('local-')) {
+  if (id.startsWith('wave-') || id.startsWith('track-') || id.startsWith('local-') || id.startsWith('sp-')) {
     return '';
   }
   if (id.startsWith('sc-') || id.startsWith('dm-sc-') || id.includes('-sc-')) {
@@ -375,10 +375,13 @@ const resolveStreamUrl = async (
     }
   }
 
-  const rawId = (track.sourceId && !track.sourceId.startsWith('wave-') && !track.sourceId.startsWith('track-') && !track.sourceId.startsWith('local-'))
+  const rawId = (track.sourceId && !track.sourceId.startsWith('wave-') && !track.sourceId.startsWith('track-') && !track.sourceId.startsWith('local-') && !track.sourceId.startsWith('sp-'))
     ? track.sourceId
-    : (track.id && !track.id.startsWith('wave-') && !track.id.startsWith('track-') && !track.id.startsWith('local-') ? track.id : '');
+    : (track.id && !track.id.startsWith('wave-') && !track.id.startsWith('track-') && !track.id.startsWith('local-') && !track.id.startsWith('sp-') ? track.id : '');
   const targetId = cleanTrackId(rawId);
+  if (!targetId && track.id.startsWith('sp-')) {
+    return { url: '', error: 'Track stream is unavailable because no valid source ID exists.' };
+  }
   let lastError = '';
 
   // 1. Try Electron IPC resolver

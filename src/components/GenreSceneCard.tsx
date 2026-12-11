@@ -41,7 +41,7 @@ export const GenreSceneCard: React.FC<GenreSceneCardProps> = ({
       tabIndex={0}
       onClick={onClick}
       onKeyDown={handleKeyDown}
-      className={`group relative flex flex-col justify-between p-3.5 rounded-2xl bg-white/95 hover:bg-white dark:bg-[#171820] dark:hover:bg-[#20222C] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/20 shadow-[0_2px_10px_rgba(15,23,42,0.04)] hover:shadow-md transition-colors duration-150 cursor-pointer overflow-hidden min-h-[124px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#142347]/40 dark:focus-visible:ring-white/40 ${className}`}
+      className={`group relative h-full min-h-[124px] flex flex-col p-3.5 rounded-2xl bg-white/95 hover:bg-white dark:bg-[#0D0D0F] dark:hover:bg-[#151518] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/15 shadow-[0_2px_10px_rgba(15,23,42,0.04)] hover:shadow-md transition-colors duration-150 cursor-pointer overflow-hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#142347]/40 dark:focus-visible:ring-white/40 ${className}`}
     >
       <div
         className="absolute left-0 top-3 bottom-3 w-1 rounded-r-full"
@@ -84,15 +84,17 @@ export const GenreSceneCard: React.FC<GenreSceneCardProps> = ({
       </div>
 
       {tags.length > 0 && (
-        <div className="pl-2 flex flex-wrap gap-1 mt-3">
-          {tags.slice(0, 3).map((tag) => (
-            <span
-              key={tag}
-              className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/[0.07] text-slate-600 dark:text-white/70"
-            >
-              {tag}
-            </span>
-          ))}
+        <div className="pl-2 mt-auto pt-3">
+          <div className="flex flex-wrap items-center gap-1 max-h-[20px] overflow-hidden">
+            {tags.slice(0, 3).map((tag) => (
+              <span
+                key={tag}
+                className="text-[10px] leading-[14px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/[0.06] border border-transparent dark:border-white/[0.08] text-slate-600 dark:text-white/70 whitespace-nowrap"
+              >
+                {tag}
+              </span>
+            ))}
+          </div>
         </div>
       )}
     </div>

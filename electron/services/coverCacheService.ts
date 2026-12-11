@@ -145,9 +145,47 @@ export function optimizeCoverUpstreamUrl(rawUrl: string, tier: CoverTier): strin
       return parsed.toString();
     }
 
+    if (host.includes('ytimg.com') && tier === 'thumb') {
+      parsed.pathname = parsed.pathname.replace(
+        /\/(?:maxresdefault|sddefault|hqdefault|hq720)\.(jpg|jpeg|webp)$/i,
+        '/mqdefault.$1'
+      );
+      return parsed.toString();
+    }
+
     return rawUrl;
   } catch {
     return rawUrl;
+  }
+}
+
+function isCdnSizedUrl(url: string, tier: CoverTier): boolean {
+  if (!url || !url.startsWith('http')) return false;
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+
+    if (host.includes('googleusercontent.com') || host.includes('ggpht.com')) {
+      if (tier === 'thumb') {
+        return /=w(?:[1-9]\d?|1\d\d|2[0-4]\d)-h|=s(?:[1-9]\d?|1\d\d|2[0-4]\d)(?:[^0-9]|$)/i.test(url);
+      }
+      return /=w544-h544/i.test(url);
+    }
+
+    if (host.includes('sndcdn.com')) {
+      if (tier === 'thumb') {
+        return /-(?:t200x200|t120x120|large|small|mini|tiny)\.[a-z0-9]+$/i.test(parsed.pathname);
+      }
+      return /-t500x500\.[a-z0-9]+$/i.test(parsed.pathname);
+    }
+
+    if (host.includes('ytimg.com') && tier === 'thumb') {
+      return /\/(?:mqdefault|default)\.(?:jpg|jpeg|webp)$/i.test(parsed.pathname);
+    }
+
+    return false;
+  } catch {
+    return false;
   }
 }
 
@@ -159,16 +197,31 @@ function getDiskFilePath(tier: CoverTier, hash: string): string {
   return path.join(getCacheDir(), `${tier}_${hash}.img`);
 }
 
-function resizeCoverIfNeeded(buf: Buffer, tier: CoverTier, rawContentType?: string): CachedCover {
+const MAX_CDN_BYPASS_BYTES = 80 * 1024; // 80 KB
+const SMALL_THUMB_BYTES = 25 * 1024; // 25 KB
+
+async function resizeCoverIfNeeded(
+  buf: Buffer,
+  tier: CoverTier,
+  rawContentType?: string,
+  isCdnSized = false
+): Promise<CachedCover> {
   const maxWidth = tier === 'thumb' ? 160 : 544;
   const jpegQuality = tier === 'thumb' ? 82 : 88;
   const detected = detectImageContentType(buf, rawContentType || 'image/jpeg');
 
+  // Skip nativeImage decoding for small 5-25 KB thumbnails or CDN-sized covers <= 80 KB
+  if (buf.byteLength <= SMALL_THUMB_BYTES || (isCdnSized && buf.byteLength <= MAX_CDN_BYPASS_BYTES)) {
+    return { buffer: buf, contentType: detected };
+  }
+
+  // Yield to Node event loop before and after CPU-bound nativeImage decode/resize
+  await new Promise<void>((r) => setImmediate(r));
   try {
     const img = nativeImage.createFromBuffer(buf);
     if (!img.isEmpty()) {
       const { width, height } = img.getSize();
-      if (width > maxWidth || height > maxWidth || (tier === 'thumb' && buf.byteLength > 24 * 1024)) {
+      if (width > maxWidth || height > maxWidth || buf.byteLength > MAX_CDN_BYPASS_BYTES) {
         const resized =
           width >= height
             ? img.resize({ width: Math.min(width, maxWidth), quality: 'good' })
@@ -181,6 +234,8 @@ function resizeCoverIfNeeded(buf: Buffer, tier: CoverTier, rawContentType?: stri
     }
   } catch {
     // Fallback to raw buffer if format unsupported (e.g. WebP / AVIF)
+  } finally {
+    await new Promise<void>((r) => setImmediate(r));
   }
 
   return { buffer: buf, contentType: detected };
@@ -324,7 +379,7 @@ export async function getCachedCover(options: {
       if (!optimizedUrl && tier === 'thumb') {
         const fullDisk = await readFromDisk('full', hash);
         if (fullDisk) {
-          const thumbEntry = resizeCoverIfNeeded(fullDisk.buffer, 'thumb', fullDisk.contentType);
+          const thumbEntry = await resizeCoverIfNeeded(fullDisk.buffer, 'thumb', fullDisk.contentType, false);
           ramCache.set(cacheKey, thumbEntry);
           void writeToDisk('thumb', hash, thumbEntry.buffer);
           return thumbEntry;
@@ -361,6 +416,7 @@ export async function getCachedCover(options: {
           clearTimeout(timer);
         }
 
+        let fetchedUrl = optimizedUrl;
         if (!res.ok) {
           // If optimized size URL failed (e.g. missing preset), try raw URL once
           if (optimizedUrl !== rawUrl && rawUrl.startsWith('http')) {
@@ -368,6 +424,7 @@ export async function getCachedCover(options: {
             const fallbackTimer = setTimeout(() => fallbackController.abort(), FETCH_TIMEOUT_MS);
             try {
               res = await fetch(rawUrl, { signal: fallbackController.signal });
+              fetchedUrl = rawUrl;
             } finally {
               clearTimeout(fallbackTimer);
             }
@@ -386,10 +443,11 @@ export async function getCachedCover(options: {
           return null;
         }
 
-        const processed = resizeCoverIfNeeded(
+        const processed = await resizeCoverIfNeeded(
           rawBuf,
           tier,
-          res.headers.get('content-type') || undefined
+          res.headers.get('content-type') || undefined,
+          isCdnSizedUrl(fetchedUrl, tier)
         );
 
         ramCache.set(cacheKey, processed);
@@ -423,8 +481,8 @@ export async function storeLocalEmbeddedCover(
     if (rawBuf.byteLength === 0) return null;
 
     const hash = crypto.createHash('sha256').update(rawBuf).digest('hex').slice(0, 32);
-    const fullEntry = resizeCoverIfNeeded(rawBuf, 'full', mimeType);
-    const thumbEntry = resizeCoverIfNeeded(rawBuf, 'thumb', mimeType);
+    const fullEntry = await resizeCoverIfNeeded(rawBuf, 'full', mimeType, false);
+    const thumbEntry = await resizeCoverIfNeeded(fullEntry.buffer, 'thumb', fullEntry.contentType, false);
 
     ramCache.set(`full:${hash}`, fullEntry);
     ramCache.set(`thumb:${hash}`, thumbEntry);

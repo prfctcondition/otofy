@@ -17,6 +17,10 @@ export const IDLE_DOWNLOAD: DownloadItemState = {
   progress: 0,
 };
 
+const checkedStatusIds = new Set<string>();
+const MAX_CHECKED_STATUS_IDS = 10000;
+const CHECK_STATUS_CHUNK_SIZE = 200;
+
 interface DownloadState {
   downloads: Record<string, DownloadItemState>;
   downloadedIds: string[];
@@ -135,6 +139,7 @@ export const useDownloadStore = create<DownloadState & DownloadActions>()((set, 
     if (!window.electronAPI?.cancelDownload) return;
     try {
       await window.electronAPI.cancelDownload(trackId);
+      checkedStatusIds.delete(trackId);
       set((s) => {
         const next = { ...s.downloads };
         delete next[trackId];
@@ -219,32 +224,63 @@ export const useDownloadStore = create<DownloadState & DownloadActions>()((set, 
   checkStatus: async (tracks: Track[]) => {
     if (!window.electronAPI?.checkDownloadStatus || !tracks || tracks.length === 0) return;
     try {
-      const results = await window.electronAPI.checkDownloadStatus(tracks);
-      if (!results) return;
+      const currentDownloads = get().downloads;
+      const unchecked: Track[] = [];
+      for (let i = 0; i < tracks.length; i++) {
+        const t = tracks[i];
+        if (!t?.id || checkedStatusIds.has(t.id)) continue;
+        const cur = currentDownloads[t.id];
+        if (cur && (cur.status === 'completed' || cur.status === 'downloading' || cur.status === 'queued')) {
+          checkedStatusIds.add(t.id);
+          continue;
+        }
+        unchecked.push(t);
+      }
+
+      if (unchecked.length === 0) return;
+
+      if (checkedStatusIds.size + unchecked.length > MAX_CHECKED_STATUS_IDS) {
+        checkedStatusIds.clear();
+      }
+      for (let i = 0; i < unchecked.length; i++) {
+        checkedStatusIds.add(unchecked[i].id);
+      }
 
       const newDownloads = { ...get().downloads };
       const completedSet = new Set(get().downloadedIds);
+      let hasChanges = false;
 
-      for (const [id, res] of Object.entries(results)) {
-        if (res.downloaded) {
-          completedSet.add(id);
-          // Only update if not currently active
-          const current = newDownloads[id];
-          if (!current || (current.status !== 'downloading' && current.status !== 'queued')) {
-            newDownloads[id] = {
-              status: 'completed',
-              progress: 100,
-              format: res.format,
-              filePath: res.filePath,
-            };
+      for (let offset = 0; offset < unchecked.length; offset += CHECK_STATUS_CHUNK_SIZE) {
+        const chunk = unchecked.slice(offset, offset + CHECK_STATUS_CHUNK_SIZE);
+        const results = await window.electronAPI.checkDownloadStatus(chunk);
+        if (!results) continue;
+
+        for (const [id, res] of Object.entries(results)) {
+          if (res.downloaded) {
+            if (!completedSet.has(id)) {
+              completedSet.add(id);
+              hasChanges = true;
+            }
+            const current = newDownloads[id];
+            if (!current || (current.status !== 'downloading' && current.status !== 'queued' && current.status !== 'completed')) {
+              newDownloads[id] = {
+                status: 'completed',
+                progress: 100,
+                format: res.format,
+                filePath: res.filePath,
+              };
+              hasChanges = true;
+            }
           }
         }
       }
 
-      set({
-        downloads: newDownloads,
-        downloadedIds: Array.from(completedSet),
-      });
+      if (hasChanges) {
+        set({
+          downloads: newDownloads,
+          downloadedIds: Array.from(completedSet),
+        });
+      }
     } catch (err) {
       console.warn('[DownloadStore] checkStatus error:', err);
     }
@@ -258,6 +294,7 @@ export const useDownloadStore = create<DownloadState & DownloadActions>()((set, 
       track,
     });
     if (res?.notFound) {
+      checkedStatusIds.delete(track.id);
       set((s) => {
         const next = { ...s.downloads };
         delete next[track.id];
@@ -274,6 +311,7 @@ export const useDownloadStore = create<DownloadState & DownloadActions>()((set, 
     if (!window.electronAPI?.removeDownloadedTrack) return;
     try {
       await window.electronAPI.removeDownloadedTrack(track);
+      checkedStatusIds.delete(track.id);
       set((s) => {
         const next = { ...s.downloads };
         delete next[track.id];
@@ -347,6 +385,7 @@ export const useDownloadStore = create<DownloadState & DownloadActions>()((set, 
         const idList: string[] = [];
         for (const t of list) {
           idList.push(t.id);
+          checkedStatusIds.add(t.id);
           newDownloads[t.id] = {
             status: 'completed',
             progress: 100,
@@ -405,6 +444,7 @@ export const useDownloadStore = create<DownloadState & DownloadActions>()((set, 
           const next = { ...s.downloads };
 
           if (status === 'idle') {
+            checkedStatusIds.delete(trackId);
             delete next[trackId];
             return {
               downloads: next,

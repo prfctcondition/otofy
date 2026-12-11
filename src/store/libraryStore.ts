@@ -1,3 +1,4 @@
+import { startTransition } from 'react';
 import { create } from 'zustand';
 import {
   isSystemPlaylist,
@@ -61,6 +62,7 @@ export interface NavigationSnapshot {
 
 const MAX_HISTORY_ENTRIES = 15;
 const MAX_CACHED_TRACK_SNAPSHOTS = 2;
+let selectPlaylistRequestSeq = 0;
 
 const trimHistorySnapshots = (entries: NavigationSnapshot[]): NavigationSnapshot[] => {
   const sliced =
@@ -170,8 +172,6 @@ interface LibraryActions {
   deletePlaylist: (id: string) => Promise<void>;
   addTrackToPlaylist: (playlistId: string, track: Track) => Promise<boolean>;
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => Promise<void>;
-  resolveTrack: (trackId: string, alternative: import('../types').TrackAlternative) => Promise<void>;
-  keepCurrentTrackMatch: (trackId: string) => Promise<void>;
   updatePlaylistTracks: (playlistId: string, updatedTracks: Track[]) => Promise<void>;
   setCurrentView: (view: 'home' | 'playlist' | 'search' | 'catalog' | 'settings' | 'stats') => void;
   openStats: () => void;
@@ -308,9 +308,12 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
 
   loadLibrary: async () => {
     try {
-      let playlists = await repo.getPlaylists();
-      const followedArtists = await repo.getFollowedArtists();
-      const savedAlbums = await repo.getSavedAlbums();
+      let [playlists, followedArtists, savedAlbums, savedOrderJson] = await Promise.all([
+        repo.getPlaylists(),
+        repo.getFollowedArtists(),
+        repo.getSavedAlbums(),
+        repo.getSetting('playlist_order'),
+      ]);
 
       if (playlists.length === 0) {
         await repo.createPlaylist(DEFAULT_INITIAL_PLAYLISTS[0]);
@@ -376,7 +379,6 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
       }
 
       // Restore custom playlist order if saved
-      const savedOrderJson = await repo.getSetting('playlist_order');
       if (savedOrderJson) {
         try {
           const order: string[] = JSON.parse(savedOrderJson);
@@ -461,6 +463,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
   },
 
   selectPlaylist: async (id) => {
+    const reqSeq = ++selectPlaylistRequestSeq;
     let pl = get().playlists.find((p) => p.id === id) || null;
     let tracks: Track[] = [];
 
@@ -530,6 +533,8 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
       }
     }
 
+    if (reqSeq !== selectPlaylistRequestSeq) return;
+
     const state = get();
     const isUserPl = isUserPlaylist(pl);
     const isAlbum = pl?.type === 'Album';
@@ -553,15 +558,17 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
     };
     const historyUpdate = pushHistoryEntry(state, snapshot);
 
-    set({
-      selectedPlaylistId: id,
-      viewingPlaylist: pl,
-      currentPlaylistTracks: tracks,
-      currentView: 'playlist',
-      currentArtistDetails: null,
-      tracklistSortBy: nextSortBy,
-      tracklistSortOrder: nextSortOrder,
-      ...historyUpdate,
+    startTransition(() => {
+      set({
+        selectedPlaylistId: id,
+        viewingPlaylist: pl,
+        currentPlaylistTracks: tracks,
+        currentView: 'playlist',
+        currentArtistDetails: null,
+        tracklistSortBy: nextSortBy,
+        tracklistSortOrder: nextSortOrder,
+        ...historyUpdate,
+      });
     });
   },
 
@@ -932,27 +939,6 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
     set({ librarySortBy: sortBy });
   },
 
-  keepCurrentTrackMatch: async (trackId: string) => {
-    const updated = await repo.dismissTrackConflict(trackId);
-    if (!updated) return;
-
-    const currentTracks = get().currentPlaylistTracks;
-    const nextTracks = currentTracks.map((t) => (t.id === trackId ? { ...t, unresolved: false, needsMatch: false, alternatives: [] } : t));
-    
-    // Also update current active track if playing
-    const playerStore = usePlayerStore.getState();
-    if (playerStore.activeTrack?.id === trackId) {
-      playerStore.setActiveTrackOnly({ ...playerStore.activeTrack, unresolved: false, needsMatch: false, alternatives: [] });
-    }
-
-    set({ currentPlaylistTracks: nextTracks });
-    const viewingPlId = get().selectedPlaylistId;
-    if (viewingPlId) {
-      await get().updatePlaylistTracks(viewingPlId, nextTracks);
-    }
-    useToastStore.getState().info('Match Confirmed', `Track confirmed with current audio stream.`);
-  },
-
   createPlaylistFromTracks: async (title: string, tracks: Track[]) => {
     const newPlaylist = await repo.createPlaylist({
       id: `pl-${Date.now()}`,
@@ -1138,11 +1124,6 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
   toggleLike: async (trackId, trackData) => {
     try {
       const newLiked = await repo.toggleLike(trackId, trackData);
-      set((s) => ({
-        currentPlaylistTracks: s.currentPlaylistTracks.map((t) =>
-          t.id === trackId ? { ...t, isLiked: newLiked } : t
-        ),
-      }));
 
       // Sync active track if currently playing
       const playerStore = usePlayerStore.getState();
@@ -1153,15 +1134,38 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
         playerStore.toggleActiveTrackLike(newLiked);
       }
 
-      const likedTracks = await repo.getPlaylistTracks('pl-liked');
-      set((s) => ({
-        playlists: s.playlists.map((p) =>
-          p.id === 'pl-liked' ? { ...p, songCount: likedTracks.length } : p
-        ),
-      }));
-
       if (get().selectedPlaylistId === 'pl-liked') {
-        await get().refreshPlaylistTracks();
+        if (!newLiked) {
+          set((s) => {
+            const nextTracks = s.currentPlaylistTracks.filter((t) => t.id !== trackId);
+            return {
+              currentPlaylistTracks: nextTracks,
+              playlists: s.playlists.map((p) =>
+                p.id === 'pl-liked' ? { ...p, songCount: nextTracks.length } : p
+              ),
+            };
+          });
+        } else {
+          const likedTracks = await repo.getPlaylistTracks('pl-liked');
+          set((s) => ({
+            currentPlaylistTracks: likedTracks,
+            playlists: s.playlists.map((p) =>
+              p.id === 'pl-liked' ? { ...p, songCount: likedTracks.length } : p
+            ),
+          }));
+        }
+      } else {
+        const plLiked = await repo.getPlaylist('pl-liked');
+        set((s) => ({
+          currentPlaylistTracks: s.currentPlaylistTracks.map((t) =>
+            t.id === trackId ? { ...t, isLiked: newLiked } : t
+          ),
+          playlists: s.playlists.map((p) =>
+            p.id === 'pl-liked'
+              ? { ...p, songCount: plLiked?.songCount ?? Math.max(0, p.songCount + (newLiked ? 1 : -1)) }
+              : p
+          ),
+        }));
       }
     } catch {
       set((s) => ({
@@ -1251,28 +1255,28 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
 
     // If adding to Liked Songs
     if (playlistId === 'pl-liked') {
-      const currentLiked = await repo.getPlaylistTracks('pl-liked');
-      const targetId = track.id;
-      const targetClean = cleanTrackId(track.sourceId || track.id);
-      const exists = currentLiked.some(
-        (t) =>
-          t.id === targetId ||
-          (t.sourceId && (t.sourceId === track.sourceId || t.sourceId === targetId)) ||
-          cleanTrackId(t.sourceId || t.id) === targetClean
-      );
+      const isViewingLiked = get().selectedPlaylistId === 'pl-liked';
+      let exists = false;
+      if (isViewingLiked) {
+        const targetId = track.id;
+        const targetClean = cleanTrackId(track.sourceId || track.id);
+        exists = get().currentPlaylistTracks.some(
+          (t) =>
+            t.id === targetId ||
+            (t.sourceId && (t.sourceId === track.sourceId || t.sourceId === targetId)) ||
+            cleanTrackId(t.sourceId || t.id) === targetClean
+        );
+      } else {
+        exists = await repo.isTrackInPlaylist('pl-liked', track);
+      }
       if (exists) {
         // Track is already in Liked Songs -> no-op to prevent duplicate
         return false;
       }
 
-      await repo.putTrack({ ...trackWithDate, isLiked: true });
+      const likedTrackEntry = { ...trackWithDate, isLiked: true };
+      await repo.putTrack(likedTrackEntry);
       await repo.addTrackToPlaylist('pl-liked', track.id);
-
-      set((s) => ({
-        currentPlaylistTracks: s.currentPlaylistTracks.map((t) =>
-          t.id === track.id ? { ...t, isLiked: true } : t
-        ),
-      }));
 
       const playerStore = usePlayerStore.getState();
       if (
@@ -1283,21 +1287,37 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
       }
 
       if (get().selectedPlaylistId === 'pl-liked') {
-        await get().refreshPlaylistTracks();
+        set((s) => {
+          const nextTracks = s.currentPlaylistTracks.some((t) => t.id === track.id)
+            ? s.currentPlaylistTracks.map((t) => (t.id === track.id ? likedTrackEntry : t))
+            : [...s.currentPlaylistTracks, likedTrackEntry];
+          return {
+            currentPlaylistTracks: nextTracks,
+            playlists: s.playlists.map((p) =>
+              p.id === 'pl-liked' ? { ...p, songCount: nextTracks.length } : p
+            ),
+          };
+        });
+      } else {
+        const plLiked = await repo.getPlaylist('pl-liked');
+        set((s) => ({
+          currentPlaylistTracks: s.currentPlaylistTracks.map((t) =>
+            t.id === track.id ? { ...t, isLiked: true } : t
+          ),
+          playlists: s.playlists.map((p) =>
+            p.id === 'pl-liked' ? { ...p, songCount: plLiked?.songCount ?? (p.songCount + 1) } : p
+          ),
+        }));
       }
-
-      const count = await repo.getPlaylistTracks('pl-liked').then((ts) => ts.length);
-      set((s) => ({
-        playlists: s.playlists.map((p) =>
-          p.id === 'pl-liked' ? { ...p, songCount: count } : p
-        ),
-      }));
       return true;
     }
 
     // Normal playlist add: check for duplicates first
-    const currentTracks = await repo.getPlaylistTracks(playlistId);
-    if (currentTracks.some((t) => areTracksDuplicate(t, track))) {
+    const isViewingTarget = get().selectedPlaylistId === playlistId;
+    const isDup = isViewingTarget
+      ? get().currentPlaylistTracks.some((t) => areTracksDuplicate(t, track))
+      : await repo.isTrackInPlaylist(playlistId, track);
+    if (isDup) {
       useToastStore.getState().addToast({
         type: 'info',
         title: 'Already in playlist',
@@ -1320,20 +1340,37 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
     }
 
     if (get().selectedPlaylistId === playlistId) {
-      await get().refreshPlaylistTracks();
+      set((s) => {
+        const nextTracks = s.currentPlaylistTracks.some((t) => t.id === track.id)
+          ? s.currentPlaylistTracks
+          : [...s.currentPlaylistTracks, trackWithDate];
+        return {
+          currentPlaylistTracks: nextTracks,
+          playlists: s.playlists.map((p) =>
+            p.id === playlistId
+              ? {
+                  ...p,
+                  songCount: nextTracks.length,
+                  removedTrackIds: (p.removedTrackIds || []).filter((id) => id !== track.id && id !== track.sourceId),
+                }
+              : p
+          ),
+        };
+      });
+    } else {
+      const updatedPl = await repo.getPlaylist(playlistId);
+      set((s) => ({
+        playlists: s.playlists.map((p) =>
+          p.id === playlistId
+            ? {
+                ...p,
+                songCount: updatedPl?.songCount ?? (p.songCount + 1),
+                removedTrackIds: (p.removedTrackIds || []).filter((id) => id !== track.id && id !== track.sourceId),
+              }
+            : p
+        ),
+      }));
     }
-    const updatedCount = await repo.getPlaylistTracks(playlistId).then((ts) => ts.length);
-    set((s) => ({
-      playlists: s.playlists.map((p) =>
-        p.id === playlistId
-          ? {
-              ...p,
-              songCount: updatedCount,
-              removedTrackIds: (p.removedTrackIds || []).filter((id) => id !== track.id && id !== track.sourceId),
-            }
-          : p
-      ),
-    }));
 
     // Background two-way synchronization to cloud platform
     if (isYtCloud && playlistId !== 'pl-yt-liked' && window.electronAPI?.cloudAddTrackToPlaylist) {
@@ -1380,11 +1417,10 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
     const sourceId = targetTrack?.sourceId;
 
     await repo.removeTrackFromPlaylist(playlistId, trackId);
+    const tombstoneIds = [trackId];
+    if (sourceId) tombstoneIds.push(sourceId);
+
     if (playlistId === 'pl-liked') {
-      // Sync Liked Songs removal
-      set((s) => ({
-        currentPlaylistTracks: s.currentPlaylistTracks.filter((t) => t.id !== trackId),
-      }));
       const playerStore = usePlayerStore.getState();
       if (
         playerStore.activeTrack &&
@@ -1392,26 +1428,38 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
       ) {
         playerStore.toggleActiveTrackLike(false);
       }
-    } else {
-      if (get().selectedPlaylistId === playlistId) {
-        await get().refreshPlaylistTracks();
-      }
     }
-    const count = await repo.getPlaylistTracks(playlistId).then((ts) => ts.length);
-    const tombstoneIds = [trackId];
-    if (sourceId) tombstoneIds.push(sourceId);
 
-    set((s) => ({
-      playlists: s.playlists.map((p) =>
-        p.id === playlistId
-          ? {
-              ...p,
-              songCount: count,
-              removedTrackIds: Array.from(new Set([...(p.removedTrackIds || []), ...tombstoneIds])),
-            }
-          : p
-      ),
-    }));
+    if (get().selectedPlaylistId === playlistId) {
+      set((s) => {
+        const nextTracks = s.currentPlaylistTracks.filter((t) => t.id !== trackId);
+        return {
+          currentPlaylistTracks: nextTracks,
+          playlists: s.playlists.map((p) =>
+            p.id === playlistId
+              ? {
+                  ...p,
+                  songCount: nextTracks.length,
+                  removedTrackIds: Array.from(new Set([...(p.removedTrackIds || []), ...tombstoneIds])),
+                }
+              : p
+          ),
+        };
+      });
+    } else {
+      const updatedPl = await repo.getPlaylist(playlistId);
+      set((s) => ({
+        playlists: s.playlists.map((p) =>
+          p.id === playlistId
+            ? {
+                ...p,
+                songCount: updatedPl?.songCount ?? Math.max(0, p.songCount - 1),
+                removedTrackIds: Array.from(new Set([...(p.removedTrackIds || []), ...tombstoneIds])),
+              }
+            : p
+        ),
+      }));
+    }
 
     // Background two-way removal from cloud platform
     if (isYtCloud && playlistId !== 'pl-yt-liked' && window.electronAPI?.cloudRemoveTrackFromPlaylist) {
@@ -1428,47 +1476,6 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
         trackId,
         sourceId,
       }).catch((e) => console.warn('[Library] Failed to remove track from remote SoundCloud playlist:', e));
-    }
-  },
-
-  resolveTrack: async (trackId, chosenAlternative) => {
-    const updated = await repo.resolveTrack(trackId, chosenAlternative);
-    if (updated) {
-      set((s) => {
-        const nextCurrentTracks = s.currentPlaylistTracks.map((t) =>
-          t.id === trackId ? updated : t
-        );
-        const nextViewingPlaylist = s.viewingPlaylist
-          ? { ...s.viewingPlaylist }
-          : null;
-        const nextHistory = s.history.map((entry) => ({
-          ...entry,
-          currentPlaylistTracks: entry.currentPlaylistTracks?.map((t) =>
-            t.id === trackId ? updated : t
-          ),
-          viewingPlaylist: entry.viewingPlaylist ? { ...entry.viewingPlaylist } : null,
-        }));
-        return {
-          currentPlaylistTracks: [...nextCurrentTracks],
-          viewingPlaylist: nextViewingPlaylist,
-          history: nextHistory,
-        };
-      });
-
-      // Synchronize playerStore if activeTrack or queue contains this track
-      const ps = usePlayerStore.getState();
-      if (ps.activeTrack?.id === trackId) {
-        usePlayerStore.setState({
-          activeTrack: updated,
-          queue: ps.queue.map((t) => (t.id === trackId ? updated : t)),
-        });
-      } else if (ps.queue.some((t) => t.id === trackId)) {
-        usePlayerStore.setState({
-          queue: ps.queue.map((t) => (t.id === trackId ? updated : t)),
-        });
-      }
-
-      useToastStore.getState().success('Track Resolved', `Matched to "${updated.title}".`);
     }
   },
 
@@ -1529,12 +1536,14 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
       currentArtistDetails: isSpecialView ? null : state.currentArtistDetails,
     };
     const historyUpdate = pushHistoryEntry(state, snapshot);
-    set({
-      currentView: view,
-      viewingPlaylist: isSpecialView ? null : state.viewingPlaylist,
-      currentPlaylistTracks: isSpecialView ? [] : state.currentPlaylistTracks,
-      currentArtistDetails: view === 'playlist' ? state.currentArtistDetails : null,
-      ...historyUpdate,
+    startTransition(() => {
+      set({
+        currentView: view,
+        viewingPlaylist: isSpecialView ? null : state.viewingPlaylist,
+        currentPlaylistTracks: isSpecialView ? [] : state.currentPlaylistTracks,
+        currentArtistDetails: view === 'playlist' ? state.currentArtistDetails : null,
+        ...historyUpdate,
+      });
     });
   },
 
@@ -1549,12 +1558,14 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
       currentArtistDetails: null,
     };
     const historyUpdate = pushHistoryEntry(state, snapshot);
-    set({
-      currentView: 'catalog',
-      viewingPlaylist: null,
-      currentPlaylistTracks: [],
-      currentArtistDetails: null,
-      ...historyUpdate,
+    startTransition(() => {
+      set({
+        currentView: 'catalog',
+        viewingPlaylist: null,
+        currentPlaylistTracks: [],
+        currentArtistDetails: null,
+        ...historyUpdate,
+      });
     });
   },
 
@@ -1569,12 +1580,14 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
       currentArtistDetails: null,
     };
     const historyUpdate = pushHistoryEntry(state, snapshot);
-    set({
-      currentView: 'stats',
-      viewingPlaylist: null,
-      currentPlaylistTracks: [],
-      currentArtistDetails: null,
-      ...historyUpdate,
+    startTransition(() => {
+      set({
+        currentView: 'stats',
+        viewingPlaylist: null,
+        currentPlaylistTracks: [],
+        currentArtistDetails: null,
+        ...historyUpdate,
+      });
     });
   },
 
@@ -1589,12 +1602,14 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
       currentArtistDetails: null,
     };
     const historyUpdate = pushHistoryEntry(state, snapshot);
-    set({
-      currentView: 'settings',
-      viewingPlaylist: null,
-      currentPlaylistTracks: [],
-      currentArtistDetails: null,
-      ...historyUpdate,
+    startTransition(() => {
+      set({
+        currentView: 'settings',
+        viewingPlaylist: null,
+        currentPlaylistTracks: [],
+        currentArtistDetails: null,
+        ...historyUpdate,
+      });
     });
   },
 
@@ -1613,15 +1628,17 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
         : get().tracklistSortBy;
       const nextSortOrder = isUserPl || isAlbum ? 'asc' : get().tracklistSortOrder;
 
-      set({
-        historyIndex: nextIdx,
-        currentView: target.currentView,
-        selectedPlaylistId: target.selectedPlaylistId,
-        viewingPlaylist: target.viewingPlaylist,
-        currentPlaylistTracks: target.currentPlaylistTracks,
-        currentArtistDetails: target.currentArtistDetails,
-        tracklistSortBy: nextSortBy,
-        tracklistSortOrder: nextSortOrder,
+      startTransition(() => {
+        set({
+          historyIndex: nextIdx,
+          currentView: target.currentView,
+          selectedPlaylistId: target.selectedPlaylistId,
+          viewingPlaylist: target.viewingPlaylist,
+          currentPlaylistTracks: target.currentPlaylistTracks,
+          currentArtistDetails: target.currentArtistDetails,
+          tracklistSortBy: nextSortBy,
+          tracklistSortOrder: nextSortOrder,
+        });
       });
 
       if (
@@ -1654,15 +1671,17 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
         : get().tracklistSortBy;
       const nextSortOrder = isUserPl || isAlbum ? 'asc' : get().tracklistSortOrder;
 
-      set({
-        historyIndex: nextIdx,
-        currentView: target.currentView,
-        selectedPlaylistId: target.selectedPlaylistId,
-        viewingPlaylist: target.viewingPlaylist,
-        currentPlaylistTracks: target.currentPlaylistTracks,
-        currentArtistDetails: target.currentArtistDetails,
-        tracklistSortBy: nextSortBy,
-        tracklistSortOrder: nextSortOrder,
+      startTransition(() => {
+        set({
+          historyIndex: nextIdx,
+          currentView: target.currentView,
+          selectedPlaylistId: target.selectedPlaylistId,
+          viewingPlaylist: target.viewingPlaylist,
+          currentPlaylistTracks: target.currentPlaylistTracks,
+          currentArtistDetails: target.currentArtistDetails,
+          tracklistSortBy: nextSortBy,
+          tracklistSortOrder: nextSortOrder,
+        });
       });
 
       if (

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { audioEngine } from '../audio/AudioEngine';
 import { usePlayerStore } from '../store/playerStore';
-import { isAppVisible, subscribeAppVisibility } from '../utils/windowVisibility';
+import { shouldAnimateVisuals, subscribeVisualActivity } from '../utils/windowVisibility';
 
 export interface TimedLyricLine {
   time: number;
@@ -86,7 +86,7 @@ export function useLyricsSync({ enabled, lines, isPlaying, trackKey }: UseLyrics
     let running = true;
 
     const tick = () => {
-      if (!running || !isAppVisible()) {
+      if (!running || !shouldAnimateVisuals()) {
         rafId = 0;
         return;
       }
@@ -94,9 +94,9 @@ export function useLyricsSync({ enabled, lines, isPlaying, trackKey }: UseLyrics
       rafId = requestAnimationFrame(tick);
     };
 
-    const handleVisibility = (visible: boolean) => {
+    const handleVisualActivity = (active: boolean) => {
       if (!running) return;
-      if (visible) {
+      if (active) {
         syncAt(audioEngine.currentTime || 0);
         if (!rafId) rafId = requestAnimationFrame(tick);
       } else if (rafId) {
@@ -105,10 +105,10 @@ export function useLyricsSync({ enabled, lines, isPlaying, trackKey }: UseLyrics
       }
     };
 
-    if (isAppVisible()) {
+    if (shouldAnimateVisuals()) {
       rafId = requestAnimationFrame(tick);
     }
-    const unsubVis = subscribeAppVisibility(handleVisibility);
+    const unsubVis = subscribeVisualActivity(handleVisualActivity);
 
     return () => {
       running = false;
@@ -160,7 +160,7 @@ export function useLyricsAutoScroll({
 
   const scrollToActive = useCallback(() => {
     if (!enabled || activeLineIndex < 0) return;
-    if (!isAppVisible() || !document.hasFocus()) return;
+    if (!shouldAnimateVisuals()) return;
     if (Date.now() < pausedUntilRef.current) return;
 
     const container = containerRef.current;

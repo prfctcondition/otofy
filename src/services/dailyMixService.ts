@@ -483,16 +483,10 @@ export async function fetchGenreTracksBatch(queries: string[]): Promise<Track[]>
   return allTracks;
 }
 
-const MIX_REFRESH_INTERVAL = 24 * 60 * 60 * 1000; // 24 hours
-
 export async function shouldRefreshMixes(): Promise<boolean> {
-  const lastRefresh = await repo.getSetting('dailyMixLastRefresh');
-  if (!lastRefresh) return true;
-  const lastDate = new Date(parseInt(lastRefresh, 10));
-  const today = new Date();
-  const isDifferentDay = lastDate.toDateString() !== today.toDateString();
-  const isExpired = Date.now() - parseInt(lastRefresh, 10) > 18 * 60 * 60 * 1000;
-  return isDifferentDay || isExpired;
+  // Background Daily Mix auto-refresh is disabled because Daily Mix cards were removed from HomeScreen.
+  // Tracks are fetched on demand only when a specific mix is explicitly opened via getDailyMixTracks(mix).
+  return false;
 }
 
 /**
@@ -645,10 +639,8 @@ export async function generateDailyMixes(): Promise<DailyMixConfig[]> {
 
     mixTracks = mixTracks.map((t, idx) => ({ ...t, number: idx + 1 }));
 
-    // Save tracks to DB so they can be played directly
-    for (const t of mixTracks) {
-      await repo.putTrack(t);
-    }
+    // Save tracks to DB in a batch so they can be played directly
+    await repo.putTracks(mixTracks);
 
     const { title: dynamicTitle, subtitle: dynamicSubtitle } = computeMixMeta(
       mixTracks,
@@ -708,14 +700,18 @@ export async function getDailyMixTracks(mixConfig: DailyMixConfig): Promise<Trac
     const genreQuery = mixConfig.genre || (mixConfig.mixNumber === 0 ? 'Discover Weekly' : `Mix ${mixConfig.mixNumber}`);
     const freshTracks = await apiGetGenreTracks(genreQuery);
     if (freshTracks.length > 0) {
-      for (const t of freshTracks) {
-        await repo.putTrack(t);
-      }
+      await repo.putTracks(freshTracks);
       tracks = freshTracks;
+      storedMixesCache = null;
       try {
-        await db.dailyMixes.update(mixConfig.id, {
-          trackIds: JSON.stringify(tracks.map((t) => t.id)),
+        await db.dailyMixes.put({
+          id: mixConfig.id,
+          genre: mixConfig.genre,
+          mixNumber: mixConfig.mixNumber,
+          title: mixConfig.title,
+          subtitle: mixConfig.subtitle,
           lastGeneratedAt: Date.now(),
+          trackIds: JSON.stringify(tracks.map((t) => t.id)),
         });
       } catch {}
     }
@@ -759,12 +755,23 @@ export async function getStationTracks(station: StationItem): Promise<Track[]> {
     gradientTo: '#142347',
   }));
 
-  for (const t of stationTracks) {
-    await repo.putTrack(t);
-  }
+  await repo.putTracks(stationTracks);
 
   stationTracksCache.set(station.id, stationTracks);
   return stationTracks;
+}
+
+function buildPresetMixConfig(preset: GenrePreset): DailyMixConfig {
+  const { title, subtitle } = computeMixMeta([], preset.mixNumber, preset.genre);
+  return {
+    id: `mix-${preset.mixNumber}`,
+    genre: preset.genre,
+    mixNumber: preset.mixNumber,
+    title,
+    subtitle,
+    lastGeneratedAt: 0,
+    trackIds: [],
+  };
 }
 
 export async function getStoredDailyMixes(): Promise<DailyMixConfig[]> {
@@ -776,10 +783,16 @@ export async function getStoredDailyMixes(): Promise<DailyMixConfig[]> {
   try {
     const rawMixes = await db.dailyMixes.toArray();
     if (rawMixes.length === 0) {
-      return await generateDailyMixes();
+      // Never trigger background network generation when DB mixes are absent;
+      // return lightweight preset metadata and fetch tracks only if explicitly opened.
+      const presets = GENRE_PRESETS.map(buildPresetMixConfig);
+      storedMixesCache = presets;
+      storedMixesCacheTime = Date.now();
+      return presets;
     }
 
     const parsed: DailyMixConfig[] = [];
+    const seenMixNumbers = new Set<number>();
     for (const r of rawMixes) {
       const trackIds: string[] = typeof r.trackIds === 'string' ? JSON.parse(r.trackIds) : r.trackIds;
       // Use sample of first 10 tracks to fast compute meta without scanning the whole database
@@ -790,6 +803,7 @@ export async function getStoredDailyMixes(): Promise<DailyMixConfig[]> {
       }
       const meta = computeMixMeta(sampleTracks, r.mixNumber, r.genre);
 
+      seenMixNumbers.add(r.mixNumber);
       parsed.push({
         id: r.id,
         genre: r.genre,
@@ -797,19 +811,21 @@ export async function getStoredDailyMixes(): Promise<DailyMixConfig[]> {
         title: meta.title || r.title,
         subtitle: meta.subtitle || r.subtitle,
         lastGeneratedAt: r.lastGeneratedAt,
-        trackIds,
+        trackIds: trackIds || [],
       });
     }
 
-    // If any mix has fewer than 40 tracks, regenerate them so user gets 40+ tracks
-    if (parsed.some((m) => !m.trackIds || m.trackIds.length < 40)) {
-      return await generateDailyMixes();
+    for (const preset of GENRE_PRESETS) {
+      if (!seenMixNumbers.has(preset.mixNumber)) {
+        parsed.push(buildPresetMixConfig(preset));
+      }
     }
+    parsed.sort((a, b) => a.mixNumber - b.mixNumber);
 
     storedMixesCache = parsed;
     storedMixesCacheTime = Date.now();
     return parsed;
   } catch {
-    return await generateDailyMixes();
+    return GENRE_PRESETS.map(buildPresetMixConfig);
   }
 }

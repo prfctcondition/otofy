@@ -1,7 +1,7 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import { audioEngine } from './AudioEngine';
 import { usePlayerStore } from '../store/playerStore';
-import { isAppVisible, subscribeAppVisibility } from '../utils/windowVisibility';
+import { shouldAnimateVisuals, subscribeVisualActivity } from '../utils/windowVisibility';
 
 interface AudioReactiveOptions {
   baseScale?: number;
@@ -63,7 +63,7 @@ export function useAudioReactive(
 
     const tick = () => {
       if (!isRunning) return;
-      if (!isAppVisible() || audioEngine.paused) {
+      if (!shouldAnimateVisuals() || audioEngine.paused) {
         stopLoop();
         return;
       }
@@ -97,19 +97,19 @@ export function useAudioReactive(
     };
 
     const startLoop = () => {
-      if (isRunning || !isAppVisible()) return;
+      if (isRunning || !shouldAnimateVisuals()) return;
       isRunning = true;
       el.style.transformOrigin = 'center center';
       el.style.willChange = 'transform, opacity';
       rafId = requestAnimationFrame(tick);
     };
 
-    if (isAppVisible()) {
+    if (shouldAnimateVisuals()) {
       startLoop();
     }
 
-    const unsubVisibility = subscribeAppVisibility((visible) => {
-      if (visible && isPlaying) {
+    const unsubVisibility = subscribeVisualActivity((active) => {
+      if (active && isPlaying) {
         startLoop();
       } else {
         stopLoop();

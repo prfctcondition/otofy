@@ -4,7 +4,7 @@ import { useEqStore } from '../store/eqStore';
 import { usePlayerStore } from '../store/playerStore';
 import { EQ_BANDS, EQ_PRESETS } from '../audio/presets';
 import audioEngine from '../audio/AudioEngine';
-import { isAppVisible, subscribeAppVisibility } from '../utils/windowVisibility';
+import { shouldAnimateVisuals, subscribeVisualActivity } from '../utils/windowVisibility';
 
 interface EqualizerModalProps {
   isOpen: boolean;
@@ -167,7 +167,7 @@ export const EqualizerModal: React.FC<EqualizerModalProps> = ({ isOpen, onClose 
 
     const renderSpectrum = () => {
       if (!running) return;
-      if (!isAppVisible() || audioEngine.paused) {
+      if (!shouldAnimateVisuals() || audioEngine.paused) {
         stop();
         return;
       }
@@ -206,7 +206,7 @@ export const EqualizerModal: React.FC<EqualizerModalProps> = ({ isOpen, onClose 
     };
 
     const start = () => {
-      if (running || !isAppVisible()) return;
+      if (running || !shouldAnimateVisuals()) return;
       running = true;
       animId = requestAnimationFrame(renderSpectrum);
     };
@@ -219,12 +219,12 @@ export const EqualizerModal: React.FC<EqualizerModalProps> = ({ isOpen, onClose 
       }
     };
 
-    if (isAppVisible()) {
+    if (shouldAnimateVisuals()) {
       start();
     }
 
-    const unsubVis = subscribeAppVisibility((visible) => {
-      if (visible && isPlaying) start();
+    const unsubVis = subscribeVisualActivity((active) => {
+      if (active && isPlaying) start();
       else stop();
     });
 

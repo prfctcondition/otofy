@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { audioEngine } from '../audio/AudioEngine';
 import { usePlayerStore } from '../store/playerStore';
 import type { LrcLine, LrcWord } from '../services/lyricsService';
-import { isAppVisible, subscribeAppVisibility } from '../utils/windowVisibility';
+import { shouldAnimateVisuals, subscribeVisualActivity } from '../utils/windowVisibility';
 
 export interface LiquidWordLineProps {
   line: LrcLine;
@@ -17,7 +17,7 @@ export interface LiquidWordLineProps {
 
 /**
  * Splits a line-synced lyric line into synthetic word timings across
- * [line.time, nextLineTime || line.time + max(2.2, wordCount * 0.45)].
+ * [line.time, line.time + clampedDuration] so long instrumental gaps don't crawl.
  */
 function buildLineSyncedWords(
   line: LrcLine,
@@ -30,15 +30,18 @@ function buildLineSyncedWords(
   if (tokens.length === 0) return [];
 
   const startSec = line.time;
-  const fallbackEnd = startSec + Math.max(2.2, tokens.length * 0.45);
-  const endSec =
-    typeof nextLineTime === 'number' && Number.isFinite(nextLineTime) && nextLineTime > startSec
-      ? nextLineTime
-      : typeof lineDurationSec === 'number' && Number.isFinite(lineDurationSec) && lineDurationSec > 0
-      ? startSec + lineDurationSec
-      : fallbackEnd;
+  let totalDuration: number;
 
-  const totalDuration = Math.max(0.2, endSec - startSec);
+  if (typeof nextLineTime === 'number' && Number.isFinite(nextLineTime) && nextLineTime > startSec) {
+    const rawDuration = nextLineTime - startSec;
+    totalDuration = Math.max(0.2, Math.min(rawDuration, Math.max(2.5, tokens.length * 0.55), 7.0));
+  } else if (typeof lineDurationSec === 'number' && Number.isFinite(lineDurationSec) && lineDurationSec > 0) {
+    totalDuration = Math.max(0.2, Math.min(lineDurationSec, Math.max(2.5, tokens.length * 0.55), 7.0));
+  } else {
+    totalDuration = Math.min(Math.max(2.5, tokens.length * 0.52), 7.0);
+  }
+
+  const endSec = startSec + totalDuration;
   let totalWeight = 0;
   const weights = tokens.map((token) => {
     const weight = Math.max(2, token.length);
@@ -67,7 +70,8 @@ export const LiquidWordLine: React.FC<LiquidWordLineProps> = React.memo(
     nextLineTime,
     lineDurationSec,
   }) => {
-    const wordRefs = useRef<Array<HTMLSpanElement | null>>([]);
+    const fillRefs = useRef<Array<HTMLSpanElement | null>>([]);
+    const glowRefs = useRef<Array<HTMLSpanElement | null>>([]);
     const lastPctRef = useRef<number[]>([]);
     const lastGlowRef = useRef<number[]>([]);
 
@@ -87,14 +91,15 @@ export const LiquidWordLine: React.FC<LiquidWordLineProps> = React.memo(
       if (!isActive || effectiveWords.length === 0) return;
 
       const words = effectiveWords;
-      wordRefs.current.length = words.length;
+      fillRefs.current.length = words.length;
+      glowRefs.current.length = words.length;
       lastPctRef.current = new Array(words.length).fill(-1);
       lastGlowRef.current = new Array(words.length).fill(-1);
 
       const applyWordsAt = (nowSec: number) => {
         for (let i = 0; i < words.length; i++) {
-          const el = wordRefs.current[i];
-          if (!el) continue;
+          const fillEl = fillRefs.current[i];
+          if (!fillEl) continue;
           const w = words[i];
           const duration = Math.max(0.01, w.end - w.begin);
 
@@ -127,12 +132,35 @@ export const LiquidWordLine: React.FC<LiquidWordLineProps> = React.memo(
 
           if (lastPctRef.current[i] !== pct) {
             lastPctRef.current[i] = pct;
-            el.style.setProperty('--wp', `${pct}%`);
+            if (pct <= 0) {
+              fillEl.style.setProperty('--wp', '0%');
+              fillEl.style.visibility = 'hidden';
+              fillEl.style.willChange = 'auto';
+            } else if (pct >= 100) {
+              fillEl.style.setProperty('--wp', '100%');
+              fillEl.style.visibility = 'visible';
+              fillEl.style.willChange = 'auto';
+            } else {
+              fillEl.style.visibility = 'visible';
+              fillEl.style.willChange = 'clip-path';
+              fillEl.style.setProperty('--wp', `${pct}%`);
+            }
           }
 
           if (enableWordGlow && lastGlowRef.current[i] !== glow) {
             lastGlowRef.current[i] = glow;
-            el.style.setProperty('--wg', `${glow}`);
+            const glowEl = glowRefs.current[i];
+            if (glowEl) {
+              if (glow <= 0) {
+                glowEl.style.setProperty('--wg', '0');
+                glowEl.style.visibility = 'hidden';
+                glowEl.style.willChange = 'auto';
+              } else {
+                glowEl.style.visibility = 'visible';
+                glowEl.style.willChange = 'opacity';
+                glowEl.style.setProperty('--wg', `${glow}`);
+              }
+            }
           }
         }
       };
@@ -154,7 +182,7 @@ export const LiquidWordLine: React.FC<LiquidWordLineProps> = React.memo(
       let running = true;
 
       const tick = () => {
-        if (!running || !isAppVisible()) {
+        if (!running || !shouldAnimateVisuals()) {
           rafId = 0;
           return;
         }
@@ -162,9 +190,9 @@ export const LiquidWordLine: React.FC<LiquidWordLineProps> = React.memo(
         rafId = requestAnimationFrame(tick);
       };
 
-      const handleVis = (visible: boolean) => {
+      const handleVisualActivity = (active: boolean) => {
         if (!running) return;
-        if (visible) {
+        if (active) {
           applyWordsAt(audioEngine.currentTime || 0);
           if (!rafId) rafId = requestAnimationFrame(tick);
         } else if (rafId) {
@@ -173,10 +201,10 @@ export const LiquidWordLine: React.FC<LiquidWordLineProps> = React.memo(
         }
       };
 
-      if (isAppVisible()) {
+      if (shouldAnimateVisuals()) {
         rafId = requestAnimationFrame(tick);
       }
-      const unsubVis = subscribeAppVisibility(handleVis);
+      const unsubVis = subscribeVisualActivity(handleVisualActivity);
 
       return () => {
         running = false;
@@ -192,37 +220,6 @@ export const LiquidWordLine: React.FC<LiquidWordLineProps> = React.memo(
     const isLight = themeMode === 'light';
     const solidColor = isLight ? '#142347' : '#FFFFFF';
     const dimmedColor = isLight ? 'rgba(20, 35, 71, 0.35)' : 'rgba(255, 255, 255, 0.38)';
-
-    if (!enableWordGlow) {
-      return (
-        <span>
-          {effectiveWords.map((w, idx) => {
-            const separator = idx < effectiveWords.length - 1 ? ' ' : '';
-            return (
-              <React.Fragment key={idx}>
-                <span
-                  ref={(el) => {
-                    wordRefs.current[idx] = el;
-                  }}
-                  style={
-                    {
-                      '--wp': '0%',
-                      backgroundImage: `linear-gradient(to right, ${solidColor} 0%, ${solidColor} var(--wp), ${dimmedColor} var(--wp), ${dimmedColor} 100%)`,
-                      WebkitBackgroundClip: 'text',
-                      WebkitTextFillColor: 'transparent',
-                    } as React.CSSProperties
-                  }
-                >
-                  {w.text}
-                </span>
-                {separator}
-              </React.Fragment>
-            );
-          })}
-        </span>
-      );
-    }
-
     const glowTextShadow = isLight
       ? '0 0 6px rgba(20, 35, 71, 0.2)'
       : '0 0 14px rgba(255, 255, 255, 0.75), 0 0 24px rgba(255, 255, 255, 0.28)';
@@ -233,36 +230,44 @@ export const LiquidWordLine: React.FC<LiquidWordLineProps> = React.memo(
           const separator = idx < effectiveWords.length - 1 ? ' ' : '';
           return (
             <React.Fragment key={idx}>
-              <span
-                ref={(el) => {
-                  wordRefs.current[idx] = el;
-                }}
-                className="relative inline-block"
-                style={
-                  {
-                    '--wp': '0%',
-                    '--wg': '0',
-                  } as React.CSSProperties
-                }
-              >
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none select-none absolute inset-0"
-                  style={{
-                    color: 'transparent',
-                    textShadow: glowTextShadow,
-                    opacity: 'var(--wg, 0)',
-                  }}
-                >
+              <span className="relative inline-block">
+                {enableWordGlow && (
+                  <span
+                    ref={(el) => {
+                      glowRefs.current[idx] = el;
+                    }}
+                    aria-hidden="true"
+                    className="pointer-events-none select-none absolute inset-0"
+                    style={
+                      {
+                        '--wg': '0',
+                        color: 'transparent',
+                        textShadow: glowTextShadow,
+                        opacity: 'var(--wg, 0)',
+                        visibility: 'hidden',
+                      } as React.CSSProperties
+                    }
+                  >
+                    {w.text}
+                  </span>
+                )}
+                <span className="relative" style={{ color: dimmedColor }}>
                   {w.text}
                 </span>
                 <span
-                  className="relative"
-                  style={{
-                    backgroundImage: `linear-gradient(to right, ${solidColor} 0%, ${solidColor} var(--wp), ${dimmedColor} var(--wp), ${dimmedColor} 100%)`,
-                    WebkitBackgroundClip: 'text',
-                    WebkitTextFillColor: 'transparent',
+                  ref={(el) => {
+                    fillRefs.current[idx] = el;
                   }}
+                  aria-hidden="true"
+                  className="pointer-events-none select-none absolute inset-0"
+                  style={
+                    {
+                      '--wp': '0%',
+                      color: solidColor,
+                      clipPath: 'inset(0 calc(100% - var(--wp, 0%)) 0 0)',
+                      visibility: 'hidden',
+                    } as React.CSSProperties
+                  }
                 >
                   {w.text}
                 </span>

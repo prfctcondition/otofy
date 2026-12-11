@@ -12,7 +12,6 @@ import {
   Cloud,
   Loader2,
   Sparkles,
-  HelpCircle,
   ExternalLink,
   FolderArchive,
   FileUp,
@@ -95,13 +94,13 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
     current: number;
     total: number;
     matched: number;
-    unresolved: number;
+    skipped: number;
     currentTrackTitle: string;
   }>({
     current: 0,
     total: 0,
     matched: 0,
-    unresolved: 0,
+    skipped: 0,
     currentTrackTitle: '',
   });
 
@@ -546,7 +545,7 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
       current: 0,
       total: spotifyData.tracks.length,
       matched: 0,
-      unresolved: 0,
+      skipped: 0,
       currentTrackTitle: 'Initializing YouTube Music matcher...',
     });
 
@@ -559,11 +558,21 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
 
     try {
       let matchedTracks: Track[] = [];
+      let totalSourceTracks = spotifyData.tracks.length;
+      let skippedCount = 0;
+
       if (window.electronAPI?.importAndMatchSpotify) {
-        matchedTracks = await window.electronAPI.importAndMatchSpotify({
+        const matchResult = await window.electronAPI.importAndMatchSpotify({
           tracks: spotifyData.tracks,
           playlistTitle: spotifyData.title,
         });
+        if (Array.isArray(matchResult)) {
+          matchedTracks = matchResult;
+        } else if (matchResult) {
+          matchedTracks = Array.isArray(matchResult.tracks) ? matchResult.tracks : [];
+          totalSourceTracks = typeof matchResult.total === 'number' ? matchResult.total : spotifyData.tracks.length;
+          skippedCount = typeof matchResult.skippedCount === 'number' ? matchResult.skippedCount : Math.max(0, totalSourceTracks - matchedTracks.length);
+        }
       } else {
         const res = await fetch('/api/spotify/match', {
           method: 'POST',
@@ -577,16 +586,36 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
           const ej = await res.json().catch(() => ({}));
           throw new Error(ej.error || 'Failed to match Spotify tracks.');
         }
-        matchedTracks = await res.json();
+        const matchResult = await res.json();
+        if (Array.isArray(matchResult)) {
+          matchedTracks = matchResult;
+        } else if (matchResult) {
+          matchedTracks = Array.isArray(matchResult.tracks) ? matchResult.tracks : [];
+          totalSourceTracks = typeof matchResult.total === 'number' ? matchResult.total : spotifyData.tracks.length;
+          skippedCount = typeof matchResult.skippedCount === 'number' ? matchResult.skippedCount : Math.max(0, totalSourceTracks - matchedTracks.length);
+        }
       }
 
       if (importRunIdRef.current !== runId) return;
+
+      const playableTracks = matchedTracks.filter((t) => Boolean(t?.sourceId));
+      skippedCount = Math.max(skippedCount, totalSourceTracks - playableTracks.length);
+
+      if (playableTracks.length === 0) {
+        setError(`Could not automatically match any playable tracks from "${spotifyData.title}" (${totalSourceTracks} skipped).`);
+        setIsMatching(false);
+        setSpotifyStage('idle');
+        setCloseWarning('');
+        return;
+      }
 
       // Stage 3: Atomic batch save to IndexedDB + Zustand
       setSpotifyStage('saving');
       setMatchProgress((prev) => ({
         ...prev,
-        current: prev.total || spotifyData.tracks.length,
+        current: prev.total || totalSourceTracks,
+        matched: playableTracks.length,
+        skipped: skippedCount,
         currentTrackTitle: 'Saving playlist & tracks to library...',
       }));
 
@@ -599,7 +628,7 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
           gradientTo: '#064E3B',
           iconName: 'sparkles',
         },
-        matchedTracks
+        playableTracks
       );
 
       if (importRunIdRef.current !== runId) return;
@@ -610,24 +639,22 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
       setCreatedPlaylistId(savedPl.id);
       setSuccess(true);
 
-      const unresolvedCount = savedTracks.filter((t) => t.unresolved).length;
-      const matchedCount = savedTracks.length - unresolvedCount;
+      const matchedCount = savedTracks.length;
+      const summaryText =
+        skippedCount > 0
+          ? `Imported ${matchedCount} / ${totalSourceTracks} tracks (${skippedCount} not found)`
+          : `All ${matchedCount} tracks matched and saved.`;
 
-      setSuccessMessage(
-        `Imported ${savedTracks.length} tracks (${matchedCount} matched, ${unresolvedCount} need review)`
-      );
+      setSuccessMessage(summaryText);
 
-      if (unresolvedCount > 0) {
+      if (skippedCount > 0) {
         useToastStore
           .getState()
-          .info(
-            'Unresolved Tracks',
-            `${unresolvedCount} track(s) have potential duration differences. Click the amber "Match?" badge in the playlist to review.`
-          );
+          .info('Spotify Import Complete', summaryText);
       } else {
         useToastStore
           .getState()
-          .success('Spotify Import Complete', `All ${savedTracks.length} tracks matched and saved.`);
+          .success('Spotify Import Complete', summaryText);
       }
 
       autoCloseTimerRef.current = setTimeout(() => {
@@ -1066,12 +1093,14 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
                 <div className="flex items-center gap-2 shrink-0">
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 dark:bg-white/15 text-[#142347] dark:text-white border border-slate-300 dark:border-white/20">
                     <Check size={11} className="shrink-0 stroke-[2.5]" />
-                    <span>{matchProgress.matched} confirmed</span>
+                    <span>{matchProgress.matched} matched</span>
                   </span>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800/50">
-                    <HelpCircle size={11} className="shrink-0" />
-                    <span>{matchProgress.unresolved} need review</span>
-                  </span>
+                  {matchProgress.skipped > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-white/10 text-[#64748B] dark:text-white/70 border border-slate-200 dark:border-white/15">
+                      <AlertCircle size={11} className="shrink-0" />
+                      <span>{matchProgress.skipped} not found</span>
+                    </span>
+                  )}
                 </div>
               </div>
             </div>

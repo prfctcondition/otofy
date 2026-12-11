@@ -22,13 +22,10 @@ export interface DbTrack {
   sourceId?: string;
   playbackCount: number;
   lastPlayedAt?: number;
-  unresolved?: boolean;
-  needsMatch?: boolean;
-  alternatives?: any[];
-  originalSpotifyPreview?: string;
   artistBrowseId?: string;
   artistBrowseIds?: Record<string, string>;
   albumBrowseId?: string;
+  externalUrl?: string;
   views?: number;
 }
 

@@ -1,5 +1,5 @@
 import { useAudioReactive } from './audio/useAudioReactive';
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { ViewportMode, Track, Playlist, ArtistDetails, SourceType, IconType } from './types';
 import { TopNavbar } from './components/TopNavbar';
@@ -55,8 +55,6 @@ import {
   getStoredDailyMixes,
   getDailyMixTracks,
   getStationTracks,
-  shouldRefreshMixes,
-  generateDailyMixes,
   computeMixMeta,
 } from './services/dailyMixService';
 
@@ -262,17 +260,6 @@ export default function App() {
       await libraryStore.loadLibrary();
       await useSettingsStore.getState().initFromSystem();
       initAnalyticsTracker();
-
-      // Check / Generate 24-hour Daily Dynamic Mixes
-      try {
-        let mixes = await getStoredDailyMixes();
-        if (mixes.length === 0 || (await shouldRefreshMixes())) {
-          mixes = await generateDailyMixes();
-        }
-        // Mixes are refreshed/loaded without auto-selecting any track on startup
-      } catch (err) {
-        console.warn('[App] Daily mixes init error:', err);
-      }
 
       // Initial scan and load of downloaded/local files
       try {
@@ -529,61 +516,74 @@ export default function App() {
   const tracklistSortOrder = useLibraryStore((s) => s.tracklistSortOrder);
 
   const sortedTracks = useMemo(() => {
+    if (tracklistSortBy === 'custom' || filteredTracks.length <= 1) {
+      return filteredTracks;
+    }
+
     const list = [...filteredTracks];
-    if (tracklistSortBy === 'custom') {
+    const dir = tracklistSortOrder === 'desc' ? -1 : 1;
+
+    if (tracklistSortBy === 'dateAdded') {
+      const timeMap = new Map<Track, number>();
+      for (let i = 0; i < list.length; i++) {
+        const t = list[i];
+        const parsed = t.dateAdded ? Date.parse(t.dateAdded) : 0;
+        timeMap.set(t, Number.isFinite(parsed) ? parsed : 0);
+      }
+      list.sort((a, b) => {
+        const timeA = timeMap.get(a) || 0;
+        const timeB = timeMap.get(b) || 0;
+        const cmp = timeA !== timeB ? timeA - timeB : (a.number || 0) - (b.number || 0);
+        return cmp * dir;
+      });
       return list;
     }
-    list.sort((a, b) => {
-      let cmp = 0;
-      if (tracklistSortBy === 'title') {
-        cmp = (a.title || '').localeCompare(b.title || '');
-      } else if (tracklistSortBy === 'artist') {
-        cmp = (a.artist || '').localeCompare(b.artist || '');
-      } else if (tracklistSortBy === 'duration') {
-        cmp = (a.durationSec || 0) - (b.durationSec || 0);
-      } else if (tracklistSortBy === 'popularity') {
-        const getPop = (t: Track): number => {
-          if (typeof t.views === 'number' && t.views > 0) return t.views;
-          if (typeof t.playbackCount === 'number' && t.playbackCount > 0) return t.playbackCount;
-          if (typeof (t as any).playback_count === 'number' && (t as any).playback_count > 0) return (t as any).playback_count;
-          // For artist official discography tracks without explicit view count, use position rank
-          if (t.id.startsWith('artist-') && typeof t.number === 'number' && t.number > 0) {
-            return Math.max(1, 1000000 - t.number * 1000);
-          }
-          return 0;
-        };
 
-        const popA = getPop(a);
-        const popB = getPop(b);
-        if (popA !== popB) {
-          cmp = popA - popB;
-        } else {
-          // If view counts match or are absent, top songs list position denotes popularity
-          cmp = (b.number || 0) - (a.number || 0);
-        }
-      } else {
-        // dateAdded
-        const timeA = a.dateAdded && !isNaN(Date.parse(a.dateAdded)) ? Date.parse(a.dateAdded) : 0;
-        const timeB = b.dateAdded && !isNaN(Date.parse(b.dateAdded)) ? Date.parse(b.dateAdded) : 0;
-        if (timeA !== timeB) {
-          cmp = timeA - timeB;
-        } else {
-          cmp = (a.number || 0) - (b.number || 0);
-        }
+    if (tracklistSortBy === 'duration') {
+      list.sort((a, b) => ((a.durationSec || 0) - (b.durationSec || 0)) * dir);
+      return list;
+    }
+
+    if (tracklistSortBy === 'title') {
+      list.sort((a, b) => (a.title || '').localeCompare(b.title || '') * dir);
+      return list;
+    }
+
+    if (tracklistSortBy === 'artist') {
+      list.sort((a, b) => (a.artist || '').localeCompare(b.artist || '') * dir);
+      return list;
+    }
+
+    // popularity
+    const popMap = new Map<Track, number>();
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      let pop = 0;
+      if (typeof t.views === 'number' && t.views > 0) pop = t.views;
+      else if (typeof t.playbackCount === 'number' && t.playbackCount > 0) pop = t.playbackCount;
+      else if (typeof (t as any).playback_count === 'number' && (t as any).playback_count > 0) pop = (t as any).playback_count;
+      else if (t.id.startsWith('artist-') && typeof t.number === 'number' && t.number > 0) {
+        pop = Math.max(1, 1000000 - t.number * 1000);
       }
-      return tracklistSortOrder === 'desc' ? -cmp : cmp;
+      popMap.set(t, pop);
+    }
+
+    list.sort((a, b) => {
+      const popA = popMap.get(a) || 0;
+      const popB = popMap.get(b) || 0;
+      const cmp = popA !== popB ? popA - popB : (b.number || 0) - (a.number || 0);
+      return cmp * dir;
     });
     return list;
   }, [filteredTracks, tracklistSortBy, tracklistSortOrder]);
 
-  // Conduct popularity analysis on current tracks (playlist, album, or artist page)
+  // Conduct popularity analysis on current tracks (batched to avoid N/25 full re-renders)
   useEffect(() => {
     if (!currentPlaylistTracks || currentPlaylistTracks.length === 0) return;
     if (currentPlaylist.type === 'Artist' && currentPlaylistTracks.some((t) => (t.views || 0) > 0)) {
       return;
     }
 
-    // Find all tracks in active view that lack view count (enrich entire list progressively)
     const missing = currentPlaylistTracks
       .filter((t) => !t.views || t.views === 0)
       .map((t) => ({
@@ -598,6 +598,7 @@ export default function App() {
     const timer = setTimeout(async () => {
       try {
         const batchSize = 25;
+        const aggregatedPopMap: Record<string, number> = {};
         for (let i = 0; i < missing.length; i += batchSize) {
           if (isCancelled) break;
           const chunk = missing.slice(i, i + batchSize);
@@ -614,14 +615,17 @@ export default function App() {
               if (resp.ok) popMap = await resp.json();
             } catch {}
           }
-          if (!isCancelled && popMap && Object.keys(popMap).length > 0) {
-            await libraryStore.updateTracksPopularity(popMap);
+          if (!isCancelled && popMap) {
+            Object.assign(aggregatedPopMap, popMap);
           }
+        }
+        if (!isCancelled && Object.keys(aggregatedPopMap).length > 0) {
+          await libraryStore.updateTracksPopularity(aggregatedPopMap);
         }
       } catch (err) {
         console.warn('[App] analyzeTracksPopularity error:', err);
       }
-    }, 250);
+    }, 350);
 
     return () => {
       isCancelled = true;
@@ -688,7 +692,16 @@ export default function App() {
     }
   };
 
-  const handleSelectTrack = (track: Track, queue: Track[]) => {
+  const selectTrackImplRef = useRef((track: Track, queue: Track[]) => {
+    updateActiveQueuePlaylistId(currentPlaylist.id);
+    recordCurrentEntityPlayed();
+    const qSource = currentPlaylist.type === 'Artist' ? 'artist' : currentPlaylist.type === 'Album' ? 'album' : 'playlist';
+    playTrack(track, queue, qSource);
+    if (currentPlaylist.type === 'Artist' && hasMoreTracks) {
+      handleLoadMoreArtistTracks();
+    }
+  });
+  selectTrackImplRef.current = (track: Track, queue: Track[]) => {
     updateActiveQueuePlaylistId(currentPlaylist.id);
     recordCurrentEntityPlayed();
     const qSource = currentPlaylist.type === 'Artist' ? 'artist' : currentPlaylist.type === 'Album' ? 'album' : 'playlist';
@@ -697,6 +710,9 @@ export default function App() {
       handleLoadMoreArtistTracks();
     }
   };
+  const handleSelectTrack = useCallback((track: Track, queue: Track[]) => {
+    selectTrackImplRef.current(track, queue);
+  }, []);
 
   const handleNextTrack = () => {
     playerNextTrack();
@@ -1007,7 +1023,7 @@ export default function App() {
     }
   };
 
-  const handleOpenArtistView = async (artistName: string, source?: 'YT' | 'SC', browseId?: string) => {
+  const openArtistViewImpl = async (artistName: string, source?: 'YT' | 'SC', browseId?: string) => {
     if (!artistName || artistName.trim().length === 0) return;
     const cleanName = artistName.trim();
     const artistViewId = `artist-${cleanName.toLowerCase().replace(/\s+/g, '-')}`;
@@ -1264,8 +1280,13 @@ export default function App() {
       libraryStore.setIsLoadingTracks(false);
     }
   };
+  const openArtistViewRef = useRef(openArtistViewImpl);
+  openArtistViewRef.current = openArtistViewImpl;
+  const handleOpenArtistView = useCallback((artistName: string, source?: 'YT' | 'SC', browseId?: string) => {
+    return openArtistViewRef.current(artistName, source, browseId);
+  }, []);
 
-  const handleOpenAlbumView = async (
+  const openAlbumViewImpl = async (
     browseId?: string,
     albumTitle?: string,
     artistName?: string,
@@ -1469,6 +1490,16 @@ export default function App() {
       libraryStore.setIsLoadingTracks(false);
     }
   };
+  const openAlbumViewRef = useRef(openAlbumViewImpl);
+  openAlbumViewRef.current = openAlbumViewImpl;
+  const handleOpenAlbumView = useCallback((
+    browseId?: string,
+    albumTitle?: string,
+    artistName?: string,
+    source?: 'YT' | 'SC'
+  ) => {
+    return openAlbumViewRef.current(browseId, albumTitle, artistName, source);
+  }, []);
 
   return (
     <div className="relative flex flex-col h-screen w-screen overflow-hidden bg-[#E2E8F0] dark:bg-[#000000] text-[#142347] dark:text-white font-sans antialiased select-none">
@@ -1562,7 +1593,6 @@ export default function App() {
               ) : (
                 <div
                   ref={mainScrollRef}
-                  key={selectedPlaylistId || currentPlaylist.id}
                   className="flex-1 overflow-y-auto flex flex-col"
                 >
                   <div className="relative z-30">
@@ -1588,6 +1618,7 @@ export default function App() {
 
                   <div className="flex-1 pb-16 relative z-10">
                     <DenseTrackTable
+                      scrollContainerRef={mainScrollRef}
                       tracks={sortedTracks}
                       activeTrackId={activeTrack?.id || ''}
                       isPlaying={isPlaying}
@@ -1654,7 +1685,6 @@ export default function App() {
             ) : (
               <div
                 ref={mobileScrollRef}
-                key={selectedPlaylistId || currentPlaylist.id}
                 className="flex-1 overflow-y-auto"
               >
                 <div className="relative z-30">
@@ -1679,6 +1709,7 @@ export default function App() {
                 </div>
                 <div className="pb-6">
                   <DenseTrackTable
+                    scrollContainerRef={mobileScrollRef}
                     tracks={sortedTracks}
                     activeTrackId={activeTrack?.id || ''}
                     isPlaying={isPlaying}

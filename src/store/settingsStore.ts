@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import audioEngine from '../audio/AudioEngine';
+import { setPauseAnimationsOnBlurState } from '../utils/windowVisibility';
 
 export type StreamingQuality = 'low' | 'normal' | 'high';
 export type AutoLaunchMode = 'no' | 'yes' | 'minimized';
@@ -40,6 +41,7 @@ export interface SettingsState {
 
   // 6. System / Performance
   hardwareAcceleration: boolean;
+  pauseAnimationsOnBlur: boolean;
   discordPresenceMode: 'listening' | 'playing';
   obsOverlayEnabled: boolean;
 
@@ -66,6 +68,7 @@ export interface SettingsState {
   setCloseToTray: (closeToTray: boolean) => Promise<void>;
   setDownloadsPath: (downloadsPath: string) => void;
   setHardwareAcceleration: (hardwareAcceleration: boolean) => Promise<void>;
+  setPauseAnimationsOnBlur: (enabled: boolean) => void;
   setDiscordPresenceMode: (discordPresenceMode: 'listening' | 'playing') => void;
   setObsOverlayEnabled: (enabled: boolean) => Promise<void>;
   setLanguage: (language: SupportedLanguage) => void;
@@ -93,6 +96,7 @@ export const useSettingsStore = create<SettingsState>()(
       closeToTray: true,
       downloadsPath: '',
       hardwareAcceleration: true,
+      pauseAnimationsOnBlur: true,
       discordPresenceMode: 'listening',
       obsOverlayEnabled: true,
       language: getInitialLanguage(),
@@ -189,6 +193,11 @@ export const useSettingsStore = create<SettingsState>()(
         }
       },
 
+      setPauseAnimationsOnBlur: (pauseAnimationsOnBlur) => {
+        set({ pauseAnimationsOnBlur });
+        setPauseAnimationsOnBlurState(pauseAnimationsOnBlur);
+      },
+
       initFromSystem: async () => {
         if (!window.electronAPI) return;
 
@@ -225,11 +234,17 @@ export const useSettingsStore = create<SettingsState>()(
         if (window.electronAPI?.setObsOverlayEnabled) {
           window.electronAPI.setObsOverlayEnabled(state.obsOverlayEnabled !== false).catch(() => {});
         }
+        setPauseAnimationsOnBlurState(state.pauseAnimationsOnBlur !== false);
       },
     }),
     {
       name: 'otofy-settings',
       version: 3,
+      onRehydrateStorage: () => (state) => {
+        if (state) {
+          setPauseAnimationsOnBlurState(state.pauseAnimationsOnBlur !== false);
+        }
+      },
       migrate: (persistedState: any, version: number) => {
         let nextState = { ...persistedState };
         if (version < 2) {

@@ -88,7 +88,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   );
 
   const compactGenres = useMemo(
-    () => HOME_FEATURED_GENRES.filter((item) => !TRENDING_IDS.has(item.id)).slice(0, 8),
+    () => HOME_FEATURED_GENRES.filter((item) => !TRENDING_IDS.has(item.id)).slice(0, 12),
     []
   );
 
@@ -100,11 +100,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   };
 
   const getQuickAccessSubtitle = (item: QuickAccessItem) => {
-    if (item.id === 'qa-history') return t.home.historySubtitle || item.subtitle;
-    return item.subtitle;
-  };
-
-  const getQuickAccessBadge = (item: QuickAccessItem) => {
     if (item.id === 'qa-liked') {
       return `${likedCount} ${t.library?.tracksCount || 'tracks'}`;
     }
@@ -112,9 +107,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       return isRu ? 'Микс недели' : 'Weekly Mix';
     }
     if (item.id === 'qa-history') {
-      return isRu ? 'Недавние' : 'Recent';
+      return t.home.historySubtitle || (isRu ? 'Последние 50 треков' : 'Last 50 played');
     }
-    return '';
+    return item.subtitle || '';
   };
 
   const openWavePlaylistView = (tracks: Track[]) => {
@@ -271,47 +266,47 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   return (
     <div
       id="home-screen-view"
-      className="flex-1 overflow-y-auto px-6 py-5 pb-8 relative select-none bg-[#EEF2F7]/90 dark:bg-transparent"
+      className="flex-1 overflow-y-auto px-4 @[560px]:px-6 py-5 pb-8 relative select-none bg-[#EEF2F7]/90 dark:bg-[#000000] @container"
     >
-      <div className="w-full flex flex-col gap-5">
+      <div className="w-full flex flex-col gap-4 @[760px]:gap-5 @[1100px]:gap-6">
         {/* 1. HERO CENTERPIECE: MY WAVE */}
         <section id="my-wave-hero-section" className="relative z-10">
           <div
             onClick={handleOpenWaveView}
-            className="relative min-h-[192px] overflow-hidden rounded-3xl bg-white/95 hover:bg-white dark:bg-[#0C0D12] dark:hover:bg-[#11131B] border border-slate-200/90 hover:border-slate-300 dark:border-white/10 dark:hover:border-white/20 p-6 sm:p-7 shadow-[0_8px_28px_rgba(15,23,42,0.06),inset_0_1px_1.5px_rgba(255,255,255,0.95)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.55)] flex flex-col lg:flex-row items-start lg:items-center justify-between gap-5 group transition-colors duration-200 cursor-pointer"
+            className="relative min-h-[192px] overflow-hidden rounded-3xl bg-white/95 hover:bg-white dark:bg-gradient-to-br dark:from-[#121214] dark:via-[#0A0A0C] dark:to-[#050507] dark:hover:from-[#161619] dark:hover:via-[#0D0D10] dark:hover:to-[#070709] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/15 p-6 @[1100px]:p-8 shadow-[0_8px_28px_rgba(15,23,42,0.06),inset_0_1px_1.5px_rgba(255,255,255,0.95)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.65)] flex flex-col @[760px]:flex-row items-start @[760px]:items-center @[760px]:justify-between gap-4 @[760px]:gap-6 group transition-colors duration-200 cursor-pointer"
           >
-            {/* Layered CSS radial highlights (zero backdrop-filter GPU overhead) */}
+            {/* Layered CSS radial highlights (light theme only; dark theme stays strict OLED monochrome) */}
             <div
-              className="pointer-events-none absolute inset-0 opacity-95 dark:opacity-100"
+              className="pointer-events-none absolute inset-0 opacity-95 dark:hidden"
               style={{
                 backgroundImage:
                   'radial-gradient(circle at 8% 20%, rgba(51, 125, 255, 0.16), transparent 44%), radial-gradient(circle at 88% 85%, rgba(168, 85, 247, 0.14), transparent 42%)',
               }}
             />
 
-            <div className="relative z-10 flex items-start sm:items-center gap-4 sm:gap-5 min-w-0 flex-1">
-              <div className="relative w-16 h-16 sm:w-20 sm:h-20 shrink-0 rounded-2xl bg-[#142347] text-white dark:bg-white dark:text-black flex items-center justify-center shadow-lg dark:shadow-[0_6px_24px_rgba(255,255,255,0.18)] overflow-hidden transition-transform duration-200 group-hover:scale-[1.03]">
-                <Waves size={36} />
+            <div className="relative z-10 flex items-start @[560px]:items-center gap-4 @[760px]:gap-5 min-w-0 w-full @[760px]:w-auto @[760px]:flex-1">
+              <div className="relative w-14 h-14 @[560px]:w-16 @[560px]:h-16 @[1100px]:w-20 @[1100px]:h-20 shrink-0 rounded-2xl bg-[#142347] text-white dark:bg-white dark:text-black flex items-center justify-center shadow-lg dark:shadow-[0_6px_24px_rgba(255,255,255,0.14)] overflow-hidden transition-transform duration-200 group-hover:scale-[1.03]">
+                <Waves size={34} />
               </div>
 
               <div className="flex flex-col min-w-0 flex-1">
-                <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black tracking-wider uppercase bg-[#142347]/[0.06] text-[#142347] border border-[#142347]/10 dark:bg-white/10 dark:text-white/90 dark:border-white/15">
+                <div className="flex items-center gap-2 mb-1.5 flex-nowrap overflow-hidden">
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black tracking-wider uppercase bg-[#142347]/[0.06] text-[#142347] border border-[#142347]/10 dark:bg-white/[0.08] dark:text-white/90 dark:border-white/10 whitespace-nowrap shrink-0">
                     {t.wave?.badge || 'Personal Stream'}
                   </span>
                   {favoriteArtists.length > 0 && (
-                    <span className="text-[11px] text-[#64748B] dark:text-white/55 font-semibold truncate">
+                    <span className="text-[11px] text-[#64748B] dark:text-white/55 font-semibold whitespace-nowrap truncate">
                       {favoriteArtists.length} {t.wave?.artistsCount || 'favorite artists'}
                     </span>
                   )}
                 </div>
 
-                <h1 className="text-3xl sm:text-4xl font-black text-[#142347] dark:text-white tracking-tight leading-none truncate">
+                <h1 className="text-3xl @[1100px]:text-4xl font-black text-[#142347] dark:text-white tracking-tight leading-none truncate">
                   {t.wave?.title || 'My Wave'}
                 </h1>
 
                 <p
-                  className="text-xs sm:text-sm text-[#475569] dark:text-white/70 max-w-3xl truncate mt-1.5"
+                  className="text-xs @[760px]:text-sm text-[#475569] dark:text-white/70 max-w-3xl truncate mt-1.5"
                   title={
                     favoriteArtists.length > 0
                       ? `${t.wave?.artistsPrefix || 'Based on: '}${favoriteArtists.join(', ')}`
@@ -330,7 +325,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       return (
                         <div
                           key={artistName}
-                          className="inline-flex items-center gap-1.5 pl-1 pr-2.5 py-0.5 rounded-full bg-slate-100/90 dark:bg-white/[0.07] border border-slate-200/80 dark:border-white/10 max-w-[156px]"
+                          className="inline-flex items-center gap-1.5 pl-1 pr-2.5 py-0.5 rounded-full bg-slate-100/90 dark:bg-white/[0.05] border border-slate-200/80 dark:border-white/[0.08] max-w-[156px]"
                         >
                           {avatar ? (
                             <CoverImage
@@ -340,7 +335,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                               className="h-4 w-4 rounded-full object-cover shrink-0"
                             />
                           ) : (
-                            <span className="h-4 w-4 rounded-full bg-[#142347]/10 dark:bg-white/15 flex items-center justify-center shrink-0">
+                            <span className="h-4 w-4 rounded-full bg-[#142347]/10 dark:bg-white/10 flex items-center justify-center shrink-0">
                               <Music size={10} className="text-[#142347] dark:text-white/75" />
                             </span>
                           )}
@@ -351,7 +346,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       );
                     })}
                     {favoriteArtists.length > 4 && (
-                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold text-[#64748B] dark:text-white/55 bg-slate-100/80 dark:bg-white/[0.05] border border-slate-200/70 dark:border-white/10">
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold text-[#64748B] dark:text-white/55 bg-slate-100/80 dark:bg-white/[0.05] border border-slate-200/70 dark:border-white/[0.08]">
                         +{favoriteArtists.length - 4}
                       </span>
                     )}
@@ -360,7 +355,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
             </div>
 
-            <div className="relative z-10 flex items-center gap-2.5 w-full lg:w-auto justify-end shrink-0">
+            <div className="relative z-10 flex items-center flex-wrap @[480px]:flex-nowrap gap-2.5 w-full @[760px]:w-auto justify-start @[760px]:justify-end shrink-0">
               {favoriteArtists.length > 0 && (
                 <button
                   type="button"
@@ -369,7 +364,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     handleRemixWave();
                   }}
                   disabled={isWaveLoading}
-                  className="h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-[#142347] border border-slate-200/90 dark:bg-white/10 dark:hover:bg-white/15 dark:text-white/90 dark:hover:text-white dark:border-white/15 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
+                  className="h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-[#142347] border border-slate-200/90 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:text-white/90 dark:hover:text-white dark:border-white/10 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
                   title={t.wave?.remixDesc || 'Remix My Wave with fresh tracks'}
                 >
                   <Shuffle size={14} className="text-slate-600 dark:text-white/75" />
@@ -383,7 +378,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   e.stopPropagation();
                   setIsOnboardingModalOpen(true);
                 }}
-                className="h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-[#142347] border border-slate-200/90 dark:bg-white/10 dark:hover:bg-white/15 dark:text-white/90 dark:hover:text-white dark:border-white/15 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
+                className="h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-[#142347] border border-slate-200/90 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:text-white/90 dark:hover:text-white dark:border-white/10 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
                 title={t.wave?.tune || 'Tune'}
               >
                 <Sparkles size={14} className="text-slate-600 dark:text-white/75" />
@@ -395,7 +390,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 type="button"
                 onClick={handleWaveClick}
                 disabled={isWaveLoading}
-                className="h-11 sm:h-12 px-6 sm:px-7 rounded-2xl bg-[#142347] text-white hover:bg-[#101b38] dark:bg-white dark:text-black dark:hover:bg-white/90 active:scale-95 transition-all font-extrabold text-sm sm:text-base flex items-center gap-2 shadow-[0_6px_20px_rgba(20,35,71,0.22)] dark:shadow-[0_6px_24px_rgba(255,255,255,0.2)] cursor-pointer shrink-0"
+                className="h-11 @[1100px]:h-12 px-5 @[760px]:px-6 @[1100px]:px-7 rounded-2xl bg-[#142347] text-white hover:bg-[#101b38] dark:bg-white dark:text-black dark:hover:bg-white/90 active:scale-95 transition-all font-extrabold text-sm @[1100px]:text-base flex items-center gap-2 shadow-[0_6px_20px_rgba(20,35,71,0.22)] dark:shadow-[0_6px_24px_rgba(255,255,255,0.2)] cursor-pointer shrink-0"
                 title={t.wave?.listen || 'Listen'}
               >
                 {isWaveLoading ? (
@@ -411,17 +406,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
         {/* 2. QUICK ACCESS STRIP (3 system cards: Liked Songs, Discover Weekly, History) */}
         <section id="quick-access-section" className="relative z-10">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          <div className="grid grid-cols-1 @[560px]:grid-cols-3 gap-3 @[1100px]:gap-4">
             {quickAccessItems.map((item) => {
               const title = getQuickAccessTitle(item);
               const subtitle = getQuickAccessSubtitle(item);
-              const badge = getQuickAccessBadge(item);
               return (
                 <div
                   key={item.id}
                   id={`quick-access-${item.id}`}
                   onClick={() => onSelectCollection(item, item.playlistId)}
-                  className="group relative h-16 rounded-2xl bg-white/95 hover:bg-white dark:bg-[#171820] dark:hover:bg-[#20222C] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/20 shadow-[0_2px_10px_rgba(15,23,42,0.04)] hover:shadow-md flex items-center overflow-hidden cursor-pointer transition-colors duration-150"
+                  className="group relative h-16 rounded-2xl bg-white/95 hover:bg-white dark:bg-[#0D0D0F] dark:hover:bg-[#151518] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/15 shadow-[0_2px_10px_rgba(15,23,42,0.04)] hover:shadow-md flex items-center overflow-hidden cursor-pointer transition-colors duration-150"
                 >
                   <div
                     className="w-16 h-16 shrink-0 flex items-center justify-center relative overflow-hidden"
@@ -434,25 +428,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
                   <div className="flex-1 min-w-0 px-3.5">
                     <div
-                      className="text-[13px] sm:text-sm font-bold text-[#142347] dark:text-white truncate group-hover:text-black dark:group-hover:text-white transition-colors tracking-tight"
+                      className="text-[13px] @[760px]:text-sm font-bold text-[#142347] dark:text-white truncate group-hover:text-black dark:group-hover:text-white transition-colors tracking-tight"
                       title={title}
                     >
                       {title}
                     </div>
                     {subtitle && (
-                      <div className="text-[11px] text-[#64748B] dark:text-white/50 truncate mt-0.5">
+                      <div
+                        className="text-[11px] text-[#64748B] dark:text-white/50 truncate min-w-0 mt-0.5"
+                        title={subtitle}
+                      >
                         {subtitle}
                       </div>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2 pr-3 shrink-0">
-                    {badge && (
-                      <span className="hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600 dark:bg-white/[0.07] dark:text-white/60">
-                        {badge}
-                      </span>
-                    )}
-
+                  <div className="pr-3 shrink-0">
                     <div className="relative w-8 h-8 flex items-center justify-center">
                       <ChevronRight
                         size={16}
@@ -483,11 +474,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </div>
         </section>
 
-        {/* 3. TRENDING SCENES (4 rich cards in 1 row) */}
+        {/* 3. TRENDING SCENES (4 rich cards) */}
         <section id="home-trending-scenes-section" className="relative z-10">
           <div className="flex items-center justify-between mb-2.5">
             <div className="flex items-center gap-2">
-              <h2 className="text-base sm:text-lg font-bold tracking-tight text-[#142347] dark:text-white">
+              <h2 className="text-base @[760px]:text-lg font-bold tracking-tight text-[#142347] dark:text-white">
                 Trending
               </h2>
             </div>
@@ -501,7 +492,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 @[480px]:grid-cols-2 @[960px]:grid-cols-4 gap-3 @[1100px]:gap-3.5">
             {trendingScenes.map((scene) => (
               <GenreSceneCard
                 key={scene.id}
@@ -518,12 +509,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </div>
         </section>
 
-        {/* 4. COMPACT MOODS & GENRES (8 tiles = 4x2, zero orphan tiles) */}
+        {/* 4. COMPACT MOODS & GENRES (12 tiles = 2x6 / 3x4 / 4x3, zero orphan tiles) */}
         <section id="home-moods-section" className="relative z-10">
           <div className="flex items-center justify-between mb-2.5">
             <div className="flex items-center gap-2">
               <Compass size={18} className="text-slate-700 dark:text-white/75" />
-              <h2 className="text-base sm:text-lg font-bold tracking-tight text-[#142347] dark:text-white">
+              <h2 className="text-base @[760px]:text-lg font-bold tracking-tight text-[#142347] dark:text-white">
                 {t.moods?.title || 'Moods & Genres'}
               </h2>
             </div>
@@ -536,20 +527,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div className="grid grid-cols-2 @[560px]:grid-cols-3 @[840px]:grid-cols-4 gap-2.5 @[1100px]:gap-3">
             {compactGenres.map((tile) => (
               <button
                 key={tile.id}
                 type="button"
                 onClick={() => handleOpenSubgenreById(tile.id)}
-                className="group relative h-12 rounded-xl bg-white/95 hover:bg-white dark:bg-[#171820] dark:hover:bg-[#20222C] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/20 transition-colors duration-150 cursor-pointer flex items-center px-3 gap-2.5 overflow-hidden shadow-[0_2px_8px_rgba(15,23,42,0.03)] hover:shadow-sm text-left"
+                className="group relative h-12 rounded-xl bg-white/95 hover:bg-white dark:bg-[#0D0D0F] dark:hover:bg-[#151518] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/15 transition-colors duration-150 cursor-pointer flex items-center px-3 gap-2.5 overflow-hidden shadow-[0_2px_8px_rgba(15,23,42,0.03)] hover:shadow-sm text-left"
               >
                 <div
                   className="w-1.5 h-6 rounded-full shrink-0 transition-transform duration-150 group-hover:scale-y-110"
                   style={{ backgroundColor: tile.accentColor }}
                 />
                 <div className="flex-1 min-w-0">
-                  <div className="text-xs sm:text-[13px] font-bold text-[#142347] dark:text-white/95 group-hover:text-black dark:group-hover:text-white truncate leading-tight">
+                  <div className="text-xs @[560px]:text-[13px] font-bold text-[#142347] dark:text-white/95 group-hover:text-black dark:group-hover:text-white truncate leading-tight">
                     {tile.name}
                   </div>
                   <div className="text-[10px] font-medium text-[#64748B] dark:text-white/45 truncate leading-tight">

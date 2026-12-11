@@ -316,3 +316,10 @@ button:active,
   animation: floatOrbD 33s ease-in-out infinite alternate;
 }
 
+.otofy-visuals-paused .animate-float-orb-0,
+.otofy-visuals-paused .animate-float-orb-1,
+.otofy-visuals-paused .animate-float-orb-2,
+.otofy-visuals-paused .animate-float-orb-3 {
+  animation-play-state: paused !important;
+}
+

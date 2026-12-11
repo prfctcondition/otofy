@@ -5,15 +5,21 @@ import type { Track, Playlist } from '../types';
 import {
   splitArtists,
   normalizeLocalizedArtistName,
-  areTracksDuplicate,
-  cleanArtistAndTitle,
   extractCanonicalTrackId,
+  getNormalizedTrackKey,
+  createTrackDedupeIndex,
   type MinimalTrackInfo,
 } from '../utils/trackUtils';
 
 function dbTrackToTrack(dt: DbTrack): Track {
-  const cleanedArtists = splitArtists(dt.artist, dt.artists);
-  const cleanedArtistStr = cleanedArtists.length > 0 ? cleanedArtists.join(', ') : (dt.artist || 'Unknown Artist');
+  let cleanedArtists = dt.artists;
+  let cleanedArtistStr = dt.artist;
+  if (!Array.isArray(cleanedArtists) || cleanedArtists.length === 0) {
+    cleanedArtists = splitArtists(dt.artist);
+    cleanedArtistStr = cleanedArtists.length > 0 ? cleanedArtists.join(', ') : (dt.artist || 'Unknown Artist');
+  } else if (!cleanedArtistStr) {
+    cleanedArtistStr = cleanedArtists.join(', ') || 'Unknown Artist';
+  }
   return {
     id: dt.id,
     number: dt.number,
@@ -34,13 +40,10 @@ function dbTrackToTrack(dt: DbTrack): Track {
     artworkUrl: dt.artworkUrl || dt.thumbnail,
     thumbnail: dt.thumbnail || dt.artworkUrl,
     sourceId: dt.sourceId,
-    unresolved: dt.unresolved,
-    needsMatch: dt.needsMatch,
-    alternatives: dt.alternatives,
-    originalSpotifyPreview: dt.originalSpotifyPreview,
     artistBrowseId: dt.artistBrowseId,
     artistBrowseIds: dt.artistBrowseIds,
     albumBrowseId: dt.albumBrowseId,
+    externalUrl: dt.externalUrl,
     views: dt.views,
     playbackCount: dt.playbackCount,
   };
@@ -94,13 +97,10 @@ function trackToDbTrack(track: Track): DbTrack {
     isLiked: track.isLiked ?? false,
     sourceId: track.sourceId,
     playbackCount: (track as any).playbackCount ?? 0,
-    unresolved: track.unresolved,
-    needsMatch: track.needsMatch,
-    alternatives: track.alternatives,
-    originalSpotifyPreview: track.originalSpotifyPreview,
     artistBrowseId: track.artistBrowseId,
     artistBrowseIds: track.artistBrowseIds,
     albumBrowseId: track.albumBrowseId,
+    externalUrl: track.externalUrl,
     views: track.views,
   };
 }
@@ -172,12 +172,15 @@ export const repo = {
       .where('playlistId')
       .equals(playlistId)
       .sortBy('position');
+    if (pts.length === 0) return [];
+
     const trackIds = pts.map(pt => pt.trackId);
     const tracks = await db.tracks.where('id').anyOf(trackIds).toArray();
     // Maintain order
     const trackMap = new Map(tracks.map(t => [t.id, t]));
     const uniqueTracks: Track[] = [];
     const duplicatePtIds: number[] = [];
+    const dedupeIndex = createTrackDedupeIndex();
 
     for (const pt of pts) {
       const t = trackMap.get(pt.trackId);
@@ -190,7 +193,7 @@ export const repo = {
         track.dateAdded = new Date(pt.addedAt).toISOString();
       }
 
-      if (uniqueTracks.some((ut) => areTracksDuplicate(ut, track))) {
+      if (dedupeIndex.hasOrAdd(track)) {
         if (pt.id !== undefined) duplicatePtIds.push(pt.id);
         continue;
       }
@@ -199,24 +202,56 @@ export const repo = {
     }
 
     if (duplicatePtIds.length > 0) {
-      (async () => {
-        try {
-          await db.playlistTracks.bulkDelete(duplicatePtIds);
-          const remaining = await db.playlistTracks.where('playlistId').equals(playlistId).sortBy('position');
-          const changedRows = remaining
-            .map((row, idx) => (row.position !== idx && row.id !== undefined ? { ...row, position: idx } : null))
-            .filter((row): row is NonNullable<typeof row> => row !== null);
-          if (changedRows.length > 0) {
-            await db.playlistTracks.bulkPut(changedRows);
+      // Defer background duplicate repair so it never contends with hot-path playlist open
+      setTimeout(() => {
+        (async () => {
+          try {
+            await db.playlistTracks.bulkDelete(duplicatePtIds);
+            const remaining = await db.playlistTracks.where('playlistId').equals(playlistId).sortBy('position');
+            const changedRows = remaining
+              .map((row, idx) => (row.position !== idx && row.id !== undefined ? { ...row, position: idx } : null))
+              .filter((row): row is NonNullable<typeof row> => row !== null);
+            if (changedRows.length > 0) {
+              await db.playlistTracks.bulkPut(changedRows);
+            }
+            await db.playlists.update(playlistId, { songCount: uniqueTracks.length });
+          } catch (e) {
+            console.warn('[Repository] Self-healing deduplication error:', e);
           }
-          await db.playlists.update(playlistId, { songCount: uniqueTracks.length });
-        } catch (e) {
-          console.warn('[Repository] Self-healing deduplication error:', e);
-        }
-      })();
+        })();
+      }, 1000);
     }
 
     return uniqueTracks;
+  },
+
+  async isTrackInPlaylist(playlistId: string, track: MinimalTrackInfo): Promise<boolean> {
+    const existingPts = await db.playlistTracks.where('playlistId').equals(playlistId).toArray();
+    if (existingPts.length === 0) return false;
+    if (track.id && existingPts.some((pt) => pt.trackId === track.id)) return true;
+
+    const existingTrackIds = existingPts.map((pt) => pt.trackId);
+    const existingTracks = await db.tracks.where('id').anyOf(existingTrackIds).toArray();
+    const incomingCid = extractCanonicalTrackId(track.sourceId || track.id);
+    if (
+      existingTracks.some(
+        (et) =>
+          (track.id && et.id === track.id) ||
+          (track.sourceId && (et.sourceId === track.sourceId || et.id === track.sourceId)) ||
+          (incomingCid && extractCanonicalTrackId(et.sourceId || et.id) === incomingCid)
+      )
+    ) {
+      return true;
+    }
+
+    const incomingKey = getNormalizedTrackKey(track);
+    if (!incomingKey) return false;
+    const incomingDur = typeof track.durationSec === 'number' && track.durationSec > 0 ? track.durationSec : -1;
+    return existingTracks.some((et) => {
+      if (getNormalizedTrackKey(et) !== incomingKey) return false;
+      if (incomingDur < 0 || typeof et.durationSec !== 'number' || et.durationSec <= 0) return true;
+      return Math.abs(et.durationSec - incomingDur) <= 6;
+    });
   },
 
   async getPlaylistIdsForTrack(trackId: string): Promise<string[]> {
@@ -251,55 +286,6 @@ export const repo = {
     await db.tracks.bulkPut(tracks.map(trackToDbTrack));
   },
 
-  async resolveTrack(oldTrackId: string, chosenAlternative: import('../types').TrackAlternative): Promise<Track | null> {
-    const track = await db.tracks.get(oldTrackId);
-    if (!track) return null;
-
-    const newTrackId = chosenAlternative.id?.startsWith('yt-')
-      ? chosenAlternative.id
-      : `yt-${chosenAlternative.sourceId}`;
-
-    const resolvedDbTrack: DbTrack = {
-      ...track,
-      id: newTrackId,
-      title: chosenAlternative.title || track.title,
-      artist: chosenAlternative.artist || track.artist,
-      artists: chosenAlternative.artists || (chosenAlternative.artist ? [chosenAlternative.artist] : track.artists),
-      sourceId: chosenAlternative.sourceId,
-      duration: chosenAlternative.duration,
-      durationSec: chosenAlternative.durationSec,
-      artworkUrl: chosenAlternative.artworkUrl || chosenAlternative.thumbnail || track.artworkUrl,
-      thumbnail: chosenAlternative.thumbnail || chosenAlternative.artworkUrl || track.thumbnail,
-      source: 'YT',
-      sourceLabel: 'YouTube Music',
-      unresolved: false,
-      needsMatch: false,
-    };
-    delete (resolvedDbTrack as any).alternatives;
-
-    if (newTrackId !== oldTrackId) {
-      await db.tracks.delete(oldTrackId);
-      await db.tracks.put(resolvedDbTrack);
-      await db.playlistTracks.where('trackId').equals(oldTrackId).modify({ trackId: newTrackId });
-    } else {
-      await db.tracks.put(resolvedDbTrack);
-    }
-
-    try {
-      const mixes = await db.dailyMixes.toArray();
-      for (const mix of mixes) {
-        if (mix.trackIds && mix.trackIds.includes(oldTrackId)) {
-          const updatedIds = mix.trackIds.split(',').map((id) => (id === oldTrackId ? newTrackId : id)).join(',');
-          await db.dailyMixes.update(mix.id, { trackIds: updatedIds });
-        }
-      }
-    } catch {
-      // Non-critical
-    }
-
-    return dbTrackToTrack(resolvedDbTrack);
-  },
-
   async addTrackToPlaylist(playlistId: string, trackId: string): Promise<boolean> {
     const existingPts = await db.playlistTracks
       .where('playlistId')
@@ -314,10 +300,28 @@ export const repo = {
     }
 
     const incomingTrack = await db.tracks.get(trackId);
-    if (incomingTrack) {
+    if (incomingTrack && existingPts.length > 0) {
       const existingTrackIds = existingPts.map(pt => pt.trackId);
       const existingTracks = await db.tracks.where('id').anyOf(existingTrackIds).toArray();
-      if (existingTracks.some(et => areTracksDuplicate(et, incomingTrack))) {
+      const incomingCid = extractCanonicalTrackId(incomingTrack.sourceId || incomingTrack.id);
+      let isDup = existingTracks.some(
+        (et) =>
+          et.id === incomingTrack.id ||
+          (incomingTrack.sourceId && et.sourceId === incomingTrack.sourceId) ||
+          (incomingCid && extractCanonicalTrackId(et.sourceId || et.id) === incomingCid)
+      );
+      if (!isDup) {
+        const incomingKey = getNormalizedTrackKey(incomingTrack);
+        if (incomingKey) {
+          const incomingDur = typeof incomingTrack.durationSec === 'number' && incomingTrack.durationSec > 0 ? incomingTrack.durationSec : -1;
+          isDup = existingTracks.some((et) => {
+            if (getNormalizedTrackKey(et) !== incomingKey) return false;
+            if (incomingDur < 0 || typeof et.durationSec !== 'number' || et.durationSec <= 0) return true;
+            return Math.abs(et.durationSec - incomingDur) <= 6;
+          });
+        }
+      }
+      if (isDup) {
         if (playlistId === 'pl-liked') {
           await db.tracks.update(trackId, { isLiked: true });
         }
@@ -359,40 +363,44 @@ export const repo = {
   },
 
   async addTracksToPlaylist(playlistId: string, trackIds: string[]): Promise<number> {
+    if (!trackIds || trackIds.length === 0) return 0;
     const existingPts = await db.playlistTracks.where('playlistId').equals(playlistId).toArray();
     const existingTrackIds = existingPts.map(e => e.trackId);
-    const existingDbTracks = await db.tracks.where('id').anyOf(existingTrackIds).toArray();
+    const existingDbTracks = existingTrackIds.length > 0
+      ? await db.tracks.where('id').anyOf(existingTrackIds).toArray()
+      : [];
 
-    const allExistingTracks: MinimalTrackInfo[] = [...existingDbTracks];
-    const existingIdSet = new Set(existingTrackIds);
+    const dedupeIndex = createTrackDedupeIndex(existingDbTracks);
 
     const incomingDbTracks = await db.tracks.where('id').anyOf(trackIds).toArray();
     const incomingMap = new Map(incomingDbTracks.map(t => [t.id, t]));
 
     let pos = existingPts.length;
     const toAdd: DbPlaylistTrack[] = [];
+    const likedIdsToUpdate: string[] = [];
+    const now = Date.now();
 
     for (const trackId of trackIds) {
-      if (existingIdSet.has(trackId)) continue;
       const incoming = incomingMap.get(trackId) || { id: trackId };
-      if (allExistingTracks.some(t => areTracksDuplicate(t, incoming))) {
+      if (dedupeIndex.hasOrAdd(incoming)) {
         continue;
       }
-      allExistingTracks.push(incoming);
-      existingIdSet.add(trackId);
       toAdd.push({
         playlistId,
         trackId,
         position: pos++,
-        addedAt: Date.now(),
+        addedAt: now,
       });
       if (playlistId === 'pl-liked') {
-        await db.tracks.update(trackId, { isLiked: true });
+        likedIdsToUpdate.push(trackId);
       }
     }
 
     if (toAdd.length > 0) {
       await db.playlistTracks.bulkAdd(toAdd);
+    }
+    if (likedIdsToUpdate.length > 0) {
+      await db.tracks.where('id').anyOf(likedIdsToUpdate).modify({ isLiked: true });
     }
 
     // Untombstone any of these tracks
@@ -425,14 +433,6 @@ export const repo = {
   async importPlaylistTracksBatch(playlistId: string, tracks: Track[]): Promise<void> {
     if (!tracks || tracks.length === 0) return;
 
-    const norm = (s: string) => (s || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-    const getMetaKey = (t: MinimalTrackInfo): string | null => {
-      const { title, artist } = cleanArtistAndTitle(t.title || '', t.artist || '');
-      const nt = norm(title);
-      const na = norm(artist);
-      return nt.length >= 2 && na.length >= 2 ? `${nt}\0${na}` : null;
-    };
-
     await db.transaction('rw', db.tracks, db.playlistTracks, db.playlists, async () => {
       await db.tracks.bulkPut(tracks.map(trackToDbTrack));
 
@@ -446,46 +446,7 @@ export const repo = {
         ? await db.tracks.where('id').anyOf(existingTrackIds).toArray()
         : [];
 
-      const seenIds = new Set<string>(existingTrackIds);
-      const seenSourceIds = new Set<string>();
-      const seenCanonicalIds = new Set<string>();
-      const seenMetaDurations = new Map<string, number[]>();
-
-      const recordSeen = (t: MinimalTrackInfo) => {
-        if (t.id) seenIds.add(t.id);
-        if (t.sourceId) seenSourceIds.add(t.sourceId);
-        const cid = extractCanonicalTrackId(t.sourceId || t.id);
-        if (cid) seenCanonicalIds.add(cid);
-        const mk = getMetaKey(t);
-        if (mk) {
-          const list = seenMetaDurations.get(mk) || [];
-          list.push(typeof t.durationSec === 'number' && t.durationSec > 0 ? t.durationSec : -1);
-          seenMetaDurations.set(mk, list);
-        }
-      };
-
-      const isDuplicate = (t: MinimalTrackInfo): boolean => {
-        if (t.id && seenIds.has(t.id)) return true;
-        if (t.sourceId && seenSourceIds.has(t.sourceId)) return true;
-        const cid = extractCanonicalTrackId(t.sourceId || t.id);
-        if (cid && seenCanonicalIds.has(cid)) return true;
-        const mk = getMetaKey(t);
-        if (mk) {
-          const durations = seenMetaDurations.get(mk);
-          if (durations && durations.length > 0) {
-            const dur = typeof t.durationSec === 'number' && t.durationSec > 0 ? t.durationSec : -1;
-            if (dur < 0) return true;
-            if (durations.some((d) => d < 0 || Math.abs(d - dur) <= 6)) {
-              return true;
-            }
-          }
-        }
-        return false;
-      };
-
-      for (const et of existingDbTracks) {
-        recordSeen(et);
-      }
+      const dedupeIndex = createTrackDedupeIndex(existingDbTracks);
 
       let nextPosition = 0;
       for (const pt of existingPts) {
@@ -499,8 +460,7 @@ export const repo = {
       const addedTracks: Track[] = [];
 
       for (const track of tracks) {
-        if (isDuplicate(track)) continue;
-        recordSeen(track);
+        if (dedupeIndex.hasOrAdd(track)) continue;
         toAdd.push({
           playlistId,
           trackId: track.id,
@@ -695,20 +655,6 @@ export const repo = {
   },
   async setSavedAlbums(albums: import('../types').SavedAlbum[]): Promise<void> {
     await this.setSetting('saved_albums', JSON.stringify(albums));
-  },
-
-  // Confirm match as is
-  async dismissTrackConflict(trackId: string): Promise<Track | null> {
-    const track = await db.tracks.get(trackId);
-    if (!track) return null;
-    const updated: DbTrack = {
-      ...track,
-      unresolved: false,
-      needsMatch: false,
-    };
-    delete (updated as any).alternatives;
-    await db.tracks.put(updated);
-    return dbTrackToTrack(updated);
   },
 
   // Listening History (Max 100 items, strictly unique by trackId)

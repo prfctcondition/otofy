@@ -993,28 +993,54 @@ export const SettingsScreen: React.FC = () => {
             </h2>
           </div>
 
-          <div className="flex items-center justify-between gap-4 py-1">
-            <div className="max-w-xl">
-              <span className="text-sm font-semibold block">
-                {t.settings?.performance?.hardwareAcceleration || 'Hardware acceleration'}
-              </span>
-              <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
-                {t.settings?.performance?.hardwareAccelerationDesc || 'Utilize GPU rendering for buttery smooth animations and liquid glass UI effects. Requires restarting the app to apply.'}
-              </p>
-            </div>
-            <button
-              id="toggle-hardware-acceleration-btn"
-              onClick={handleToggleHwAccel}
-              className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer shrink-0 ${
-                settings.hardwareAcceleration ? 'bg-[#142347] dark:bg-white' : 'bg-slate-300 dark:bg-white/20'
-              }`}
-            >
-              <div
-                className={`w-5 h-5 rounded-full transition-transform transform shadow-sm ${
-                  settings.hardwareAcceleration ? 'translate-x-6 bg-white dark:bg-black' : 'translate-x-0.5 bg-white dark:bg-zinc-300'
+          <div className="space-y-4 divide-y divide-black/5 dark:divide-white/10">
+            <div className="flex items-center justify-between gap-4 pt-1">
+              <div className="max-w-xl">
+                <span className="text-sm font-semibold block">
+                  {t.settings?.performance?.hardwareAcceleration || 'Hardware acceleration'}
+                </span>
+                <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
+                  {t.settings?.performance?.hardwareAccelerationDesc || 'Utilize GPU rendering for buttery smooth animations and liquid glass UI effects. Requires restarting the app to apply.'}
+                </p>
+              </div>
+              <button
+                id="toggle-hardware-acceleration-btn"
+                onClick={handleToggleHwAccel}
+                className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer shrink-0 ${
+                  settings.hardwareAcceleration ? 'bg-[#142347] dark:bg-white' : 'bg-slate-300 dark:bg-white/20'
                 }`}
-              />
-            </button>
+              >
+                <div
+                  className={`w-5 h-5 rounded-full transition-transform transform shadow-sm ${
+                    settings.hardwareAcceleration ? 'translate-x-6 bg-white dark:bg-black' : 'translate-x-0.5 bg-white dark:bg-zinc-300'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 pt-4">
+              <div className="max-w-xl">
+                <span className="text-sm font-semibold block">
+                  {(t.settings?.performance as any)?.pauseAnimationsOnBlur || 'Pause animations when unfocused'}
+                </span>
+                <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
+                  {(t.settings?.performance as any)?.pauseAnimationsOnBlurDesc || 'Automatically pause 60 FPS animations and visual effects when Otofy loses window focus (Alt+Tab) to save CPU and GPU. Turn this off to keep animations running on a second monitor.'}
+                </p>
+              </div>
+              <button
+                id="toggle-pause-animations-on-blur-btn"
+                onClick={() => settings.setPauseAnimationsOnBlur(!settings.pauseAnimationsOnBlur)}
+                className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer shrink-0 ${
+                  settings.pauseAnimationsOnBlur ? 'bg-[#142347] dark:bg-white' : 'bg-slate-300 dark:bg-white/20'
+                }`}
+              >
+                <div
+                  className={`w-5 h-5 rounded-full transition-transform transform shadow-sm ${
+                    settings.pauseAnimationsOnBlur ? 'translate-x-6 bg-white dark:bg-black' : 'translate-x-0.5 bg-white dark:bg-zinc-300'
+                  }`}
+                />
+              </button>
+            </div>
           </div>
         </section>
 

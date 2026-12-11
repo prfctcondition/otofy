@@ -1,5 +1,4 @@
 import { LiquidWordLine } from './LiquidWordLine';
-import { useAudioReactive } from '../audio/useAudioReactive';
 import React, { useEffect, useState, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { PlaybackProgressBar, formatPlaybackTime } from './PlaybackProgressBar';
@@ -43,19 +42,16 @@ import {
 } from '../services/lyricsService';
 import { PlaceholderArtwork } from './PlaceholderArtwork';
 
-interface AmbientOrb {
-  id: string;
+interface AmbientSpot {
   leftPercent: number;
   topPercent: number;
-  sizePx: number;
+  radiusPx: number;
   color: string;
   opacity: number;
 }
 
-interface OrbSet {
-  key: string;
-  orbs: AmbientOrb[];
-}
+const AMBIENT_GRADIENT_CACHE_MAX = 48;
+const ambientGradientCache = new Map<string, string>();
 
 function hashString(str: string): number {
   let hash = 0;
@@ -66,7 +62,30 @@ function hashString(str: string): number {
   return Math.abs(hash);
 }
 
-function generateRandomOrbs(trackKey: string, colors: ExtractedColors): AmbientOrb[] {
+function colorWithAlpha(color: string, alpha: number): string {
+  const hex = color.trim();
+  if (hex.startsWith('#')) {
+    const clean = hex.slice(1);
+    if (clean.length === 3) {
+      const r = parseInt(clean[0] + clean[0], 16);
+      const g = parseInt(clean[1] + clean[1], 16);
+      const b = parseInt(clean[2] + clean[2], 16);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+      }
+    } else if (clean.length === 6) {
+      const r = parseInt(clean.slice(0, 2), 16);
+      const g = parseInt(clean.slice(2, 4), 16);
+      const b = parseInt(clean.slice(4, 6), 16);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+      }
+    }
+  }
+  return `color-mix(in srgb, ${color} ${Math.round(alpha * 100)}%, transparent)`;
+}
+
+function generateAmbientSpots(trackKey: string, colors: ExtractedColors): AmbientSpot[] {
   const seed = hashString(trackKey);
   const archetype = seed % 5;
 
@@ -128,14 +147,39 @@ function generateRandomOrbs(trackKey: string, colors: ExtractedColors): AmbientO
     const top = a.minY + Math.floor(diffY / (1 / Math.max(0.01, rndY)));
     const sizeOffset = Math.floor(120 / (1 / Math.max(0.01, rndS)));
     return {
-      id: `${trackKey}-${idx}`,
       leftPercent: left,
       topPercent: top,
-      sizePx: a.baseSize + sizeOffset - 60,
+      radiusPx: Math.round((a.baseSize + sizeOffset - 60) / 2),
       color: colorPool[idx] || colors.primary,
       opacity: a.baseOpacity,
     };
   });
+}
+
+function getCachedAmbientGradient(trackKey: string, colors: ExtractedColors): string {
+  const cacheKey = `${trackKey}|${colors.primary}|${colors.secondary}|${colors.accent}`;
+  const cached = ambientGradientCache.get(cacheKey);
+  if (cached) return cached;
+
+  const spots = generateAmbientSpots(trackKey, colors);
+  const gradient = spots
+    .map(
+      (spot) =>
+        `radial-gradient(${spot.radiusPx}px circle at ${spot.leftPercent}% ${spot.topPercent}%, ${colorWithAlpha(
+          spot.color,
+          spot.opacity
+        )} 0%, transparent 70%)`
+    )
+    .join(', ');
+
+  if (ambientGradientCache.size >= AMBIENT_GRADIENT_CACHE_MAX) {
+    const oldestKey = ambientGradientCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      ambientGradientCache.delete(oldestKey);
+    }
+  }
+  ambientGradientCache.set(cacheKey, gradient);
+  return gradient;
 }
 
 interface FullscreenLyricRowProps {
@@ -154,6 +198,7 @@ const FullscreenLyricRow = React.memo<FullscreenLyricRowProps>(
     <div
       ref={isActive ? activeLineRef : undefined}
       onClick={() => onSeek(line.time)}
+      style={{ contain: 'layout style paint' }}
       className={`cursor-pointer transition-[transform,opacity] duration-200 rounded-2xl px-4 py-2 origin-left select-text leading-tight text-2xl sm:text-3xl md:text-4xl font-black ${
         isActive
           ? 'text-white scale-[1.04] opacity-100'
@@ -233,68 +278,24 @@ export const FullscreenLyricsModal: React.FC = () => {
   const activeLineRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
-  const [currentOrbs, setCurrentOrbs] = useState<OrbSet | null>(null);
-  const [prevOrbs, setPrevOrbs] = useState<OrbSet | null>(null);
-  const cleanupTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const currentTrackIdRef = useRef<string | null>(null);
-  const ambientOrbsRef = useRef<HTMLDivElement | null>(null);
-  useAudioReactive(ambientOrbsRef, { isEnabled: isFullscreenLyrics });
+  const [ambientGradient, setAmbientGradient] = useState<string | null>(null);
 
   useEffect(() => {
-    return () => {
-      if (cleanupTimeoutRef.current) {
-        clearTimeout(cleanupTimeoutRef.current);
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!isFullscreenLyrics) return;
-    const trackKey = activeTrack ? `${activeTrack.id || activeTrack.title}` : 'none';
-
-    if (!activeTrack) {
-      setCurrentOrbs(null);
-      setPrevOrbs(null);
+    if (!isFullscreenLyrics) {
+      setLyricsData(null);
+      setIsLoading(false);
+      setCustomSearch('');
+      setAmbientGradient(null);
       return;
     }
 
-    if (currentTrackIdRef.current !== trackKey) {
-      currentTrackIdRef.current = trackKey;
-
-      setCurrentOrbs((prev) => {
-        if (prev) {
-          setPrevOrbs(prev);
-        }
-        return {
-          key: `${trackKey}-${Date.now()}`,
-          orbs: generateRandomOrbs(trackKey, extractedColors),
-        };
-      });
-
-      if (cleanupTimeoutRef.current) {
-        clearTimeout(cleanupTimeoutRef.current);
-      }
-      cleanupTimeoutRef.current = setTimeout(() => {
-        setPrevOrbs(null);
-      }, 1000);
-    } else {
-      setCurrentOrbs((prev) => {
-        if (!prev) return null;
-        const colorPool = [
-          extractedColors.primary,
-          extractedColors.secondary,
-          extractedColors.accent,
-          extractedColors.primary,
-        ];
-        return {
-          ...prev,
-          orbs: prev.orbs.map((orb, i) => ({
-            ...orb,
-            color: colorPool[i % colorPool.length] || extractedColors.primary,
-          })),
-        };
-      });
+    if (!activeTrack) {
+      setAmbientGradient(null);
+      return;
     }
+
+    const trackKey = `${activeTrack.id || activeTrack.title}`;
+    setAmbientGradient(getCachedAmbientGradient(trackKey, extractedColors));
   }, [isFullscreenLyrics, activeTrack?.id, activeTrack?.title, extractedColors]);
 
   // Extract artwork colors whenever fullscreen lyrics is open or active track changes
@@ -442,53 +443,11 @@ export const FullscreenLyricsModal: React.FC = () => {
       className="fixed inset-0 z-50 flex flex-col bg-[#090D16] text-white select-none animate-in fade-in duration-200 overflow-hidden"
     >
       <div
-        ref={ambientOrbsRef}
-        className="pointer-events-none absolute inset-0 overflow-hidden z-0 transition-opacity duration-700 ease-out"
-      >
-        {prevOrbs && (
-          <div
-            key={prevOrbs.key}
-            className="absolute inset-0 pointer-events-none transition-opacity duration-1000 ease-out opacity-0"
-          >
-            {prevOrbs.orbs.map((orb, i) => (
-              <div
-                key={orb.id}
-                className={`absolute rounded-full pointer-events-none transform-gpu animate-float-orb-${i % 4}`}
-                style={{
-                  left: `${orb.leftPercent}%`,
-                  top: `${orb.topPercent}%`,
-                  width: `${orb.sizePx}px`,
-                  height: `${orb.sizePx}px`,
-                  background: `radial-gradient(circle, ${orb.color} 0%, transparent 70%)`,
-                  opacity: orb.opacity,
-                }}
-              />
-            ))}
-          </div>
-        )}
-
-        {currentOrbs && (
-          <div
-            key={currentOrbs.key}
-            className="absolute inset-0 pointer-events-none transition-opacity duration-1000 ease-out opacity-100"
-          >
-            {currentOrbs.orbs.map((orb, i) => (
-              <div
-                key={orb.id}
-                className={`absolute rounded-full pointer-events-none transform-gpu animate-float-orb-${i % 4}`}
-                style={{
-                  left: `${orb.leftPercent}%`,
-                  top: `${orb.topPercent}%`,
-                  width: `${orb.sizePx}px`,
-                  height: `${orb.sizePx}px`,
-                  background: `radial-gradient(circle, ${orb.color} 0%, transparent 70%)`,
-                  opacity: orb.opacity,
-                }}
-              />
-            ))}
-          </div>
-        )}
-      </div>
+        className={`pointer-events-none absolute inset-0 overflow-hidden z-0 transition-opacity duration-700 ease-out ${
+          ambientGradient ? 'opacity-100' : 'opacity-0'
+        }`}
+        style={ambientGradient ? { backgroundImage: ambientGradient } : undefined}
+      />
 
       <header className="relative z-20 h-20 px-8 flex items-center justify-between border-b border-white/10 bg-black/55 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
@@ -636,16 +595,16 @@ export const FullscreenLyricsModal: React.FC = () => {
           <div className="flex items-center gap-5">
             <button
               onClick={toggleShuffle}
-              className={`relative flex flex-col items-center justify-center p-1 rounded-md transition-all ${
+              className={`relative flex flex-col items-center justify-center p-1.5 rounded-md transition-colors ${
                 isShuffle
-                  ? 'text-white [filter:drop-shadow(0_0_8px_rgba(255,255,255,0.95))_drop-shadow(0_0_14px_rgba(255,255,255,0.6))] font-bold'
+                  ? 'text-white bg-white/15 font-bold'
                   : 'text-white/40 hover:text-white'
               }`}
               title={`Shuffle: ${isShuffle ? 'On' : 'Off'}`}
             >
               <Shuffle size={16} />
               {isShuffle && (
-                <span className="absolute -bottom-1 w-1 h-1 rounded-full bg-white shadow-[0_0_8px_#ffffff]" />
+                <span className="absolute -bottom-1 w-1 h-1 rounded-full bg-white" />
               )}
             </button>
 
@@ -675,16 +634,16 @@ export const FullscreenLyricsModal: React.FC = () => {
 
             <button
               onClick={cycleRepeat}
-              className={`relative flex flex-col items-center justify-center p-1 rounded-md transition-all ${
+              className={`relative flex flex-col items-center justify-center p-1.5 rounded-md transition-colors ${
                 repeatMode !== 'off'
-                  ? 'text-white [filter:drop-shadow(0_0_8px_rgba(255,255,255,0.95))_drop-shadow(0_0_14px_rgba(255,255,255,0.6))] font-bold'
+                  ? 'text-white bg-white/15 font-bold'
                   : 'text-white/40 hover:text-white'
               }`}
               title={`Repeat: ${repeatMode}`}
             >
               {repeatMode === 'one' ? <Repeat1 size={16} /> : <Repeat size={16} />}
               {repeatMode !== 'off' && (
-                <span className="absolute -bottom-1 w-1 h-1 rounded-full bg-white shadow-[0_0_8px_#ffffff]" />
+                <span className="absolute -bottom-1 w-1 h-1 rounded-full bg-white" />
               )}
             </button>
           </div>

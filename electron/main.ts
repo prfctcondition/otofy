@@ -251,6 +251,14 @@ function createWindow() {
     mainWindow?.webContents.send('window:visibility-change', false);
   });
 
+  mainWindow.on('focus', () => {
+    mainWindow?.webContents.send('window:focus-change', true);
+  });
+
+  mainWindow.on('blur', () => {
+    mainWindow?.webContents.send('window:focus-change', false);
+  });
+
   if (process.env.NODE_ENV === 'development') {
     mainWindow.loadURL('http://localhost:3000');
   } else {

@@ -48,31 +48,33 @@ export function detectMusicUrl(query: string): DetectedUrlType {
       return { type: 'yt_handle', handle: handleMatch[1], rawUrl: urlStr };
     }
 
-    // 3. Playlist / Album:
-    // For /watch?v=...&list=..., detect track when v= is present unless path is /playlist
-    const listId = parsed.searchParams.get('list');
-    const vId = parsed.searchParams.get('v');
-    const isPlaylistPath = pathname === '/playlist' || pathname.startsWith('/playlist/');
-    if (listId && (isPlaylistPath || !vId)) {
-      return { type: 'yt_playlist', playlistId: listId, rawUrl: urlStr };
-    }
-
-    // 4. Shorts / Embed / Live Video -> Track
+    // 3. Shorts / Embed / Live Video -> Track (must run before list= check so query params like ?feature=share&list=... remain yt_track)
     const pathVideoMatch = parsed.pathname.match(/^\/(?:shorts|embed|live)\/([a-zA-Z0-9_-]{11})(?:\/|$)/i);
     if (pathVideoMatch) {
       return { type: 'yt_track', videoId: pathVideoMatch[1], rawUrl: urlStr };
     }
 
-    // 5. Watch Video / Track
-    if (vId && /^[a-zA-Z0-9_-]{11}$/.test(vId)) {
-      return { type: 'yt_track', videoId: vId, rawUrl: urlStr };
+    // 4. Watch Video / Track vs Playlist / Album:
+    // Whenever v= is present on /watch (or non-playlist paths), strictly resolve as yt_track even when &list= is present.
+    const rawVId = parsed.searchParams.get('v')?.trim() || '';
+    const hasValidVideoId = /^[a-zA-Z0-9_-]{11}$/.test(rawVId);
+    const listId = parsed.searchParams.get('list')?.trim() || '';
+    const isPlaylistPath = pathname === '/playlist' || pathname.startsWith('/playlist/');
+    const isWatchPath = pathname === '/watch' || pathname === '/watch/' || pathname === '/';
+
+    if (hasValidVideoId && (isWatchPath || !isPlaylistPath)) {
+      return { type: 'yt_track', videoId: rawVId, rawUrl: urlStr };
+    }
+
+    if (listId && (isPlaylistPath || !hasValidVideoId)) {
+      return { type: 'yt_playlist', playlistId: listId, rawUrl: urlStr };
     }
   }
 
   if (host === 'youtu.be') {
-    const vId = parsed.pathname.replace(/^\//, '').split('/')[0];
-    if (vId && /^[a-zA-Z0-9_-]{11}$/.test(vId)) {
-      return { type: 'yt_track', videoId: vId, rawUrl: urlStr };
+    const beMatch = parsed.pathname.match(/^\/([a-zA-Z0-9_-]{11})(?:\/|$)/);
+    if (beMatch) {
+      return { type: 'yt_track', videoId: beMatch[1], rawUrl: urlStr };
     }
   }
 

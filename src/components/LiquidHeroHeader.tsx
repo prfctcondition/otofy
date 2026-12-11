@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect, useMemo } from 'react';
+import React, { useRef, useState, useEffect, useMemo, useCallback } from 'react';
 import { CoverImage } from './CoverImage';
 import {
   Play,
@@ -88,7 +88,6 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
 
   const isBatchDownloading = useDownloadStore((s) => Boolean(s.batchState?.active));
   const downloadPlaylist = useDownloadStore((s) => s.downloadPlaylist);
-  const downloads = useDownloadStore((s) => s.downloads);
 
   const tracklistSortBy = useLibraryStore((s) => s.tracklistSortBy);
   const tracklistSortOrder = useLibraryStore((s) => s.tracklistSortOrder);
@@ -98,9 +97,19 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
   const albumArtist = playlist.creator?.split(/[•·]|\u00E2\u20AC\u00A2/)[0]?.trim() || playlist.creator;
   const isAlbumSaved = useLibraryStore((s) => s.isAlbumSaved(playlist.id, playlist.title, albumArtist));
 
-  const allDownloaded = useMemo(() => {
-    return tracks.length > 0 && tracks.every((t) => downloads[t.id]?.status === 'completed');
-  }, [tracks, downloads]);
+  const allDownloaded = useDownloadStore(
+    useCallback(
+      (s) => {
+        if (tracks.length === 0 || s.downloadedIds.length < tracks.length) return false;
+        const downloadsMap = s.downloads;
+        for (let i = 0; i < tracks.length; i++) {
+          if (downloadsMap[tracks[i].id]?.status !== 'completed') return false;
+        }
+        return true;
+      },
+      [tracks]
+    )
+  );
 
   useEffect(() => {
     setRenameTitle(playlist.title || '');
@@ -194,24 +203,27 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
 
   // Subtitle: Spotify style "With DVRST, Kaito Shoma, Pharmacist and more"
   const artistsList = useMemo(() => {
-    if (playlist.type === 'Artist') {
+    if (playlist.type === 'Artist' || playlist.id === 'pl-history' || Boolean(playlist.description)) {
       return [];
     }
     const artistSet = new Set<string>();
-    for (const t of tracks || []) {
-      for (const a of splitArtists(t.artist, t.artists)) {
-        if (
-          a &&
-          a.toLowerCase() !== 'unknown artist' &&
-          a.toLowerCase() !== 'unknown' &&
-          a.toLowerCase() !== 'song'
-        ) {
+    const list = tracks || [];
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      const parsed = splitArtists(t.artist, t.artists);
+      for (let j = 0; j < parsed.length; j++) {
+        const a = parsed[j];
+        const low = a?.toLowerCase();
+        if (a && low !== 'unknown artist' && low !== 'unknown' && low !== 'song') {
           artistSet.add(a);
+          if (artistSet.size >= 6) {
+            return Array.from(artistSet);
+          }
         }
       }
     }
     return Array.from(artistSet);
-  }, [tracks, playlist.type]);
+  }, [tracks, playlist.type, playlist.id, playlist.description]);
 
   // Duration & song count stats
   const { formattedDuration, totalSongCount } = useMemo(() => {
@@ -321,7 +333,7 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
 
     return (
       <div
-        className={`relative group shrink-0 shadow-[0_12px_28px_rgba(0,0,0,0.2)] p-1 bg-white/75 dark:bg-white/10 backdrop-blur-md border border-white dark:border-white/15 ${
+        className={`relative group shrink-0 shadow-[0_12px_28px_rgba(0,0,0,0.2)] p-1 bg-white/85 dark:bg-white/10 border border-white dark:border-white/15 ${
           playlist.type === 'Artist' ? 'rounded-full' : 'rounded-2xl'
         }`}
       >
@@ -346,7 +358,7 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
       {/* Ambient background glow for banner */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden z-0">
         <div
-          className="absolute -top-20 -left-16 w-[560px] h-[340px] rounded-full opacity-30 dark:opacity-20 blur-3xl"
+          className="absolute -top-20 -left-16 w-[560px] h-[340px] rounded-full opacity-30 dark:opacity-20"
           style={{
             background: playlist.type === 'Artist'
               ? 'radial-gradient(circle, rgba(20, 35, 71, 0.35) 0%, rgba(51, 65, 85, 0.15) 50%, transparent 75%)'
@@ -710,7 +722,7 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
               </button>
 
               {isOptionsMenuOpen && (
-                <div className="absolute left-0 top-full mt-2 w-64 bg-white/95 dark:bg-[#111116] backdrop-blur-3xl border border-white/95 dark:border-white/10 rounded-2xl shadow-[0_20px_45px_rgba(0,0,0,0.5)] py-2 z-50 animate-in fade-in zoom-in-95 duration-150">
+                <div className="absolute left-0 top-full mt-2 w-64 bg-white/[0.98] dark:bg-[#111116] border border-white/95 dark:border-white/10 rounded-2xl shadow-[0_20px_45px_rgba(0,0,0,0.5)] py-2 z-50 animate-in fade-in zoom-in-95 duration-150">
                   {onToggleSaveToLibrary && !isSystemPlaylist(playlist) && (
                     <button
                       onClick={() => {
@@ -945,7 +957,7 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
               </button>
 
               {isSortMenuOpen && (
-                <div className="absolute right-0 top-full mt-2 w-52 bg-white/95 dark:bg-[#111116] backdrop-blur-3xl border border-white/95 dark:border-white/10 rounded-2xl shadow-[0_20px_45px_rgba(0,0,0,0.5)] py-2 z-50 animate-in fade-in zoom-in-95 duration-150">
+                <div className="absolute right-0 top-full mt-2 w-52 bg-white/[0.98] dark:bg-[#111116] border border-white/95 dark:border-white/10 rounded-2xl shadow-[0_20px_45px_rgba(0,0,0,0.5)] py-2 z-50 animate-in fade-in zoom-in-95 duration-150">
                   <div className="px-3.5 py-1 text-[10px] font-bold text-[#94A3B8] dark:text-white/50 uppercase tracking-wider">
                     {t.hero.sortTracksBy}
                   </div>
@@ -997,8 +1009,8 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
 
       {/* Rename Dialog Modal */}
       {isRenaming && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-xs">
-          <div className="bg-white/95 dark:bg-[#111116] backdrop-blur-2xl border border-white/80 dark:border-white/10 rounded-2xl p-5 w-80 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50">
+          <div className="bg-white dark:bg-[#111116] border border-white/80 dark:border-white/10 rounded-2xl p-5 w-80 shadow-2xl space-y-4">
             <h3 className="text-sm font-bold text-[#142347] dark:text-white">Rename playlist</h3>
             <input
               type="text"

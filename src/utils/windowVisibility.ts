@@ -1,13 +1,47 @@
 let electronVisible = true;
-const listeners = new Set<(visible: boolean) => void>();
+let windowFocused = true;
+let pauseAnimationsOnBlur = true;
+
+const visibilityListeners = new Set<(visible: boolean) => void>();
+const visualListeners = new Set<(active: boolean) => void>();
 let initialized = false;
+let lastNotifiedVisible = true;
+let lastNotifiedVisualActive = true;
+
+function syncPausedClass(visualActive: boolean) {
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.classList.toggle('otofy-visuals-paused', !visualActive);
+  }
+}
+
+function computeIsHidden(): boolean {
+  if (typeof document !== 'undefined' && document.hidden) {
+    return true;
+  }
+  return !electronVisible;
+}
 
 function notify() {
-  const current = isAppVisible();
-  for (const cb of listeners) {
-    try {
-      cb(current);
-    } catch {}
+  const visible = !computeIsHidden();
+  const visualActive = visible && (windowFocused || !pauseAnimationsOnBlur);
+  syncPausedClass(visualActive);
+
+  if (visible !== lastNotifiedVisible) {
+    lastNotifiedVisible = visible;
+    for (const cb of visibilityListeners) {
+      try {
+        cb(visible);
+      } catch {}
+    }
+  }
+
+  if (visualActive !== lastNotifiedVisualActive) {
+    lastNotifiedVisualActive = visualActive;
+    for (const cb of visualListeners) {
+      try {
+        cb(visualActive);
+      } catch {}
+    }
   }
 }
 
@@ -16,8 +50,19 @@ function ensureInit() {
   initialized = true;
 
   if (typeof document !== 'undefined') {
+    windowFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
     document.addEventListener('visibilitychange', notify);
   }
+
+  window.addEventListener('focus', () => {
+    windowFocused = true;
+    notify();
+  });
+
+  window.addEventListener('blur', () => {
+    windowFocused = false;
+    notify();
+  });
 
   if (window.electronAPI?.onWindowVisibility) {
     window.electronAPI.onWindowVisibility((visible: boolean) => {
@@ -25,19 +70,55 @@ function ensureInit() {
       notify();
     });
   }
+
+  const electronApiWithFocus = window.electronAPI as
+    | (typeof window.electronAPI & { onWindowFocus?: (cb: (focused: boolean) => void) => () => void })
+    | undefined;
+  if (electronApiWithFocus?.onWindowFocus) {
+    electronApiWithFocus.onWindowFocus((focused: boolean) => {
+      windowFocused = focused;
+      notify();
+    });
+  }
+
+  lastNotifiedVisible = !computeIsHidden();
+  lastNotifiedVisualActive = lastNotifiedVisible && (windowFocused || !pauseAnimationsOnBlur);
+  syncPausedClass(lastNotifiedVisualActive);
 }
 
 export function isAppVisible(): boolean {
-  if (typeof document !== 'undefined' && document.hidden) {
-    return false;
-  }
-  return electronVisible;
+  ensureInit();
+  return !computeIsHidden();
+}
+
+export function isAppFocused(): boolean {
+  ensureInit();
+  return windowFocused;
+}
+
+export function shouldAnimateVisuals(): boolean {
+  ensureInit();
+  return !computeIsHidden() && (windowFocused || !pauseAnimationsOnBlur);
+}
+
+export function setPauseAnimationsOnBlurState(enabled: boolean): void {
+  ensureInit();
+  pauseAnimationsOnBlur = enabled;
+  notify();
 }
 
 export function subscribeAppVisibility(cb: (visible: boolean) => void): () => void {
   ensureInit();
-  listeners.add(cb);
+  visibilityListeners.add(cb);
   return () => {
-    listeners.delete(cb);
+    visibilityListeners.delete(cb);
+  };
+}
+
+export function subscribeVisualActivity(cb: (active: boolean) => void): () => void {
+  ensureInit();
+  visualListeners.add(cb);
+  return () => {
+    visualListeners.delete(cb);
   };
 }
