@@ -1,8 +1,10 @@
 ﻿import React, { useEffect, useRef } from 'react';
 import { Sliders, X, Activity } from 'lucide-react';
 import { useEqStore } from '../store/eqStore';
+import { usePlayerStore } from '../store/playerStore';
 import { EQ_BANDS, EQ_PRESETS } from '../audio/presets';
 import audioEngine from '../audio/AudioEngine';
+import { isAppVisible, subscribeAppVisibility } from '../utils/windowVisibility';
 
 interface EqualizerModalProps {
   isOpen: boolean;
@@ -135,34 +137,47 @@ const VerticalEqSlider: React.FC<VerticalEqSliderProps> = ({
 };
 
 export const EqualizerModal: React.FC<EqualizerModalProps> = ({ isOpen, onClose }) => {
-  const { isEnabled, bands, selectedPreset, toggleEnabled, setBand, applyPreset } = useEqStore();
+  const isEnabled = useEqStore((s) => s.isEnabled);
+  const bands = useEqStore((s) => s.bands);
+  const selectedPreset = useEqStore((s) => s.selectedPreset);
+  const toggleEnabled = useEqStore((s) => s.toggleEnabled);
+  const setBand = useEqStore((s) => s.setBand);
+  const applyPreset = useEqStore((s) => s.applyPreset);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Real-time spectrum visualizer
+  // Real-time spectrum visualizer (stops completely when paused, closed, or hidden)
   useEffect(() => {
-    if (!isOpen || !isEnabled) return;
-    let animId: number;
+    const canvas = canvasRef.current;
+    if (!isOpen || !isEnabled || !canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const drawStaticIdle = () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    };
+
+    if (!isPlaying) {
+      drawStaticIdle();
+      return;
+    }
+
+    let animId = 0;
+    let running = false;
 
     const renderSpectrum = () => {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
+      if (!running) return;
+      if (!isAppVisible() || audioEngine.paused) {
+        stop();
+        return;
+      }
 
       const freqData = audioEngine.getFrequencyData();
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
       const barCount = Math.min(freqData.length, 32);
-      const barWidth = canvas.width / barCount - 2;
-
-      for (let i = 0; i < barCount; i++) {
-        const val = freqData[i] || 0;
-        const percent = val / 255;
-        const barHeight = Math.max(3, percent * canvas.height);
-        const x = i * (barWidth + 2);
-        const y = canvas.height - barHeight;
-
-        // Gradient for bars
+      if (barCount > 0) {
+        const barWidth = canvas.width / barCount - 2;
         const isDark = document.documentElement.classList.contains('dark');
         const grad = ctx.createLinearGradient(0, canvas.height, 0, 0);
         if (isDark) {
@@ -172,25 +187,58 @@ export const EqualizerModal: React.FC<EqualizerModalProps> = ({ isOpen, onClose 
           grad.addColorStop(0, 'rgba(20, 35, 71, 0.25)');
           grad.addColorStop(1, 'rgba(20, 35, 71, 0.85)');
         }
-
         ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.roundRect(x, y, barWidth, barHeight, 2);
-        ctx.fill();
+
+        for (let i = 0; i < barCount; i++) {
+          const val = freqData[i] || 0;
+          const percent = val / 255;
+          const barHeight = Math.max(3, percent * canvas.height);
+          const x = i * (barWidth + 2);
+          const y = canvas.height - barHeight;
+
+          ctx.beginPath();
+          ctx.roundRect(x, y, barWidth, barHeight, 2);
+          ctx.fill();
+        }
       }
 
       animId = requestAnimationFrame(renderSpectrum);
     };
 
-    animId = requestAnimationFrame(renderSpectrum);
-    return () => cancelAnimationFrame(animId);
-  }, [isOpen, isEnabled]);
+    const start = () => {
+      if (running || !isAppVisible()) return;
+      running = true;
+      animId = requestAnimationFrame(renderSpectrum);
+    };
+
+    const stop = () => {
+      running = false;
+      if (animId) {
+        cancelAnimationFrame(animId);
+        animId = 0;
+      }
+    };
+
+    if (isAppVisible()) {
+      start();
+    }
+
+    const unsubVis = subscribeAppVisibility((visible) => {
+      if (visible && isPlaying) start();
+      else stop();
+    });
+
+    return () => {
+      unsubVis();
+      stop();
+    };
+  }, [isOpen, isEnabled, isPlaying]);
 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="bg-white/95 dark:bg-[#0C0C10] backdrop-blur-3xl border border-white/80 dark:border-white/10 rounded-3xl w-full max-w-2xl max-h-[90vh] flex flex-col p-6 m-4 overflow-hidden relative shadow-[0_25px_60px_rgba(0,0,0,0.35)]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 animate-in fade-in duration-200">
+      <div className="bg-white/95 dark:bg-[#0C0C10] border border-white/80 dark:border-white/10 rounded-3xl w-full max-w-2xl max-h-[90vh] flex flex-col p-6 m-4 overflow-hidden relative shadow-[0_25px_60px_rgba(0,0,0,0.35)]">
         {/* Header */}
         <div className="flex items-center justify-between mb-5">
           <div className="flex items-center gap-3">

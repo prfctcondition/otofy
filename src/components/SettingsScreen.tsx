@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { CoverImage } from './CoverImage';
 import {
   ArrowLeft,
   Radio,
@@ -50,6 +51,8 @@ export const SettingsScreen: React.FC = () => {
 
   const [cacheSize, setCacheSize] = useState<string>('Calculating...');
   const [isClearingCache, setIsClearingCache] = useState<boolean>(false);
+  const [coverCacheStats, setCoverCacheStats] = useState<{ diskBytes: number; diskFiles: number } | null>(null);
+  const [isClearingCoverCache, setIsClearingCoverCache] = useState<boolean>(false);
   const [audioDevices, setAudioDevices] = useState<AudioDeviceOption[]>([]);
   const [showRestartModal, setShowRestartModal] = useState<boolean>(false);
 
@@ -99,6 +102,12 @@ export const SettingsScreen: React.FC = () => {
       setCacheSize('0 MB (Browser)');
     }
 
+    if (window.electronAPI?.getCoverCacheStats) {
+      window.electronAPI.getCoverCacheStats().then((stats) => {
+        setCoverCacheStats({ diskBytes: stats.diskBytes, diskFiles: stats.diskFiles });
+      }).catch(() => setCoverCacheStats({ diskBytes: 0, diskFiles: 0 }));
+    }
+
     // 3. App version via Electron IPC
     if (window.electronAPI?.getAppVersion) {
       window.electronAPI.getAppVersion().then((ver) => {
@@ -122,6 +131,25 @@ export const SettingsScreen: React.FC = () => {
       useToastStore.getState().error('Error', err?.message || 'Failed to clear cache.');
     } finally {
       setIsClearingCache(false);
+    }
+  };
+
+  const handleClearCoverCache = async () => {
+    if (isClearingCoverCache) return;
+    setIsClearingCoverCache(true);
+    try {
+      if (window.electronAPI?.clearCoverCache) {
+        await window.electronAPI.clearCoverCache();
+      }
+      setCoverCacheStats({ diskBytes: 0, diskFiles: 0 });
+      useToastStore.getState().success(
+        'Artwork Cache Cleared',
+        'Local cover art thumbnails and full artwork cache have been cleared.'
+      );
+    } catch (err: any) {
+      useToastStore.getState().error('Error', err?.message || 'Failed to clear artwork cache.');
+    } finally {
+      setIsClearingCoverCache(false);
     }
   };
 
@@ -215,9 +243,10 @@ export const SettingsScreen: React.FC = () => {
   const handleDownloadAndInstallUpdate = async () => {
     setIsDownloadingUpdate(true);
     setUpdateProgress({ percent: 0, transferred: 0, total: 0 });
+    let unsubProgress: (() => void) | undefined;
     try {
       if (window.electronAPI?.onUpdateDownloadProgress) {
-        window.electronAPI.onUpdateDownloadProgress((prog) => {
+        unsubProgress = window.electronAPI.onUpdateDownloadProgress((prog) => {
           setUpdateProgress(prog);
         });
       }
@@ -233,6 +262,8 @@ export const SettingsScreen: React.FC = () => {
       useToastStore.getState().error('Update Error', err?.message || 'Error occurred during update download.');
       setIsDownloadingUpdate(false);
       setUpdateProgress(null);
+    } finally {
+      if (unsubProgress) unsubProgress();
     }
   };
 
@@ -261,7 +292,7 @@ export const SettingsScreen: React.FC = () => {
       </div>
 
       <div className="max-w-4xl space-y-8 pb-16">
-        <section className="bg-white/40 dark:bg-white/[0.03] backdrop-blur-xl border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
+        <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center gap-2.5 mb-4">
             <Globe size={18} className="text-[#142347] dark:text-white" />
             <h2 className="text-base font-bold">
@@ -332,7 +363,7 @@ export const SettingsScreen: React.FC = () => {
           </div>
         </section>
 
-        <section className="bg-white/40 dark:bg-white/[0.03] backdrop-blur-xl border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
+        <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center gap-2.5 mb-4">
             <Cloud size={18} className="text-[#142347] dark:text-white" />
             <h2 className="text-base font-bold">
@@ -359,7 +390,7 @@ export const SettingsScreen: React.FC = () => {
           </div>
         </section>
 
-        <section className="bg-white/40 dark:bg-white/[0.03] backdrop-blur-xl border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
+        <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center gap-2.5 mb-4">
             <Sparkles size={18} className="text-[#142347] dark:text-white" />
             <h2 className="text-base font-bold">
@@ -392,15 +423,12 @@ export const SettingsScreen: React.FC = () => {
                       >
                         <div className="w-5 h-5 rounded-full overflow-hidden bg-black/10 dark:bg-white/10 shrink-0 flex items-center justify-center">
                           {avatar ? (
-                            <img
+                            <CoverImage
                               src={avatar}
                               alt={artistName}
-                              referrerPolicy="no-referrer"
+                              tier="thumb"
                               className="w-full h-full object-cover"
-                              loading="lazy"
-                              onError={(e) => {
-                                (e.currentTarget as HTMLElement).style.display = 'none';
-                              }}
+                              fallback={<User size={11} className="text-slate-600 dark:text-white/60" />}
                             />
                           ) : (
                             <User size={11} className="text-slate-600 dark:text-white/60" />
@@ -437,7 +465,7 @@ export const SettingsScreen: React.FC = () => {
           </div>
         </section>
 
-        <section className="bg-white/40 dark:bg-white/[0.03] backdrop-blur-xl border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
+        <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center gap-2.5 mb-4">
             <Radio size={18} className="text-[#142347] dark:text-white" />
             <h2 className="text-base font-bold">
@@ -470,7 +498,7 @@ export const SettingsScreen: React.FC = () => {
           </div>
         </section>
 
-        <section className="bg-white/40 dark:bg-white/[0.03] backdrop-blur-xl border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
+        <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center gap-2.5 mb-4">
             <Sparkles size={18} className="text-[#142347] dark:text-white" />
             <h2 className="text-base font-bold">
@@ -526,7 +554,7 @@ export const SettingsScreen: React.FC = () => {
           </div>
         </section>
 
-        <section className="bg-white/40 dark:bg-white/[0.03] backdrop-blur-xl border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
+        <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center gap-2.5 mb-4">
             <Volume2 size={18} className="text-[#142347] dark:text-white" />
             <h2 className="text-base font-bold">
@@ -765,7 +793,7 @@ export const SettingsScreen: React.FC = () => {
           </div>
         </section>
 
-        <section className="bg-white/40 dark:bg-white/[0.03] backdrop-blur-xl border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
+        <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center gap-2.5 mb-4">
             <Monitor size={18} className="text-[#142347] dark:text-white" />
             <h2 className="text-base font-bold">
@@ -821,7 +849,7 @@ export const SettingsScreen: React.FC = () => {
           </div>
         </section>
 
-        <section className="bg-white/40 dark:bg-white/[0.03] backdrop-blur-xl border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
+        <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center gap-2.5 mb-4">
             <FolderDown size={18} className="text-[#142347] dark:text-white" />
             <h2 className="text-base font-bold">
@@ -856,6 +884,33 @@ export const SettingsScreen: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {window.electronAPI?.getCoverCacheStats && (
+              <div className="flex items-center justify-between gap-4 pt-4">
+                <div>
+                  <span className="text-sm font-semibold block">
+                    Artwork cache (otofy-art)
+                  </span>
+                  <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
+                    Locally resized album, artist, and playlist artwork ({coverCacheStats?.diskFiles ?? 0} cached files).
+                  </p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="text-xs font-bold text-[#64748B] dark:text-white/70">
+                    {coverCacheStats ? `${(coverCacheStats.diskBytes / (1024 * 1024)).toFixed(1)} MB` : '...'}
+                  </span>
+                  <button
+                    id="clear-cover-cache-btn"
+                    onClick={handleClearCoverCache}
+                    disabled={isClearingCoverCache}
+                    className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-50 dark:bg-rose-500/10 text-red-600 dark:text-rose-400 hover:bg-red-100 dark:hover:bg-rose-500/20 transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-50"
+                  >
+                    <Trash2 size={13} />
+                    <span>{isClearingCoverCache ? 'Clearing...' : 'Clear covers'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="pt-4 space-y-2">
               <div className="flex items-center justify-between">
@@ -930,7 +985,7 @@ export const SettingsScreen: React.FC = () => {
           </div>
         </section>
 
-        <section className="bg-white/40 dark:bg-white/[0.03] backdrop-blur-xl border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
+        <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center gap-2.5 mb-4">
             <Cpu size={18} className="text-[#142347] dark:text-white" />
             <h2 className="text-base font-bold">
@@ -963,7 +1018,7 @@ export const SettingsScreen: React.FC = () => {
           </div>
         </section>
 
-        <section className="bg-white/40 dark:bg-white/[0.03] backdrop-blur-xl border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
+        <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2.5">
               <DownloadCloud size={18} className="text-[#142347] dark:text-white" />
@@ -1082,8 +1137,8 @@ export const SettingsScreen: React.FC = () => {
       </div>
 
       {showRestartModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-          <div className="bg-white/95 dark:bg-[#111116] backdrop-blur-2xl border border-white/80 dark:border-white/10 rounded-2xl p-6 w-full max-w-sm shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="bg-white/95 dark:bg-[#111116] border border-white/80 dark:border-white/10 rounded-2xl p-6 w-full max-w-sm shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center gap-3 text-amber-500">
               <AlertTriangle size={24} />
               <h3 className="text-base font-bold text-[#142347] dark:text-white">

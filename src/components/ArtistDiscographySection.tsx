@@ -47,7 +47,7 @@ export const ArtistDiscographySection: React.FC<ArtistDiscographySectionProps> =
                 <div
                   key={album.browseId || `album-${idx}`}
                   onClick={() => onSelectAlbum(album.browseId, album.title, details.artist, albumSource)}
-                  className="group relative flex flex-col p-3 rounded-2xl bg-white/50 dark:bg-white/[0.04] hover:bg-white/85 dark:hover:bg-white/[0.09] border border-white/80 dark:border-white/10 hover:border-white dark:hover:border-white/20 shadow-[0_4px_16px_rgba(0,0,0,0.03)] dark:shadow-none hover:shadow-[0_12px_32px_rgba(0,0,0,0.08)] backdrop-blur-md transition-all duration-200 cursor-pointer"
+                  className="group relative flex flex-col p-3 rounded-2xl bg-white/75 dark:bg-white/[0.04] hover:bg-white/90 dark:hover:bg-white/[0.09] border border-white/80 dark:border-white/10 hover:border-white dark:hover:border-white/20 shadow-[0_4px_16px_rgba(0,0,0,0.03)] dark:shadow-none hover:shadow-[0_12px_32px_rgba(0,0,0,0.08)] transition-colors duration-200 cursor-pointer"
                 >
                   {/* Album Cover Art */}
                   <div className="relative w-full aspect-square rounded-xl overflow-hidden bg-slate-900 border border-white/80 dark:border-white/10 shadow-sm mb-2.5">
@@ -103,7 +103,7 @@ export const ArtistDiscographySection: React.FC<ArtistDiscographySectionProps> =
                 <div
                   key={single.browseId || `single-${idx}`}
                   onClick={() => onSelectAlbum(single.browseId, single.title, details.artist, singleSource)}
-                  className="group relative flex flex-col p-3 rounded-2xl bg-white/50 dark:bg-white/[0.04] hover:bg-white/85 dark:hover:bg-white/[0.09] border border-white/80 dark:border-white/10 hover:border-white dark:hover:border-white/20 shadow-[0_4px_16px_rgba(0,0,0,0.03)] dark:shadow-none hover:shadow-[0_12px_32px_rgba(0,0,0,0.08)] backdrop-blur-md transition-all duration-200 cursor-pointer"
+                  className="group relative flex flex-col p-3 rounded-2xl bg-white/75 dark:bg-white/[0.04] hover:bg-white/90 dark:hover:bg-white/[0.09] border border-white/80 dark:border-white/10 hover:border-white dark:hover:border-white/20 shadow-[0_4px_16px_rgba(0,0,0,0.03)] dark:shadow-none hover:shadow-[0_12px_32px_rgba(0,0,0,0.08)] transition-colors duration-200 cursor-pointer"
                 >
                 <div className="relative w-full aspect-square rounded-xl overflow-hidden bg-slate-900 border border-white/80 dark:border-white/10 shadow-sm mb-2.5">
                   <PlaceholderArtwork
@@ -148,7 +148,7 @@ export const ArtistDiscographySection: React.FC<ArtistDiscographySectionProps> =
               <div
                 key={rel.channelId || `rel-${idx}`}
                 onClick={() => onSelectArtist(rel.name)}
-                className="group flex flex-col items-center p-3 rounded-2xl bg-white/50 dark:bg-white/[0.04] hover:bg-white/85 dark:hover:bg-white/[0.09] border border-white/80 dark:border-white/10 hover:border-white dark:hover:border-white/20 shadow-[0_4px_16px_rgba(0,0,0,0.03)] dark:shadow-none hover:shadow-[0_12px_32px_rgba(0,0,0,0.08)] backdrop-blur-md transition-all duration-200 cursor-pointer text-center"
+                className="group flex flex-col items-center p-3 rounded-2xl bg-white/75 dark:bg-white/[0.04] hover:bg-white/90 dark:hover:bg-white/[0.09] border border-white/80 dark:border-white/10 hover:border-white dark:hover:border-white/20 shadow-[0_4px_16px_rgba(0,0,0,0.03)] dark:shadow-none hover:shadow-[0_12px_32px_rgba(0,0,0,0.08)] transition-colors duration-200 cursor-pointer text-center"
               >
                 <div className="relative w-20 h-20 rounded-full overflow-hidden bg-slate-800 border-2 border-white dark:border-white/20 shadow-md mb-2 group-hover:scale-105 transition-transform duration-300">
                   <PlaceholderArtwork
@@ -175,7 +175,7 @@ export const ArtistDiscographySection: React.FC<ArtistDiscographySectionProps> =
 
       {/* About the Artist Bio Card */}
       {hasBio && (
-        <section className="rounded-2xl p-5 bg-white/60 dark:bg-white/[0.04] backdrop-blur-xl border border-white/90 dark:border-white/10 shadow-[0_4px_20px_rgba(0,0,0,0.04)] space-y-2">
+        <section className="rounded-2xl p-5 bg-white/80 dark:bg-white/[0.04] border border-white/90 dark:border-white/10 shadow-[0_4px_20px_rgba(0,0,0,0.04)] space-y-2">
           <div className="flex items-center justify-between">
             <h4 className="text-xs font-bold uppercase tracking-wider text-[#94A3B8] dark:text-white/60">
               About {details.artist}

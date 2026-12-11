@@ -21,9 +21,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   onSelectTab,
 }) => {
   return (
-    <div id="mobile-nav-root" className="w-full shrink-0 flex flex-col bg-white/80 dark:bg-[#08080C]/95 backdrop-blur-2xl border-t border-white/90 dark:border-white/10 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_-4px_20px_rgba(0,0,0,0.04)] dark:shadow-none select-none z-40">
+    <div id="mobile-nav-root" className="w-full shrink-0 flex flex-col bg-white/95 dark:bg-[#08080C] border-t border-white/90 dark:border-white/10 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_-4px_20px_rgba(0,0,0,0.04)] dark:shadow-none select-none z-40">
       {/* Persistent Mini Player bar sitting above bottom tabs */}
-      <div className="mx-2 my-1 px-3 py-2 rounded-2xl bg-white/90 dark:bg-white/[0.06] backdrop-blur-xl border border-white dark:border-white/10 flex items-center justify-between gap-3 shadow-[0_4px_16px_rgba(0,0,0,0.05),inset_0_1px_1px_rgba(255,255,255,1)] dark:shadow-none">
+      <div className="mx-2 my-1 px-3 py-2 rounded-2xl bg-white/95 dark:bg-white/[0.06] border border-white dark:border-white/10 flex items-center justify-between gap-3 shadow-[0_4px_16px_rgba(0,0,0,0.05),inset_0_1px_1px_rgba(255,255,255,1)] dark:shadow-none">
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <PlaceholderArtwork
             icon={currentTrack.iconName}

@@ -2,17 +2,24 @@ import { create } from 'zustand';
 import type { SearchResult, SearchPlaylistResult, SearchSourceFilter } from '../types';
 import { cleanArtistAndTitle } from '../utils/trackUtils';
 
+export type SearchFilterMode = 'clean' | 'raw';
+export type SearchResolvedType = 'track' | 'playlist' | 'artist' | 'search';
+
 interface SearchState {
   query: string;
   contentType: 'tracks' | 'playlists';
   sourceFilter: SearchSourceFilter;
+  filterMode: SearchFilterMode;
   results: SearchResult[];
   playlistResults: SearchPlaylistResult[];
+  playlistCard?: SearchPlaylistResult;
+  resolvedType?: SearchResolvedType;
   artistCard?: {
     name: string;
     avatarUrl?: string;
     subtitle?: string;
     browseId?: string;
+    externalUrl?: string;
     source?: 'YT' | 'SC';
   };
   isSearching: boolean;
@@ -20,9 +27,15 @@ interface SearchState {
 }
 
 interface SearchActions {
-  search: (query: string, sourceOverride?: SearchSourceFilter, typeOverride?: 'tracks' | 'playlists') => Promise<void>;
+  search: (
+    query: string,
+    sourceOverride?: SearchSourceFilter,
+    typeOverride?: 'tracks' | 'playlists',
+    filterModeOverride?: SearchFilterMode
+  ) => Promise<void>;
   setQuery: (query: string) => void;
   setSourceFilter: (sourceFilter: SearchSourceFilter) => void;
+  setFilterMode: (filterMode: SearchFilterMode) => void;
   setContentType: (contentType: 'tracks' | 'playlists') => void;
   clearResults: () => void;
 }
@@ -34,13 +47,16 @@ export const useSearchStore = create<SearchState & SearchActions>()((set, get) =
   query: '',
   contentType: 'tracks',
   sourceFilter: 'ALL',
+  filterMode: 'clean',
   results: [],
   playlistResults: [],
+  playlistCard: undefined,
+  resolvedType: undefined,
   artistCard: undefined,
   isSearching: false,
   hasSearched: false,
 
-  search: async (query, sourceOverride, typeOverride) => {
+  search: async (query, sourceOverride, typeOverride, filterModeOverride) => {
     if (searchAbortController) {
       searchAbortController.abort();
     }
@@ -50,16 +66,28 @@ export const useSearchStore = create<SearchState & SearchActions>()((set, get) =
 
     const isStale = () =>
       reqId !== latestSearchRequestId ||
+      abortSignal.aborted ||
       get().query.trim().toLowerCase() !== query.trim().toLowerCase();
 
     if (!query.trim()) {
-      set({ results: [], playlistResults: [], artistCard: undefined, isSearching: false, hasSearched: false });
+      set({
+        results: [],
+        playlistResults: [],
+        artistCard: undefined,
+        playlistCard: undefined,
+        resolvedType: undefined,
+        isSearching: false,
+        hasSearched: false,
+      });
       return;
     }
 
     const activeFilter = sourceOverride || get().sourceFilter;
     const activeType = typeOverride || get().contentType;
-    set({ query, isSearching: true, hasSearched: false });
+    const activeFilterMode = filterModeOverride || get().filterMode;
+
+    // Preserve previous results while refreshing to avoid flashy clearing
+    set({ query, isSearching: true });
 
     // Handle Playlists Search
     if (activeType === 'playlists') {
@@ -69,6 +97,8 @@ export const useSearchStore = create<SearchState & SearchActions>()((set, get) =
           if (isStale()) return;
           set({
             playlistResults: Array.isArray(playlists) ? playlists : [],
+            playlistCard: undefined,
+            resolvedType: 'search',
             isSearching: false,
             hasSearched: true,
           });
@@ -95,13 +125,19 @@ export const useSearchStore = create<SearchState & SearchActions>()((set, get) =
               source: 'SC' as const,
               sourceLabel: 'SoundCloud',
             }));
-            set({ playlistResults: playlists, isSearching: false, hasSearched: true });
+            set({
+              playlistResults: playlists,
+              playlistCard: undefined,
+              resolvedType: 'search',
+              isSearching: false,
+              hasSearched: true,
+            });
             return;
           }
         }
 
         if (isStale()) return;
-        set({ playlistResults: [], isSearching: false, hasSearched: true });
+        set({ playlistResults: [], playlistCard: undefined, resolvedType: 'search', isSearching: false, hasSearched: true });
         return;
       } catch (err: any) {
         if (err?.name === 'AbortError' || isStale()) return;
@@ -114,8 +150,9 @@ export const useSearchStore = create<SearchState & SearchActions>()((set, get) =
     // Handle Tracks Search
     try {
       // 1. If Electron IPC is available
-      if (window.electronAPI?.searchMusic) {
-        const resp = await window.electronAPI.searchMusic(query, activeFilter);
+      const searchMusicApi = (window.electronAPI as any)?.searchMusic;
+      if (searchMusicApi) {
+        const resp = await searchMusicApi(query, activeFilter, activeFilterMode);
         if (isStale()) return;
         if (resp && typeof resp === 'object' && 'results' in resp) {
           const results = (resp.results || []).map((r: any) => {
@@ -126,6 +163,8 @@ export const useSearchStore = create<SearchState & SearchActions>()((set, get) =
           set({
             results,
             artistCard: resp.artistCard,
+            playlistCard: resp.playlistCard,
+            resolvedType: resp.resolvedType || 'search',
             isSearching: false,
             hasSearched: true,
           });
@@ -138,21 +177,31 @@ export const useSearchStore = create<SearchState & SearchActions>()((set, get) =
           set({
             results,
             artistCard: undefined,
+            playlistCard: undefined,
+            resolvedType: 'search',
             isSearching: false,
             hasSearched: true,
           });
         } else {
           if (isStale()) return;
-          set({ results: [], artistCard: undefined, isSearching: false, hasSearched: true });
+          set({
+            results: [],
+            artistCard: undefined,
+            playlistCard: undefined,
+            resolvedType: 'search',
+            isSearching: false,
+            hasSearched: true,
+          });
         }
         return;
       }
 
       // 2. If running via Vite dev server
       try {
-        const res = await fetch(`/api/music/search?q=${encodeURIComponent(query)}&source=${activeFilter}`, {
-          signal: abortSignal,
-        });
+        const res = await fetch(
+          `/api/music/search?q=${encodeURIComponent(query)}&source=${activeFilter}&mode=${activeFilterMode}`,
+          { signal: abortSignal }
+        );
         if (isStale()) return;
         if (res.ok) {
           const data = await res.json();
@@ -166,6 +215,8 @@ export const useSearchStore = create<SearchState & SearchActions>()((set, get) =
             set({
               results,
               artistCard: data.artistCard,
+              playlistCard: data.playlistCard,
+              resolvedType: data.resolvedType || 'search',
               isSearching: false,
               hasSearched: true,
             });
@@ -176,7 +227,14 @@ export const useSearchStore = create<SearchState & SearchActions>()((set, get) =
               return { ...r, title, artist };
             });
             if (isStale()) return;
-            set({ results, isSearching: false, hasSearched: true });
+            set({
+              results,
+              artistCard: undefined,
+              playlistCard: undefined,
+              resolvedType: 'search',
+              isSearching: false,
+              hasSearched: true,
+            });
             return;
           }
         }
@@ -222,13 +280,27 @@ export const useSearchStore = create<SearchState & SearchActions>()((set, get) =
             };
           });
           if (isStale()) return;
-          set({ results, isSearching: false, hasSearched: true });
+          set({
+            results,
+            artistCard: undefined,
+            playlistCard: undefined,
+            resolvedType: 'search',
+            isSearching: false,
+            hasSearched: true,
+          });
           return;
         }
       }
 
       if (isStale()) return;
-      set({ results: [], isSearching: false, hasSearched: true });
+      set({
+        results: [],
+        artistCard: undefined,
+        playlistCard: undefined,
+        resolvedType: 'search',
+        isSearching: false,
+        hasSearched: true,
+      });
     } catch (err: any) {
       if (err?.name === 'AbortError' || isStale()) return;
       console.error('[Search] Failed:', err);
@@ -244,6 +316,13 @@ export const useSearchStore = create<SearchState & SearchActions>()((set, get) =
       get().search(currentQuery, sourceFilter);
     }
   },
+  setFilterMode: (filterMode) => {
+    set({ filterMode });
+    const currentQuery = get().query;
+    if (currentQuery && currentQuery.trim()) {
+      get().search(currentQuery, undefined, undefined, filterMode);
+    }
+  },
   setContentType: (contentType) => {
     set({ contentType });
     const currentQuery = get().query;
@@ -257,7 +336,16 @@ export const useSearchStore = create<SearchState & SearchActions>()((set, get) =
       searchAbortController = null;
     }
     latestSearchRequestId++;
-    set({ results: [], playlistResults: [], artistCard: undefined, hasSearched: false, query: '' });
+    set({
+      results: [],
+      playlistResults: [],
+      artistCard: undefined,
+      playlistCard: undefined,
+      resolvedType: undefined,
+      isSearching: false,
+      hasSearched: false,
+      query: '',
+    });
   },
 }));
 

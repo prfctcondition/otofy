@@ -24,7 +24,9 @@ import {
 } from 'lucide-react';
 import { PlaceholderArtwork } from './PlaceholderArtwork';
 import { ArtistLinks } from './ArtistLinks';
-import { usePlayerStore, parseDurationToSeconds } from '../store/playerStore';
+import { useShallow } from 'zustand/react/shallow';
+import { PlaybackProgressBar } from './PlaybackProgressBar';
+import { usePlayerStore } from '../store/playerStore';
 import { useLibraryStore } from '../store/libraryStore';
 import { useEqStore } from '../store/eqStore';
 import { useDownloadStore, IDLE_DOWNLOAD } from '../store/downloadStore';
@@ -37,28 +39,42 @@ interface DockPlayerBarProps {
 
 export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) => {
   const { t } = useTranslation();
-  const { 
-    activeTrack, 
-    isPlaying, 
+  const {
+    activeTrack,
+    isPlaying,
     isBuffering,
     playbackError,
-    currentTime, 
-    duration, 
-    volume, 
-    isMuted, 
-    isShuffle, 
+    volume,
+    isMuted,
+    isShuffle,
     repeatMode,
     togglePlay,
     nextTrack,
     prevTrack,
-    seek,
-    setIsSeeking: storeSetIsSeeking,
     setVolume,
     toggleMute,
     toggleShuffle,
-    cycleRepeat
-  } = usePlayerStore();
-  
+    cycleRepeat,
+  } = usePlayerStore(
+    useShallow((s) => ({
+      activeTrack: s.activeTrack,
+      isPlaying: s.isPlaying,
+      isBuffering: s.isBuffering,
+      playbackError: s.playbackError,
+      volume: s.volume,
+      isMuted: s.isMuted,
+      isShuffle: s.isShuffle,
+      repeatMode: s.repeatMode,
+      togglePlay: s.togglePlay,
+      nextTrack: s.nextTrack,
+      prevTrack: s.prevTrack,
+      setVolume: s.setVolume,
+      toggleMute: s.toggleMute,
+      toggleShuffle: s.toggleShuffle,
+      cycleRepeat: s.cycleRepeat,
+    }))
+  );
+
   const {
     toggleLike,
     toggleEqModal,
@@ -70,10 +86,21 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
     toggleRightPanel,
     isFullscreenLyrics,
     toggleFullscreenLyrics,
-  } = useLibraryStore();
+  } = useLibraryStore(
+    useShallow((s) => ({
+      toggleLike: s.toggleLike,
+      toggleEqModal: s.toggleEqModal,
+      toggleLyricsModal: s.toggleLyricsModal,
+      isLyricsModalOpen: s.isLyricsModalOpen,
+      isQueueOpen: s.isQueueOpen,
+      toggleQueue: s.toggleQueue,
+      isRightPanelOpen: s.isRightPanelOpen,
+      toggleRightPanel: s.toggleRightPanel,
+      isFullscreenLyrics: s.isFullscreenLyrics,
+      toggleFullscreenLyrics: s.toggleFullscreenLyrics,
+    }))
+  );
 
-  const [isSeeking, setIsSeeking] = useState(false);
-  const [seekValue, setSeekValue] = useState<number | null>(null);
   const [isDraggingVolume, setIsDraggingVolume] = useState(false);
   const volumeSliderRef = useRef<HTMLDivElement>(null);
 
@@ -121,46 +148,6 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
   }
 
   const isLiked = activeTrack.isLiked || false;
-
-  const formatTime = (secs: number) => {
-    if (!Number.isFinite(secs) || secs < 0 || isNaN(secs)) return '0:00';
-    const mins = Math.floor(secs / 60);
-    const remainingSecs = Math.floor(secs % 60);
-    return `${mins}:${remainingSecs < 10 ? '0' : ''}${remainingSecs}`;
-  };
-
-  const safeDuration = Number.isFinite(duration) && duration > 0
-    ? duration
-    : (activeTrack.durationSec || (activeTrack.duration ? parseDurationToSeconds(activeTrack.duration) : 0) || 0);
-
-  const activePercent = isSeeking && seekValue !== null
-    ? seekValue
-    : safeDuration > 0 ? Math.min(100, Math.max(0, (currentTime / safeDuration) * 100)) : 0;
-
-  const displayCurrentTime = isSeeking && seekValue !== null
-    ? (seekValue / 100) * safeDuration
-    : currentTime;
-
-  const handleSeekChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setSeekValue(parseFloat(e.target.value));
-  };
-
-  const handleSeekStart = () => {
-    setIsSeeking(true);
-    storeSetIsSeeking(true);
-  };
-
-  const handleSeekCommit = () => {
-    if (seekValue !== null && safeDuration > 0) {
-      const targetTime = (seekValue / 100) * safeDuration;
-      if (Number.isFinite(targetTime)) {
-        seek(targetTime);
-      }
-    }
-    setIsSeeking(false);
-    storeSetIsSeeking(false);
-    setSeekValue(null);
-  };
 
   const updateVolumeFromPointer = (clientX: number) => {
     if (!volumeSliderRef.current) return;
@@ -359,42 +346,7 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
           </button>
         </div>
 
-        <div className="w-full flex items-center gap-2.5 text-[11px] text-[#64748B] dark:text-white/80 font-mono select-none">
-          <span className="w-10 text-right tabular-nums font-medium text-[#475569] dark:text-white/80">{formatTime(displayCurrentTime)}</span>
-          <div className="relative flex-1 flex items-center group h-6 cursor-pointer">
-            <div className="w-full h-1.5 group-hover:h-2 bg-black/[0.08] dark:bg-white/[0.12] rounded-full overflow-hidden transition-all duration-200 shadow-[inset_0_1px_1.5px_rgba(0,0,0,0.06)]">
-              <div
-                className="h-full bg-[#142347] dark:bg-white rounded-full transition-colors"
-                style={{ width: `${activePercent}%` }}
-              />
-            </div>
-            <div
-              className={`absolute top-1/2 w-3 h-3 bg-white rounded-full border border-black/20 dark:border-black/40 shadow-[0_1px_4px_rgba(0,0,0,0.3)] pointer-events-none transition-opacity duration-150 ${
-                isSeeking ? 'opacity-100 scale-110' : 'opacity-0 group-hover:opacity-100'
-              }`}
-              style={{
-                left: `${activePercent}%`,
-                transform: 'translate(-50%, -50%)',
-              }}
-            />
-            <input
-              type="range"
-              min="0"
-              max="100"
-              step="0.05"
-              value={activePercent}
-              onMouseDown={handleSeekStart}
-              onTouchStart={handleSeekStart}
-              onChange={handleSeekChange}
-              onMouseUp={handleSeekCommit}
-              onTouchEnd={handleSeekCommit}
-              onKeyUp={handleSeekCommit}
-              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-              title={t.player.seek}
-            />
-          </div>
-          <span className="w-10 tabular-nums font-medium text-[#475569] dark:text-white/80">{formatTime(safeDuration)}</span>
-        </div>
+        <PlaybackProgressBar variant="dock" />
       </div>
 
       {/* Right side controls */}

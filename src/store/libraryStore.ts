@@ -59,6 +59,27 @@ export interface NavigationSnapshot {
   currentArtistDetails: ArtistDetails | null;
 }
 
+const MAX_HISTORY_ENTRIES = 15;
+const MAX_CACHED_TRACK_SNAPSHOTS = 2;
+
+const trimHistorySnapshots = (entries: NavigationSnapshot[]): NavigationSnapshot[] => {
+  const sliced =
+    entries.length > MAX_HISTORY_ENTRIES
+      ? entries.slice(entries.length - MAX_HISTORY_ENTRIES)
+      : [...entries];
+  const cutoff = sliced.length - MAX_CACHED_TRACK_SNAPSHOTS;
+  for (let i = 0; i < cutoff; i++) {
+    if (sliced[i].currentPlaylistTracks.length > 0 || sliced[i].currentArtistDetails) {
+      sliced[i] = {
+        ...sliced[i],
+        currentPlaylistTracks: [],
+        currentArtistDetails: null,
+      };
+    }
+  }
+  return sliced;
+};
+
 const pushHistoryEntry = (
   state: LibraryState,
   newSnapshot: NavigationSnapshot
@@ -75,10 +96,18 @@ const pushHistoryEntry = (
   ) {
     const updated = [...state.history];
     updated[state.historyIndex] = newSnapshot;
-    return { history: updated, historyIndex: state.historyIndex };
+    const trimmed = trimHistorySnapshots(updated);
+    const shift = updated.length - trimmed.length;
+    return {
+      history: trimmed,
+      historyIndex: Math.max(0, state.historyIndex - shift),
+    };
   }
 
-  const nextHistory = [...state.history.slice(0, state.historyIndex + 1), newSnapshot];
+  const nextHistory = trimHistorySnapshots([
+    ...state.history.slice(0, state.historyIndex + 1),
+    newSnapshot,
+  ]);
   return {
     history: nextHistory,
     historyIndex: nextHistory.length - 1,
@@ -186,6 +215,10 @@ interface LibraryActions {
   reorderCurrentPlaylistTracks: (sourceIds: string | string[], targetId: string, position?: 'above' | 'below') => Promise<void>;
   setLibrarySortBy: (sortBy: 'recents' | 'recentlyAdded' | 'alphabetical') => void;
   createPlaylistFromTracks: (title: string, tracks: Track[]) => Promise<Playlist>;
+  importMatchedPlaylistBatch: (
+    playlistMeta: Partial<Playlist> & { title: string },
+    tracks: Track[]
+  ) => Promise<{ playlist: Playlist; tracks: Track[] }>;
   renamePlaylist: (id: string, newTitle: string) => Promise<void>;
   updatePlaylistDetails: (
     id: string,
@@ -653,9 +686,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
     });
 
     const uniqueTracks = filterUniqueTracks(currentPlaylistTracks);
-    for (const track of uniqueTracks) {
-      await repo.putTrack(track);
-    }
+    await repo.putTracks(uniqueTracks);
     await repo.addTracksToPlaylist(saved.id, uniqueTracks.map((t) => t.id));
 
     const updated = await repo.getPlaylists();
@@ -935,11 +966,10 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
       gradientTo: '#142347',
     });
 
-    for (const track of tracks) {
-      const dateAdded = new Date().toISOString();
-      await repo.putTrack({ ...track, dateAdded });
-      await repo.addTrackToPlaylist(newPlaylist.id, track.id);
-    }
+    const dateAdded = new Date().toISOString();
+    const datedTracks = tracks.map((track) => ({ ...track, dateAdded }));
+    await repo.putTracks(datedTracks);
+    await repo.addTracksToPlaylist(newPlaylist.id, datedTracks.map((t) => t.id));
 
     const updated = await repo.getPlaylists();
     const state = get();
@@ -963,6 +993,76 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
       ...historyUpdate,
     });
     return newPlaylist;
+  },
+
+  importMatchedPlaylistBatch: async (
+    playlistMeta: Partial<Playlist> & { title: string },
+    tracks: Track[]
+  ): Promise<{ playlist: Playlist; tracks: Track[] }> => {
+    const uniqueTracks = filterUniqueTracks(tracks || []);
+    const nowIso = new Date().toISOString();
+    const preparedTracks: Track[] = uniqueTracks.map((track, idx) => ({
+      ...track,
+      number: track.number || idx + 1,
+      dateAdded: track.dateAdded || nowIso,
+    }));
+
+    const totalSec = preparedTracks.reduce((sum, t) => sum + (t.durationSec || 0), 0);
+    const totalMins = Math.round(totalSec / 60);
+    const computedDuration =
+      totalSec > 0
+        ? totalMins >= 60
+          ? `${Math.floor(totalMins / 60)}h ${totalMins % 60}m`
+          : `${totalMins}m`
+        : `${preparedTracks.length} tracks`;
+
+    const playlistId = playlistMeta.id || `pl-${Date.now()}`;
+    const savedPl = await repo.createPlaylist({
+      ...playlistMeta,
+      id: playlistId,
+      title: playlistMeta.title || 'Imported Playlist',
+      type: playlistMeta.type || 'Playlist',
+      creator: playlistMeta.creator || 'You',
+      songCount: preparedTracks.length,
+      duration: playlistMeta.duration || computedDuration,
+      iconName: (playlistMeta.iconName || 'music') as Playlist['iconName'],
+      gradientFrom: playlistMeta.gradientFrom || '#334155',
+      gradientTo: playlistMeta.gradientTo || '#142347',
+    });
+
+    await repo.importPlaylistTracksBatch(savedPl.id, preparedTracks);
+
+    const updatedPlaylists = await repo.getPlaylists();
+    const finalPl = updatedPlaylists.find((p) => p.id === savedPl.id) || savedPl;
+    const state = get();
+    const snapshot: NavigationSnapshot = {
+      currentView: 'playlist',
+      selectedPlaylistId: finalPl.id,
+      viewingPlaylist: finalPl,
+      currentPlaylistTracks: preparedTracks,
+      currentArtistDetails: null,
+    };
+    const historyUpdate = pushHistoryEntry(state, snapshot);
+
+    set({
+      playlists: updatedPlaylists,
+      selectedPlaylistId: finalPl.id,
+      viewingPlaylist: finalPl,
+      currentPlaylistTracks: preparedTracks,
+      currentView: 'playlist',
+      currentArtistDetails: null,
+      tracklistSortBy: 'custom',
+      tracklistSortOrder: 'asc',
+      ...historyUpdate,
+    });
+
+    if (finalPl.isSynced && finalPl.syncSource && window.electronAPI?.syncCloudLibrary) {
+      get().syncCloudLibrary({ silent: true }).catch((err) => {
+        console.warn('[Library] Post-import cloud sync failed:', err);
+      });
+    }
+
+    return { playlist: finalPl, tracks: preparedTracks };
   },
 
   renamePlaylist: async (id: string, newTitle: string) => {
@@ -1384,9 +1484,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
           : entry
       ),
     }));
-    for (const t of updatedTracks) {
-      await repo.putTrack(t);
-    }
+    await repo.putTracks(updatedTracks);
   },
 
   updateTracksPopularity: async (popularityMap: Record<string, number>) => {
@@ -1410,10 +1508,11 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
 
     if (hasChanges) {
       set({ currentPlaylistTracks: nextTracks });
-      for (const t of nextTracks) {
-        if (popularityMap[t.id] || (t.sourceId && popularityMap[t.sourceId])) {
-          await repo.putTrack(t);
-        }
+      const updatedPopular = nextTracks.filter(
+        (t) => popularityMap[t.id] || (t.sourceId && popularityMap[t.sourceId])
+      );
+      if (updatedPopular.length > 0) {
+        await repo.putTracks(updatedPopular);
       }
     }
   },
@@ -1524,6 +1623,19 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
         tracklistSortBy: nextSortBy,
         tracklistSortOrder: nextSortOrder,
       });
+
+      if (
+        target.currentView === 'playlist' &&
+        target.currentPlaylistTracks.length === 0 &&
+        target.selectedPlaylistId &&
+        get().playlists.some((p) => p.id === target.selectedPlaylistId)
+      ) {
+        repo.getPlaylistTracks(target.selectedPlaylistId).then((tracks) => {
+          if (get().selectedPlaylistId === target.selectedPlaylistId && get().currentPlaylistTracks.length === 0) {
+            set({ currentPlaylistTracks: tracks });
+          }
+        }).catch(() => {});
+      }
     }
   },
 
@@ -1552,6 +1664,19 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
         tracklistSortBy: nextSortBy,
         tracklistSortOrder: nextSortOrder,
       });
+
+      if (
+        target.currentView === 'playlist' &&
+        target.currentPlaylistTracks.length === 0 &&
+        target.selectedPlaylistId &&
+        get().playlists.some((p) => p.id === target.selectedPlaylistId)
+      ) {
+        repo.getPlaylistTracks(target.selectedPlaylistId).then((tracks) => {
+          if (get().selectedPlaylistId === target.selectedPlaylistId && get().currentPlaylistTracks.length === 0) {
+            set({ currentPlaylistTracks: tracks });
+          }
+        }).catch(() => {});
+      }
     }
   },
   setViewportMode: (mode) => set({ viewportMode: mode }),
@@ -1711,20 +1836,22 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
 
 let lastSyncTimestamp = 0;
 if (typeof window !== 'undefined') {
-  window.addEventListener('focus', () => {
+  const trySilentSync = (minIntervalMs: number) => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     const now = Date.now();
-    if (now - lastSyncTimestamp > 45000) {
+    if (now - lastSyncTimestamp > minIntervalMs) {
       lastSyncTimestamp = now;
       useLibraryStore.getState().syncCloudLibrary({ silent: true });
     }
+  };
+
+  window.addEventListener('focus', () => {
+    trySilentSync(45000);
   });
 
   setInterval(() => {
-    const now = Date.now();
-    if (now - lastSyncTimestamp > 180000) {
-      lastSyncTimestamp = now;
-      useLibraryStore.getState().syncCloudLibrary({ silent: true });
-    }
+    trySilentSync(180000);
   }, 180000);
 }
 

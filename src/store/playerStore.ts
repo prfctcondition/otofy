@@ -118,6 +118,10 @@ export const toPlayableStreamUrl = (url: string): string => {
 };
 
 let consecutiveErrorsCount = 0;
+let currentPlayRequestId = 0;
+let lastErrorHandledRequestId = 0;
+let recoveringRequestId = 0;
+let currentPrefetchTimer: ReturnType<typeof setTimeout> | null = null;
 let hasLoggedCurrentTrackHistory = false;
 let currentTrackHistoryId: string | null = null;
 let activeTrackPlayDuration = 0;
@@ -127,6 +131,28 @@ let lastDiscordSync = 0;
 let lastPrevClickTime = 0;
 let shufflePlayedIndices: number[] = [];
 let plannedNextShuffleIndex: number | null = null;
+
+const MAX_CACHED_TRACKS = 50;
+
+const isAbortError = (err: any): boolean => {
+  if (!err) return false;
+  if (err.name === 'AbortError') return true;
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    msg.includes('aborterror') ||
+    msg.includes('interrupted by a new load request') ||
+    msg.includes('the play() request was interrupted')
+  );
+};
+
+const upsertCachedTrack = (cachedTracks: Track[], track: Track, url: string): Track[] => {
+  const filtered = cachedTracks.filter((t) => t.id !== track.id);
+  filtered.push({ ...track, streamUrl: url });
+  if (filtered.length > MAX_CACHED_TRACKS) {
+    return filtered.slice(filtered.length - MAX_CACHED_TRACKS);
+  }
+  return filtered;
+};
 
 const getNextShuffleQueueIndex = (queueLen: number, curIdx: number): number => {
   if (queueLen <= 1) return 0;
@@ -201,14 +227,15 @@ const commitTrackToHistory = async (track: Track | null | undefined) => {
   }
 };
 
-let obsSpectrumTimer: any = null;
+let obsSpectrumTimer: ReturnType<typeof setInterval> | null = null;
+let obsClientsCount = 0;
 
 const startObsSpectrumLoop = () => {
-  if (obsSpectrumTimer) return;
+  if (obsSpectrumTimer || obsClientsCount <= 0) return;
   obsSpectrumTimer = setInterval(() => {
     if (typeof window === 'undefined' || !window.electronAPI?.sendObsSpectrum) return;
     const isPlaying = usePlayerStore.getState().isPlaying;
-    if (!isPlaying) {
+    if (!isPlaying || obsClientsCount <= 0) {
       stopObsSpectrumLoop();
       return;
     }
@@ -218,11 +245,12 @@ const startObsSpectrumLoop = () => {
 };
 
 const stopObsSpectrumLoop = () => {
+  const wasRunning = obsSpectrumTimer !== null;
   if (obsSpectrumTimer) {
     clearInterval(obsSpectrumTimer);
     obsSpectrumTimer = null;
   }
-  if (typeof window !== 'undefined' && window.electronAPI?.sendObsSpectrum) {
+  if (wasRunning && obsClientsCount > 0 && typeof window !== 'undefined' && window.electronAPI?.sendObsSpectrum) {
     window.electronAPI.sendObsSpectrum([2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
   }
 };
@@ -268,29 +296,43 @@ const getPlaybackFailureCopy = () => {
   const lang = useSettingsStore.getState().language || 'en';
   if (lang === 'ru') {
     return {
-      title: 'Не удалось загрузить трек',
-      message: 'Проверьте подключение к интернету или попробуйте включить трек чуть позже.',
+      title: 'Не удалось воспроизвести трек',
+      message: 'Источник временно недоступен или поток прервался. Нажмите «Повторить» или выберите другой трек.',
+      retryLabel: 'Повторить',
     };
   }
   return {
     title: 'Could Not Load Track',
-    message: 'Please check your internet connection or try playing this track again in a moment.',
+    message: 'Stream unavailable or interrupted. Check your connection and try again.',
+    retryLabel: 'Retry',
   };
 };
 
-const notifyBotChallengeOrRepeatedErrors = async () => {
-  const { title, message } = getPlaybackFailureCopy();
+const notifyBotChallengeOrRepeatedErrors = (onRetry?: () => void) => {
+  const { title, message, retryLabel } = getPlaybackFailureCopy();
   useToastStore.getState().addToast({
     type: 'warning',
     title,
     message,
-    duration: 6000,
+    duration: 8000,
+    ...(onRetry
+      ? {
+          action: {
+            label: retryLabel,
+            onClick: onRetry,
+          },
+        }
+      : {}),
   });
 };
 
-const resolveStreamUrl = async (track: Track, excludeIds: string[] = []): Promise<{ url: string; error?: string }> => {
+const resolveStreamUrl = async (
+  track: Track,
+  excludeIds: string[] = [],
+  forceRefresh = false
+): Promise<{ url: string; error?: string }> => {
   // 0. Check if track is downloaded locally on disk
-  if (!excludeIds.length) {
+  if (!excludeIds.length && !forceRefresh) {
     const dlState = useDownloadStore.getState().downloads[track.id];
     if (dlState?.status === 'completed' && dlState.filePath) {
       return { url: `atom://local/${encodeURIComponent(dlState.filePath)}` };
@@ -315,8 +357,13 @@ const resolveStreamUrl = async (track: Track, excludeIds: string[] = []): Promis
     return { url: '', error: 'You are offline. Only downloaded or cached tracks are available.' };
   }
 
-  // If track already has a direct stream URL and no exclusions requested, check expiration
-  if (track.streamUrl && !excludeIds.length) {
+  // Force refresh clears stale cached streamUrl on the track object
+  if (forceRefresh) {
+    delete track.streamUrl;
+  }
+
+  // If track already has a direct stream URL and no exclusions/forceRefresh requested, check expiration
+  if (track.streamUrl && !excludeIds.length && !forceRefresh) {
     if (track.streamUrl.includes('googlevideo.com')) {
       const match = track.streamUrl.match(/[?&]expire=(\d+)/);
       if (match && Date.now() < parseInt(match[1], 10) * 1000 - 120000) {
@@ -343,7 +390,8 @@ const resolveStreamUrl = async (track: Track, excludeIds: string[] = []): Promis
         track.title,
         track.artist,
         excludeIds,
-        track.durationSec
+        track.durationSec,
+        forceRefresh
       );
       if (info && info.url) return { url: toPlayableStreamUrl(info.url) };
     } catch (err: any) {
@@ -400,50 +448,92 @@ const resolveStreamUrl = async (track: Track, excludeIds: string[] = []): Promis
   return { url: '', error: lastError };
 };
 
-let isRecoveringStream = false;
-
-const attemptStreamFallback = async (
+const recoverAndPlayTrack = async (
   failedTrack: Track,
-  set: any,
-  get: any
-): Promise<boolean> => {
-  if (isRecoveringStream) return false;
-  isRecoveringStream = true;
+  requestId: number,
+  set: any
+): Promise<'recovered' | 'aborted' | 'failed'> => {
+  if (requestId !== currentPlayRequestId) return 'aborted';
+  if (recoveringRequestId === requestId) return 'aborted';
+  recoveringRequestId = requestId;
   delete failedTrack.streamUrl;
 
-  console.warn(`[Player] Primary stream failed for "${failedTrack.title}". Attempting automatic alternative fallback...`);
+  console.warn(`[Player] Primary stream failed for "${failedTrack.title}". Retrying with forceRefresh & fallback...`);
   set({ isBuffering: true, playbackError: null });
 
   try {
     const rawId = failedTrack.sourceId || failedTrack.id;
     const targetId = cleanTrackId(rawId);
-    const { url: altUrl } = await resolveStreamUrl(failedTrack, [targetId]);
+
+    // Step 1: 1 retry with forceRefresh: true bypassing main-process stream cache
+    const { url: freshUrl } = await resolveStreamUrl(failedTrack, [], true);
+    if (requestId !== currentPlayRequestId) return 'aborted';
+
+    if (freshUrl) {
+      try {
+        await audioEngine.loadTrack(freshUrl);
+        if (requestId !== currentPlayRequestId) return 'aborted';
+        await audioEngine.play();
+        if (requestId !== currentPlayRequestId) return 'aborted';
+        failedTrack.streamUrl = freshUrl;
+        set((s: any) => ({
+          isPlaying: true,
+          isBuffering: false,
+          playbackError: null,
+          duration: audioEngine.duration || failedTrack.durationSec || s.duration || 0,
+          cachedTracks: upsertCachedTrack(s.cachedTracks, failedTrack, freshUrl),
+        }));
+        return 'recovered';
+      } catch (playErr: any) {
+        if (isAbortError(playErr) || requestId !== currentPlayRequestId) {
+          return 'aborted';
+        }
+        console.warn('[Player] forceRefresh play failed, trying alternative source:', playErr);
+      }
+    }
+
+    // Step 2: Try alternative upload excluding failed targetId
+    const { url: altUrl } = await resolveStreamUrl(failedTrack, targetId ? [targetId] : [], true);
+    if (requestId !== currentPlayRequestId) return 'aborted';
 
     if (altUrl) {
-      await audioEngine.loadTrack(altUrl);
-      await audioEngine.play();
-      consecutiveErrorsCount = 0;
-      failedTrack.streamUrl = altUrl;
-      set((s: any) => ({
-        isPlaying: true,
-        isBuffering: false,
-        playbackError: null,
-        duration: audioEngine.duration || failedTrack.durationSec || 0,
-        cachedTracks: s.cachedTracks.map((t: any) => (t.id === failedTrack.id ? { ...t, streamUrl: altUrl } : t)),
-      }));
-      useToastStore.getState().success(
-        'Stream Restored',
-        `Connected to alternative official source for "${failedTrack.title}".`
-      );
-      isRecoveringStream = false;
-      return true;
+      try {
+        await audioEngine.loadTrack(altUrl);
+        if (requestId !== currentPlayRequestId) return 'aborted';
+        await audioEngine.play();
+        if (requestId !== currentPlayRequestId) return 'aborted';
+        failedTrack.streamUrl = altUrl;
+        set((s: any) => ({
+          isPlaying: true,
+          isBuffering: false,
+          playbackError: null,
+          duration: audioEngine.duration || failedTrack.durationSec || s.duration || 0,
+          cachedTracks: upsertCachedTrack(s.cachedTracks, failedTrack, altUrl),
+        }));
+        useToastStore.getState().success(
+          'Stream Restored',
+          `Connected to alternative official source for "${failedTrack.title}".`
+        );
+        return 'recovered';
+      } catch (altPlayErr: any) {
+        if (isAbortError(altPlayErr) || requestId !== currentPlayRequestId) {
+          return 'aborted';
+        }
+        console.warn('[Player] Alternative source play failed:', altPlayErr);
+      }
     }
-  } catch (err) {
-    console.warn('[Player] Alternative stream recovery failed:', err);
+  } catch (err: any) {
+    if (isAbortError(err) || requestId !== currentPlayRequestId) {
+      return 'aborted';
+    }
+    console.warn('[Player] Stream recovery error:', err);
+  } finally {
+    if (recoveringRequestId === requestId) {
+      recoveringRequestId = 0;
+    }
   }
 
-  isRecoveringStream = false;
-  return false;
+  return requestId !== currentPlayRequestId ? 'aborted' : 'failed';
 };
 
 const STORAGE_KEY_VOLUME = 'otofy_saved_volume';
@@ -632,6 +722,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
     const { activeTrack } = get();
     if (!activeTrack) return;
 
+    consecutiveErrorsCount = 0;
     resetTrackHistoryState(null);
     lastDiscordSync = 0;
     lastPositionSync = 0;
@@ -641,10 +732,21 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
   },
 
   playTrack: async (track, queue, queueSource, isBackwardNavigation = false) => {
+    const requestId = ++currentPlayRequestId;
+    lastErrorHandledRequestId = 0;
+    if (currentPrefetchTimer) {
+      clearTimeout(currentPrefetchTimer);
+      currentPrefetchTimer = null;
+    }
+
     // Stop any existing audio immediately to prevent old track from continuing in background
     try {
       audioEngine.pause();
     } catch {}
+
+    if (get().isCrossfading) {
+      set({ isCrossfading: false });
+    }
 
     persistLastActiveTrack(track);
 
@@ -691,14 +793,83 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       duration: initialDur,
     });
 
+    const handleFailureWithCircuitBreaker = async () => {
+      if (requestId !== currentPlayRequestId) return;
+      if (lastErrorHandledRequestId === requestId) return;
+      lastErrorHandledRequestId = requestId;
+
+      const outcome = await recoverAndPlayTrack(track, requestId, set);
+      if (outcome === 'aborted' || requestId !== currentPlayRequestId) return;
+
+      if (outcome === 'recovered') {
+        finalizePlayStart();
+        return;
+      }
+
+      consecutiveErrorsCount++;
+      const currentQueue = get().queue;
+      if (consecutiveErrorsCount < 3 && currentQueue.length > 1) {
+        console.warn(`[Player] Track "${track.title}" unavailable (${consecutiveErrorsCount}/3), advancing to next track...`);
+        await get().nextTrack();
+        return;
+      }
+
+      const { message: netMsg } = getPlaybackFailureCopy();
+      consecutiveErrorsCount = 0;
+      notifyBotChallengeOrRepeatedErrors(() => {
+        get().replayCurrentTrack();
+      });
+      set({
+        isPlaying: false,
+        isBuffering: false,
+        playbackError: netMsg,
+      });
+    };
+
+    const finalizePlayStart = () => {
+      if (requestId !== currentPlayRequestId) return;
+
+      // Reset listening history tracking for new track
+      resetTrackHistoryState(track.id);
+      lastPositionSync = 0;
+
+      // Immediately record track to history on playback start
+      commitTrackToHistory(track);
+
+      // Update media session & SMTC
+      audioEngine.setupMediaSession(
+        {
+          title: track.title,
+          artist: track.artist,
+          album: track.album || 'Otofy',
+          artworkUrl: track.artworkUrl,
+        },
+        {
+          onPlay: () => get().play(),
+          onPause: () => get().pause(),
+          onNext: () => get().nextTrack(),
+          onPrev: () => get().prevTrack(),
+          onSeek: (time) => get().seek(time),
+        }
+      );
+      audioEngine.setPlaybackState('playing');
+
+      const finalDur = track.durationSec || parseDurationToSeconds(track.duration) || get().duration || 0;
+      syncDiscordPresence(track, true, 0, finalDur);
+    };
+
     try {
-      const { url, error } = await resolveStreamUrl(track);
+      const { url } = await resolveStreamUrl(track);
+      if (requestId !== currentPlayRequestId) return;
+
       if (url) {
         await audioEngine.loadTrack(url);
+        if (requestId !== currentPlayRequestId) return;
+
         await audioEngine.play();
-        consecutiveErrorsCount = 0;
+        if (requestId !== currentPlayRequestId) return;
+
         set((s) => {
-          const exists = s.cachedTracks.some((t) => t.id === track.id);
           const audioDur = Number.isFinite(audioEngine.duration) && audioEngine.duration > 0 ? audioEngine.duration : 0;
           const finalDuration = audioDur || track.durationSec || parseDurationToSeconds(track.duration) || s.duration || 0;
           return {
@@ -706,14 +877,13 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
             isBuffering: false,
             playbackError: null,
             duration: finalDuration,
-            cachedTracks: exists
-              ? s.cachedTracks.map((t) => (t.id === track.id ? { ...t, streamUrl: url } : t))
-              : [...s.cachedTracks, { ...track, streamUrl: url }],
+            cachedTracks: upsertCachedTrack(s.cachedTracks, track, url),
           };
         });
 
         // Background Prefetch next track in queue for seamless instant 0ms switching
-        setTimeout(() => {
+        currentPrefetchTimer = setTimeout(() => {
+          if (requestId !== currentPlayRequestId) return;
           const { queue: currentQueue, queueIndex: curIdx, isShuffle: shuffle } = get();
           if (currentQueue.length > 1) {
             let nextIdx: number;
@@ -727,7 +897,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
             if (nextTrackCandidate && !nextTrackCandidate.streamUrl) {
               resolveStreamUrl(nextTrackCandidate)
                 .then(({ url: nextUrl }) => {
-                  if (nextUrl) {
+                  if (nextUrl && requestId === currentPlayRequestId) {
                     nextTrackCandidate.streamUrl = nextUrl;
                   }
                 })
@@ -735,77 +905,18 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
             }
           }
         }, 1500);
-      } else {
-        const recovered = await attemptStreamFallback(track, set, get);
-        if (!recovered) {
-          consecutiveErrorsCount++;
-          const currentQueue = get().queue;
-          if (consecutiveErrorsCount < 3 && currentQueue.length > 1) {
-            console.warn(`[Player] Track "${track.title}" unavailable, advancing to next track...`);
-            await get().nextTrack();
-            return;
-          }
 
-          const { title: errTitle, message: netMsg } = getPlaybackFailureCopy();
-          notifyBotChallengeOrRepeatedErrors();
-          set({
-            isPlaying: false,
-            isBuffering: false,
-            playbackError: netMsg,
-          });
-          return;
-        }
+        finalizePlayStart();
+      } else {
+        await handleFailureWithCircuitBreaker();
       }
     } catch (err: any) {
-      console.error('[Player] Playback failed:', err);
-      const recovered = await attemptStreamFallback(track, set, get);
-      if (!recovered) {
-        consecutiveErrorsCount++;
-        const currentQueue = get().queue;
-        if (consecutiveErrorsCount < 3 && currentQueue.length > 1) {
-          console.warn(`[Player] Playback failed for "${track.title}", advancing to next track...`);
-          await get().nextTrack();
-          return;
-        }
-
-        const { title: errTitle, message: netMsg } = getPlaybackFailureCopy();
-        notifyBotChallengeOrRepeatedErrors();
-        set({
-          isPlaying: false,
-          isBuffering: false,
-          playbackError: netMsg,
-        });
+      if (isAbortError(err) || requestId !== currentPlayRequestId) {
         return;
       }
+      console.error('[Player] Playback failed:', err);
+      await handleFailureWithCircuitBreaker();
     }
-
-    // Reset listening history tracking for new track
-    resetTrackHistoryState(track.id);
-    lastPositionSync = 0;
-
-    // Immediately record track to history on playback start
-    commitTrackToHistory(track);
-
-    // Update media session & SMTC
-    audioEngine.setupMediaSession(
-      {
-        title: track.title,
-        artist: track.artist,
-        album: track.album || 'Otofy',
-        artworkUrl: track.artworkUrl,
-      },
-      {
-        onPlay: () => get().play(),
-        onPause: () => get().pause(),
-        onNext: () => get().nextTrack(),
-        onPrev: () => get().prevTrack(),
-        onSeek: (time) => get().seek(time),
-      }
-    );
-    audioEngine.setPlaybackState('playing');
-
-    const finalDur = track.durationSec || parseDurationToSeconds(track.duration) || get().duration || 0;
-    syncDiscordPresence(track, true, 0, finalDur);
   },
 
   play: async () => {
@@ -816,17 +927,21 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
     try {
       if (audioEngine.element.src && !audioEngine.element.error && audioEngine.element.readyState >= 2) {
         await audioEngine.play();
-        set({ isPlaying: true, isBuffering: false });
+        set({ isPlaying: true, isBuffering: false, playbackError: null });
         audioEngine.setPlaybackState('playing');
         const finalDur = activeTrack.durationSec || parseDurationToSeconds(activeTrack.duration) || get().duration || 0;
         syncDiscordPresence(activeTrack, true, get().currentTime, finalDur);
       } else {
+        consecutiveErrorsCount = 0;
         await get().playTrack(activeTrack, queue.length > 0 ? queue : undefined, queueSource);
       }
     } catch (err: any) {
+      if (isAbortError(err)) return;
       try {
+        consecutiveErrorsCount = 0;
         await get().playTrack(activeTrack, queue.length > 0 ? queue : undefined, queueSource);
       } catch (retryErr: any) {
+        if (isAbortError(retryErr)) return;
         set({ isPlaying: false, isBuffering: false });
         audioEngine.setPlaybackState('paused');
         useToastStore.getState().error(
@@ -1244,6 +1359,11 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       if (!Number.isFinite(current)) return;
       if (target.seeking || get().isSeeking) return;
 
+      // Only reset consecutiveErrorsCount after real playback progress is verified
+      if (!target.paused && target.readyState >= 2 && current > 0.25 && consecutiveErrorsCount > 0) {
+        consecutiveErrorsCount = 0;
+      }
+
       const rawDur = target.duration;
       let dur = get().duration;
       if (Number.isFinite(rawDur) && rawDur > 0) {
@@ -1326,9 +1446,14 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
         if (nextIdx !== null && nextIdx !== queueIndex && nextIdx < queue.length) {
           const nextTrack = queue[nextIdx];
           if (nextTrack) {
+            const crossfadeReqId = currentPlayRequestId;
             set({ isCrossfading: true });
             resolveStreamUrl(nextTrack)
               .then(async ({ url }) => {
+                if (crossfadeReqId !== currentPlayRequestId) {
+                  set({ isCrossfading: false });
+                  return;
+                }
                 if (url) {
                   const prevTrack = get().activeTrack;
                   if (prevTrack) {
@@ -1340,22 +1465,21 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
                   }
 
                   await audioEngine.crossfadeTo(url, crossfadeDuration);
+                  if (crossfadeReqId !== currentPlayRequestId) {
+                    set({ isCrossfading: false });
+                    return;
+                  }
                   persistLastActiveTrack(nextTrack);
                   const validNextDur = nextTrack.durationSec || parseDurationToSeconds(nextTrack.duration) || 0;
-                  set((s) => {
-                    const exists = s.cachedTracks.some((t) => t.id === nextTrack.id);
-                    return {
-                      activeTrack: nextTrack,
-                      queueIndex: nextIdx as number,
-                      currentTime: 0,
-                      duration: validNextDur,
-                      isPlaying: true,
-                      isBuffering: false,
-                      cachedTracks: exists
-                        ? s.cachedTracks.map((t) => (t.id === nextTrack.id ? { ...t, streamUrl: url } : t))
-                        : [...s.cachedTracks, { ...nextTrack, streamUrl: url }],
-                    };
-                  });
+                  set((s) => ({
+                    activeTrack: nextTrack,
+                    queueIndex: nextIdx as number,
+                    currentTime: 0,
+                    duration: validNextDur,
+                    isPlaying: true,
+                    isBuffering: false,
+                    cachedTracks: upsertCachedTrack(s.cachedTracks, nextTrack, url),
+                  }));
 
                   if (isShuffle) {
                     consumeNextShuffleQueueIndex(queue.length, nextIdx as number);
@@ -1452,7 +1576,6 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
     const onPlay = (e: Event) => {
       const target = e.target as HTMLAudioElement;
       if (target === audioEngine.activeAudioElement) {
-        consecutiveErrorsCount = 0;
         set({ isPlaying: true, isBuffering: false });
         audioEngine.setPlaybackState('playing');
         lastDiscordSync = target.currentTime;
@@ -1490,6 +1613,11 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
     const onError = async (e: Event) => {
       const target = e.target as HTMLAudioElement;
       if (target !== audioEngine.activeAudioElement) return;
+      if (audioEngine.isElementUnloading(target)) return;
+
+      const reqId = currentPlayRequestId;
+      if (lastErrorHandledRequestId === reqId) return;
+      lastErrorHandledRequestId = reqId;
 
       const currentTrack = get().activeTrack;
       if (currentTrack) {
@@ -1498,20 +1626,25 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
         set((s) => ({
           cachedTracks: s.cachedTracks.map((t) => (t.id === currentTrack.id ? { ...t, streamUrl: undefined } : t)),
         }));
-        const recovered = await attemptStreamFallback(currentTrack, set, get);
-        if (recovered) return;
+        const outcome = await recoverAndPlayTrack(currentTrack, reqId, set);
+        if (outcome === 'recovered' || outcome === 'aborted' || reqId !== currentPlayRequestId) return;
       }
+
+      if (reqId !== currentPlayRequestId) return;
 
       consecutiveErrorsCount++;
       const currentQueue = get().queue;
       if (consecutiveErrorsCount < 3 && currentQueue.length > 1) {
-        console.warn(`[Player] Audio error on "${currentTrack?.title}", advancing to next track...`);
+        console.warn(`[Player] Audio error on "${currentTrack?.title}" (${consecutiveErrorsCount}/3), advancing to next track...`);
         await get().nextTrack();
         return;
       }
 
-      const { title: errTitle, message: netMsg } = getPlaybackFailureCopy();
-      notifyBotChallengeOrRepeatedErrors();
+      const { message: netMsg } = getPlaybackFailureCopy();
+      consecutiveErrorsCount = 0;
+      notifyBotChallengeOrRepeatedErrors(() => {
+        get().replayCurrentTrack();
+      });
       set({
         isPlaying: false,
         isBuffering: false,
@@ -1555,10 +1688,29 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       });
     }
 
-    // Register Electron media key and player command listeners
+    // Register Electron media key, player command, and OBS client listeners
     let removeMediaKeyListener: (() => void) | undefined;
     let removePlayerCommandListener: (() => void) | undefined;
+    let removeObsClientsListener: (() => void) | undefined;
     if (window.electronAPI) {
+      if (window.electronAPI.getObsOverlayStatus) {
+        window.electronAPI.getObsOverlayStatus().then((status) => {
+          obsClientsCount = status?.clientsCount ?? 0;
+          if (obsClientsCount > 0 && get().isPlaying && get().activeTrack) {
+            startObsSpectrumLoop();
+          }
+        }).catch(() => {});
+      }
+      if (window.electronAPI.onObsClientsChanged) {
+        removeObsClientsListener = window.electronAPI.onObsClientsChanged((count: number) => {
+          obsClientsCount = count;
+          if (count > 0 && get().isPlaying && get().activeTrack) {
+            startObsSpectrumLoop();
+          } else {
+            stopObsSpectrumLoop();
+          }
+        });
+      }
       if (window.electronAPI.onMediaKey) {
         removeMediaKeyListener = window.electronAPI.onMediaKey((key: string) => {
           switch (key) {
@@ -1606,7 +1758,9 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       audioEngine.removeEventListener('error', onError);
       removeMediaKeyListener?.();
       removePlayerCommandListener?.();
+      removeObsClientsListener?.();
       removeAuthSessionListener?.();
+      stopObsSpectrumLoop();
     };
   },
 }));
@@ -1635,8 +1789,9 @@ if (typeof window !== 'undefined' && initialSavedTrack) {
       audioEngine.setVolume(initialSavedVolume);
 
       // 2. Pre-resolve stream URL in background so clicking Play is instantaneous
+      const bootReqId = currentPlayRequestId;
       const { url } = await resolveStreamUrl(initialSavedTrack);
-      if (url && !usePlayerStore.getState().isPlaying) {
+      if (url && bootReqId === currentPlayRequestId && !usePlayerStore.getState().isPlaying) {
         await audioEngine.loadTrack(url);
       }
     } catch (err) {

@@ -81,8 +81,8 @@ async function checkAndLogSession() {
     } catch (err) {
       console.warn('[Analytics] Failed to log play event:', err);
     }
-  } else if (activeSession.loggedEventId && Math.round(activeSession.accumulatedSec) % 10 === 0) {
-    // Periodic update every 10 seconds
+  } else if (activeSession.loggedEventId && Math.round(activeSession.accumulatedSec) % 30 === 0) {
+    // Periodic update every 30 seconds while playing
     try {
       await updatePlayEventDuration(
         activeSession.loggedEventId,
@@ -104,6 +104,20 @@ export function initAnalyticsTracker() {
 
   let lastTrackId: string | null = null;
   let lastIsPlaying = false;
+
+  const startTickerIfNeeded = () => {
+    if (tickerInterval) return;
+    tickerInterval = setInterval(() => {
+      const state = usePlayerStore.getState();
+      if (state.isPlaying && activeSession) {
+        activeSession.accumulatedSec += 1;
+        checkAndLogSession();
+      } else if (!state.isPlaying && tickerInterval) {
+        clearInterval(tickerInterval);
+        tickerInterval = null;
+      }
+    }, 1000);
+  };
 
   usePlayerStore.subscribe((state) => {
     const currentTrack = state.activeTrack;
@@ -153,19 +167,22 @@ export function initAnalyticsTracker() {
       }
     }
 
+    if (isPlaying && activeSession) {
+      startTickerIfNeeded();
+    } else if (!isPlaying && tickerInterval) {
+      clearInterval(tickerInterval);
+      tickerInterval = null;
+      if (activeSession?.loggedEventId) {
+        void updatePlayEventDuration(
+          activeSession.loggedEventId,
+          Math.max(1, Math.round(activeSession.accumulatedSec)),
+          activeSession.isCompleted
+        ).catch(() => {});
+      }
+    }
+
     lastIsPlaying = isPlaying;
   });
-
-  // Background 1-second pulse while playing
-  if (!tickerInterval) {
-    tickerInterval = setInterval(() => {
-      const state = usePlayerStore.getState();
-      if (state.isPlaying && activeSession) {
-        activeSession.accumulatedSec += 1;
-        checkAndLogSession();
-      }
-    }, 1000);
-  }
 
   window.addEventListener('beforeunload', () => {
     finalizeActiveSession();

@@ -1,4 +1,5 @@
 ﻿import React, { useState, useRef } from 'react';
+import { CoverImage } from './CoverImage';
 import { Plus, X, Upload, Trash2, ListMusic } from 'lucide-react';
 import { useLibraryStore } from '../store/libraryStore';
 import { useToastStore } from '../store/toastStore';
@@ -221,9 +222,10 @@ export const CreatePlaylistModal: React.FC<CreatePlaylistModalProps> = ({ isOpen
           {/* Live Preview Card */}
           <div className="mt-4 p-4 rounded-2xl bg-white dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10 shadow-xs flex items-center gap-4">
             {customArtwork ? (
-              <img
+              <CoverImage
                 src={customArtwork}
                 alt="Playlist cover"
+                tier="thumb"
                 className="w-14 h-14 rounded-xl object-cover shadow-md shrink-0 border border-white/10"
               />
             ) : (

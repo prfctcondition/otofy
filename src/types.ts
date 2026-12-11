@@ -247,6 +247,10 @@ export interface AlbumDetails {
   tracks: SearchResult[];
 }
 
+export type SearchFilterMode = 'clean' | 'raw';
+
+export type SearchResolvedType = 'track' | 'playlist' | 'artist' | 'search';
+
 export interface UnifiedSearchResponse {
   artistCard?: {
     name: string;
@@ -256,6 +260,8 @@ export interface UnifiedSearchResponse {
     externalUrl?: string;
     source?: 'YT' | 'SC';
   };
+  playlistCard?: SearchPlaylistResult;
+  resolvedType?: SearchResolvedType;
   results: SearchResult[];
 }
 
@@ -352,13 +358,14 @@ declare global {
   const __APP_VERSION__: string;
   interface Window {
     electronAPI?: {
-      resolveStream: (trackId: string, source: string, title?: string, artist?: string, excludeIds?: string[], durationSec?: number) => Promise<StreamInfo>;
-      searchMusic: (query: string, source?: SearchSourceFilter) => Promise<UnifiedSearchResponse | SearchResult[]>;
+      resolveStream: (trackId: string, source: string, title?: string, artist?: string, excludeIds?: string[], durationSec?: number, forceRefresh?: boolean) => Promise<StreamInfo>;
+      searchMusic: (query: string, source?: SearchSourceFilter, filterMode?: SearchFilterMode) => Promise<UnifiedSearchResponse | SearchResult[]>;
       updateDiscordPresence?: (payload: any) => Promise<boolean>;
       clearDiscordPresence?: () => Promise<boolean>;
       setObsOverlayEnabled?: (enabled: boolean) => Promise<boolean>;
-      getObsOverlayStatus?: () => Promise<{ enabled: boolean; port: number; url: string }>;
+      getObsOverlayStatus?: () => Promise<{ enabled: boolean; port: number; url: string; clientsCount?: number }>;
       sendObsSpectrum?: (bars: number[]) => void;
+      onObsClientsChanged?: (callback: (count: number) => void) => () => void;
       searchPlaylists?: (query: string, source?: SearchSourceFilter) => Promise<SearchPlaylistResult[]>;
       getPlaylistTracks?: (payload: { id: string; source: 'YT' | 'SC' }) => Promise<{
         title: string;
@@ -375,6 +382,7 @@ declare global {
       openExternal?: (url: string) => Promise<boolean>;
       getGenreTracks?: (query: string) => Promise<Track[]>;
       getMoodsAndGenres?: (lang?: string) => Promise<MoodsAndGenresSection[]>;
+      getSubgenreContent?: (payload: { title: string; queries: string[] }) => Promise<{ tracks: Track[]; playlists: SearchPlaylistResult[] }>;
       searchArtists?: (query: string) => Promise<Array<{ name: string; avatarUrl?: string; subscribers?: string; genre?: string; browseId?: string }>>;
       getRelatedTracks?: (
         trackId: string,
@@ -435,6 +443,7 @@ declare global {
       expandWindowForLyrics?: (targetWidth?: number) => Promise<boolean>;
       isMaximized?: () => Promise<boolean>;
       onWindowState?: (callback: (isMaximized: boolean) => void) => () => void;
+      onWindowVisibility?: (callback: (visible: boolean) => void) => () => void;
       onMediaKey: (callback: (key: string) => void) => () => void;
       onPlayerCommand?: (callback: (command: 'toggle-play' | 'next' | 'prev') => void) => () => void;
       getUserProfile?: () => Promise<{ username: string; avatarUrl?: string | null }>;
@@ -446,6 +455,15 @@ declare global {
       setHardwareAcceleration?: (enabled: boolean) => Promise<boolean>;
       getCacheSize?: () => Promise<{ bytes: number; formatted: string }>;
       clearCache?: () => Promise<boolean>;
+      getCoverCacheStats?: () => Promise<{
+        diskBytes: number;
+        diskFiles: number;
+        ramBytes: number;
+        ramEntries: number;
+        maxRamBytes: number;
+        maxDiskBytes: number;
+      }>;
+      clearCoverCache?: () => Promise<{ clearedFiles: number; freedBytes: number }>;
       getDownloadsPath?: () => Promise<string>;
       selectDownloadsFolder?: () => Promise<string | null>;
       openFolder?: (folderPath?: string) => Promise<boolean>;

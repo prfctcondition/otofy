@@ -77,8 +77,9 @@ export function cleanArtistAndTitle(
     .replace(/\s+/g, ' ')
     .trim();
 
-  // Clean channel/reposter clutter from artist
+  // Clean channel/reposter clutter and trailing view/duration bullet metadata from artist
   artist = artist
+    .replace(/\s*[•·]\s*(?:\d+(?:[.,]\d+)?\s*[KMB]?\s*(?:views?|plays?|streams?|subscribers?|просмотр\S*|прослушиван\S*)|\d{1,2}:\d{2}(?::\d{2})?)\b.*$/i, '')
     .replace(/\s{0,}-\s{0,}topic$/i, '')
     .replace(/vevo$/i, '')
     .replace(/\s{0,}official$/i, '')

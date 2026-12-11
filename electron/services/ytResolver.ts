@@ -2,6 +2,7 @@ import { Innertube, ClientType } from 'youtubei.js';
 import scResolver from './scResolver.js';
 import { cleanArtistAndTitle } from './trackParser.js';
 import { electronFetch } from './networkService.js';
+import { LRUCache } from './lruCache.js';
 
 export interface ResolveResult {
   url: string;
@@ -28,18 +29,41 @@ interface StreamCacheEntry {
   expiresAt: number;
 }
 
-const streamCache = new Map<string, StreamCacheEntry>();
+const STREAM_CACHE_MAX_TTL_MS = 45 * 60 * 1000; // 45 minutes max
+const streamCache = new LRUCache<StreamCacheEntry>({
+  maxEntries: 200,
+  defaultTtlMs: STREAM_CACHE_MAX_TTL_MS,
+});
+
+function getUrlExpireTtl(url: string): number {
+  const m = url.match(/[?&]expire=(\d+)/);
+  if (m && m[1]) {
+    const expMs = parseInt(m[1], 10) * 1000;
+    const remaining = expMs - Date.now() - 120_000;
+    if (remaining > 0) {
+      return Math.min(STREAM_CACHE_MAX_TTL_MS, remaining);
+    }
+    return 60_000;
+  }
+  return STREAM_CACHE_MAX_TTL_MS;
+}
 
 let visionClientPromise: Promise<Innertube> | null = null;
 let vrClientPromise: Promise<Innertube> | null = null;
 let iosClientPromise: Promise<Innertube> | null = null;
 let tvClientPromise: Promise<Innertube> | null = null;
+let consecutiveExtractFailures = 0;
 
-export function resetClients(): void {
+export function resetClientPromisesOnly(): void {
   visionClientPromise = null;
   vrClientPromise = null;
   iosClientPromise = null;
   tvClientPromise = null;
+}
+
+export function resetClients(): void {
+  resetClientPromisesOnly();
+  consecutiveExtractFailures = 0;
   streamCache.clear();
 }
 
@@ -416,13 +440,33 @@ export async function extractFromVideoId(
   return { stream: null, isBotChallenge };
 }
 
+async function extractWithClientRecovery(vId: string, forceRefresh = false): Promise<ExtractionResponse> {
+  if (forceRefresh) {
+    resetClientPromisesOnly();
+  }
+  const res = await extractFromVideoId(vId);
+  if (res.stream) {
+    consecutiveExtractFailures = 0;
+    return res;
+  }
+  consecutiveExtractFailures++;
+  if (consecutiveExtractFailures >= 2) {
+    console.warn('[YTResolver] Multiple consecutive failures detected, refreshing YouTube client sessions...');
+    resetClientPromisesOnly();
+    consecutiveExtractFailures = 0;
+    return await extractFromVideoId(vId);
+  }
+  return res;
+}
+
 export async function resolve(
   videoId: string,
   title?: string,
   artist?: string,
   userCookie?: string,
   excludeIds: string[] = [],
-  originalDurationSec?: number
+  originalDurationSec?: number,
+  forceRefresh = false
 ): Promise<ResolveResult> {
   let actualVideoId = videoId;
   const isDirectYtId = Boolean(
@@ -445,8 +489,10 @@ export async function resolve(
   const excludedSet = new Set<string>(excludeIds || []);
   let hadBotChallenge = false;
 
-  // 0. Check in-memory stream cache
-  if (actualVideoId && !excludedSet.has(actualVideoId)) {
+  // 0. Check in-memory LRU stream cache (skip if forceRefresh requested)
+  if (actualVideoId && forceRefresh) {
+    streamCache.delete(actualVideoId);
+  } else if (actualVideoId && !excludedSet.has(actualVideoId)) {
     const cached = streamCache.get(actualVideoId);
     if (cached && cached.expiresAt > now) {
       return {
@@ -459,12 +505,13 @@ export async function resolve(
 
   // 1. Try primary video ID
   if (actualVideoId && !excludedSet.has(actualVideoId)) {
-    const primaryRes = await extractFromVideoId(actualVideoId);
+    const primaryRes = await extractWithClientRecovery(actualVideoId, forceRefresh);
     if (primaryRes.stream) {
+      const ttl = getUrlExpireTtl(primaryRes.stream.url);
       streamCache.set(actualVideoId, {
         ...primaryRes.stream,
-        expiresAt: now + 5 * 60 * 60 * 1000,
-      });
+        expiresAt: now + ttl,
+      }, ttl);
       return primaryRes.stream;
     }
     if (primaryRes.isBotChallenge) {
@@ -491,16 +538,17 @@ export async function resolve(
         continue;
       }
 
-      const altRes = await extractFromVideoId(cand.sourceId);
+      const altRes = await extractWithClientRecovery(cand.sourceId);
       if (altRes.stream) {
         console.log(
           `[YTResolver] Found working alternative YouTube stream: ${cand.sourceId} ("${cand.title}" by ${cand.artist})`
         );
         if (actualVideoId) {
+          const ttl = getUrlExpireTtl(altRes.stream.url);
           streamCache.set(actualVideoId, {
             ...altRes.stream,
-            expiresAt: now + 5 * 60 * 60 * 1000,
-          });
+            expiresAt: now + ttl,
+          }, ttl);
         }
         return altRes.stream;
       }

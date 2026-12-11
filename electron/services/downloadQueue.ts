@@ -36,6 +36,7 @@ export class DownloadQueueManager {
   private batchState: BatchDownloadState | null = null;
   private sender: WebContents | null = null;
   private downloadsPath: string = '';
+  private lastProgressSentAt = new Map<string, number>();
 
   constructor(downloadsPath: string) {
     this.downloadsPath = downloadsPath;
@@ -49,7 +50,16 @@ export class DownloadQueueManager {
     this.sender = sender;
   }
 
-  private sendProgress(task: QueueTask) {
+  private sendProgress(task: QueueTask, force = false) {
+    if (!force && task.status === 'downloading') {
+      const now = Date.now();
+      const prev = this.lastProgressSentAt.get(task.track.id) || 0;
+      if (now - prev < 180) return;
+      this.lastProgressSentAt.set(task.track.id, now);
+    } else if (task.status !== 'downloading') {
+      this.lastProgressSentAt.delete(task.track.id);
+    }
+
     if (this.sender && !this.sender.isDestroyed()) {
       this.sender.send('download:progress', {
         trackId: task.track.id,
@@ -317,7 +327,7 @@ export class DownloadQueueManager {
             task.status = 'completed';
             task.filePath = filePath;
             this.activeTasks.delete(task.track.id);
-            this.sendProgress(task);
+            this.sendProgress(task, true);
 
             if (task.isBatch && this.batchState && this.batchState.active) {
               this.batchState.completed++;
@@ -330,7 +340,7 @@ export class DownloadQueueManager {
             task.status = 'error';
             task.error = error;
             this.activeTasks.delete(task.track.id);
-            this.sendProgress(task);
+            this.sendProgress(task, true);
 
             if (task.isBatch && this.batchState && this.batchState.active) {
               this.batchState.failed++;

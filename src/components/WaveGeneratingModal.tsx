@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { CoverImage } from './CoverImage';
 import { Waves, Sparkles, User, CheckCircle2 } from 'lucide-react';
 import { useTranslation } from '../i18n';
 import { useSettingsStore } from '../store/settingsStore';
@@ -167,12 +168,11 @@ export const WaveGeneratingModal: React.FC<WaveGeneratingModalProps> = ({
                 >
                   <div className="w-6 h-6 rounded-full overflow-hidden bg-black/10 dark:bg-white/10 shrink-0 flex items-center justify-center">
                     {avatar ? (
-                      <img
+                      <CoverImage
                         src={avatar}
                         alt={artistName}
-                        referrerPolicy="no-referrer"
+                        tier="thumb"
                         className="w-full h-full object-cover"
-                        loading="lazy"
                       />
                     ) : (
                       <User size={13} className="text-slate-600 dark:text-white/70" />

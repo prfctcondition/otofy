@@ -1,4 +1,5 @@
 import React, { useRef, useState, useEffect, useMemo } from 'react';
+import { CoverImage } from './CoverImage';
 import {
   Play,
   Pause,
@@ -286,7 +287,7 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
 
     if (playlist.type === 'Artist') {
       return (
-        <div className="relative w-44 h-44 sm:w-52 sm:h-52 rounded-full shadow-[0_16px_36px_rgba(0,0,0,0.4)] border-2 border-white/90 dark:border-white/20 overflow-hidden group select-none shrink-0 p-1 bg-white/40 dark:bg-white/10 backdrop-blur-md ring-4 ring-black/5 dark:ring-white/15">
+        <div className="relative w-44 h-44 sm:w-52 sm:h-52 rounded-full shadow-[0_16px_36px_rgba(0,0,0,0.4)] border-2 border-white/90 dark:border-white/20 overflow-hidden group select-none shrink-0 p-1 bg-white/75 dark:bg-white/10 ring-4 ring-black/5 dark:ring-white/15">
           <PlaceholderArtwork
             icon="user"
             imageUrl={resolvedArtwork}
@@ -354,7 +355,7 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
         />
       </div>
 
-      <div className="relative z-10 bg-white/35 dark:bg-black/60 backdrop-blur-[35px] border-b border-black/[0.05] dark:border-white/10 shadow-[inset_0_1.2px_1.5px_rgba(255,255,255,0.95)] dark:shadow-none px-7 pt-7 pb-5">
+      <div className="relative z-10 bg-white/75 dark:bg-black/85 border-b border-black/[0.05] dark:border-white/10 shadow-[inset_0_1.2px_1.5px_rgba(255,255,255,0.95)] dark:shadow-none px-7 pt-7 pb-5">
         {/* Top Hero Layout: Artwork on Left, Spotify-Style Meta on Right */}
         <div className="flex flex-col sm:flex-row items-start sm:items-end gap-6 mb-6">
           {renderCoverArtwork()}
@@ -497,9 +498,10 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
             {/* Mini Cover Preview Thumbnail next to Play */}
             <div className="w-9 h-9 rounded-lg overflow-hidden shrink-0 shadow-xs border border-white/60 dark:border-white/20 hidden sm:flex items-center justify-center bg-slate-900">
               {topTrackArtworks[0]?.artworkUrl || playlist.artworkUrl ? (
-                <img
+                <CoverImage
                   src={topTrackArtworks[0]?.artworkUrl || playlist.artworkUrl}
                   alt="Thumb"
+                  tier="thumb"
                   className="w-full h-full object-cover"
                 />
               ) : (
@@ -889,7 +891,7 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
           {/* Right Side: Search & Sort Controls */}
           <div className="flex items-center gap-3">
             {isSearchVisible ? (
-              <div className="flex items-center bg-white/80 dark:bg-white/10 backdrop-blur-md px-3 py-1 rounded-full border border-white/90 dark:border-white/15 shadow-inner text-xs w-52">
+              <div className="flex items-center bg-white/90 dark:bg-white/10 px-3 py-1 rounded-full border border-white/90 dark:border-white/15 shadow-inner text-xs w-52">
                 <Search size={14} className="text-[#64748B] dark:text-white/70 mr-2 shrink-0" />
                 <input
                   id="playlist-search-input"

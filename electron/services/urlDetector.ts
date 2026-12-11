@@ -15,18 +15,14 @@ export type DetectedUrlType =
 export function detectMusicUrl(query: string): DetectedUrlType {
   const q = (query || '').trim();
   if (
-    !q.startsWith('http://') &&
-    !q.startsWith('https://') &&
-    !q.startsWith('music.youtube.com') &&
-    !q.startsWith('youtube.com') &&
-    !q.startsWith('youtu.be') &&
-    !q.startsWith('soundcloud.com') &&
-    !q.startsWith('open.spotify.com')
+    !/^(https?:\/\/)?(www\.|m\.|on\.)?(music\.youtube\.com|youtube\.com|youtu\.be|soundcloud\.com|open\.spotify\.com)(?:\/|\?|$)/i.test(
+      q
+    )
   ) {
     return null;
   }
 
-  const urlStr = q.startsWith('http') ? q : `https://${q}`;
+  const urlStr = /^https?:\/\//i.test(q) ? q : `https://${q}`;
   let parsed: URL;
   try {
     parsed = new URL(urlStr);
@@ -34,10 +30,12 @@ export function detectMusicUrl(query: string): DetectedUrlType {
     return null;
   }
 
-  const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+  const host = parsed.hostname.toLowerCase().replace(/^(?:www\.|m\.)/, '');
 
   // YouTube / YouTube Music
-  if (host === 'youtube.com' || host === 'music.youtube.com' || host === 'm.youtube.com') {
+  if (host === 'youtube.com' || host === 'music.youtube.com') {
+    const pathname = parsed.pathname.toLowerCase();
+
     // 1. Channel
     const channelMatch = parsed.pathname.match(/\/channel\/(UC[\w-]+)/i);
     if (channelMatch) {
@@ -50,15 +48,22 @@ export function detectMusicUrl(query: string): DetectedUrlType {
       return { type: 'yt_handle', handle: handleMatch[1], rawUrl: urlStr };
     }
 
-    // 3. Playlist / Album
+    // 3. Playlist / Album:
+    // For /watch?v=...&list=..., detect track when v= is present unless path is /playlist
     const listId = parsed.searchParams.get('list');
-    const isWatch = parsed.pathname.includes('/watch');
-    if (listId && !isWatch) {
+    const vId = parsed.searchParams.get('v');
+    const isPlaylistPath = pathname === '/playlist' || pathname.startsWith('/playlist/');
+    if (listId && (isPlaylistPath || !vId)) {
       return { type: 'yt_playlist', playlistId: listId, rawUrl: urlStr };
     }
 
-    // 4. Video / Track
-    const vId = parsed.searchParams.get('v');
+    // 4. Shorts / Embed / Live Video -> Track
+    const pathVideoMatch = parsed.pathname.match(/^\/(?:shorts|embed|live)\/([a-zA-Z0-9_-]{11})(?:\/|$)/i);
+    if (pathVideoMatch) {
+      return { type: 'yt_track', videoId: pathVideoMatch[1], rawUrl: urlStr };
+    }
+
+    // 5. Watch Video / Track
     if (vId && /^[a-zA-Z0-9_-]{11}$/.test(vId)) {
       return { type: 'yt_track', videoId: vId, rawUrl: urlStr };
     }
@@ -71,9 +76,11 @@ export function detectMusicUrl(query: string): DetectedUrlType {
     }
   }
 
-  // SoundCloud
-  if (host === 'soundcloud.com' || host === 'm.soundcloud.com' || host === 'on.soundcloud.com') {
-    return { type: 'sc_url', scUrl: urlStr };
+  // SoundCloud (direct track, playlist/sets, user, or on.soundcloud.com short link)
+  if (host === 'soundcloud.com' || host === 'on.soundcloud.com') {
+    if (parsed.pathname && parsed.pathname !== '/') {
+      return { type: 'sc_url', scUrl: urlStr };
+    }
   }
 
   // Spotify

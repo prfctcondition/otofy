@@ -187,7 +187,7 @@ export async function exportOtofyBackup(): Promise<OtofyBackupData> {
     savedAlbums: savedAlbums.map((alb) => ({
       title: alb.title,
       artist: alb.artist,
-      browseId: alb.browseId,
+      browseId: alb.playlistId || alb.id,
       artworkUrl: alb.artworkUrl,
       year: alb.year,
       source: alb.source,
@@ -370,10 +370,10 @@ export async function importOtofyBackup(
       if (!newAlbums.some((ex) => ex.title.toLowerCase() === alb.title.toLowerCase())) {
         newAlbums.push({
           id: alb.browseId || `alb-${alb.title.toLowerCase().replace(/\s+/g, '-')}`,
+          playlistId: alb.browseId,
           title: alb.title,
           artist: alb.artist,
-          browseId: alb.browseId,
-          artworkUrl: alb.artworkUrl,
+          artworkUrl: alb.artworkUrl || '',
           year: alb.year,
           source: alb.source,
           savedAt: alb.savedAt || Date.now(),

@@ -1,4 +1,5 @@
 ﻿import React, { useState, useRef, useEffect } from 'react';
+import { CoverImage } from './CoverImage';
 import { Edit3, X, Upload, Trash2, Check } from 'lucide-react';
 import { useLibraryStore } from '../store/libraryStore';
 import type { Playlist } from '../types';
@@ -231,9 +232,10 @@ export const EditPlaylistModal: React.FC<EditPlaylistModalProps> = ({
           {/* Live Preview Card */}
           <div className="p-3.5 rounded-2xl bg-white dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10 shadow-xs flex items-center gap-3.5">
             {customArtwork ? (
-              <img
+              <CoverImage
                 src={customArtwork}
                 alt="Playlist cover preview"
+                tier="thumb"
                 className="w-14 h-14 rounded-xl object-cover shadow-md shrink-0 border border-white/10"
               />
             ) : (

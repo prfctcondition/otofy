@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { CoverImage } from './CoverImage';
 import {
   Library,
   Plus,
@@ -669,9 +670,10 @@ export const LeftLibraryDock: React.FC<LeftLibraryDockProps> = ({
                   title={`${art.name} · ${t.library.artistSingle}`}
                 >
                   {art.avatarUrl ? (
-                    <img
+                    <CoverImage
                       src={art.avatarUrl}
                       alt={art.name}
+                      tier="thumb"
                       className={`${
                         isCollapsed ? 'w-[38px] h-[38px]' : 'w-[46px] h-[46px]'
                       } rounded-full object-cover shadow-sm border border-white/80 dark:border-white/20 shrink-0`}
@@ -733,9 +735,10 @@ export const LeftLibraryDock: React.FC<LeftLibraryDockProps> = ({
                   title={`${alb.title} · ${t.library.albumSingle} · ${alb.artist}`}
                 >
                   {alb.artworkUrl ? (
-                    <img
+                    <CoverImage
                       src={alb.artworkUrl}
                       alt={alb.title}
+                      tier="thumb"
                       className={`${
                         isCollapsed ? 'w-[38px] h-[38px]' : 'w-[46px] h-[46px]'
                       } rounded-lg object-cover shadow-sm border border-white/80 dark:border-white/20 shrink-0`}

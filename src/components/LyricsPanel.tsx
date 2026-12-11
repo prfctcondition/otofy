@@ -3,6 +3,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import { Mic2, X, Music, Search, Sparkles, RefreshCw, Check, ArrowLeft, Pencil, RotateCcw } from 'lucide-react';
 import { usePlayerStore } from '../store/playerStore';
 import { useToastStore } from '../store/toastStore';
+import { useLyricsSync, useLyricsAutoScroll } from '../hooks/useLyricsSync';
 import {
   getTrackLyrics,
   parseLrc,
@@ -20,9 +21,47 @@ interface LyricsPanelProps {
   onClose: () => void;
 }
 
+interface PanelLyricRowProps {
+  line: LrcLine;
+  isActive: boolean;
+  isPast: boolean;
+  isPlaying: boolean;
+  hasWordSync: boolean;
+  themeMode: 'dark' | 'light';
+  activeLineRef: React.RefObject<HTMLDivElement | null>;
+  onSeek: (time: number) => void;
+}
+
+const PanelLyricRow = React.memo<PanelLyricRowProps>(
+  ({ line, isActive, isPast, isPlaying, hasWordSync, themeMode, activeLineRef, onSeek }) => (
+    <div
+      ref={isActive ? activeLineRef : undefined}
+      onClick={() => onSeek(line.time)}
+      style={{ contentVisibility: 'auto', containIntrinsicSize: '0 36px' }}
+      className={`cursor-pointer transition-[background-color,border-color,opacity] duration-200 rounded-xl px-3 py-1.5 text-xs font-bold ${
+        isActive
+          ? 'bg-black/[0.08] dark:bg-white/[0.14] border-l-4 border-[#142347] dark:border-white text-[#142347] dark:text-white shadow-2xs'
+          : isPast
+          ? 'text-[#64748B] dark:text-white/60 hover:text-[#142347] dark:hover:text-white hover:bg-white/40 dark:hover:bg-white/10'
+          : 'text-[#94A3B8] dark:text-white/40 hover:text-[#142347] dark:hover:text-white hover:bg-white/40 dark:hover:bg-white/10'
+      }`}
+    >
+      <LiquidWordLine
+        line={line}
+        isActive={isActive}
+        isPlaying={isPlaying}
+        themeMode={themeMode}
+        hasWordSync={hasWordSync}
+      />
+    </div>
+  )
+);
+
+PanelLyricRow.displayName = 'PanelLyricRow';
+
 export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
   const activeTrack = usePlayerStore((s) => s.activeTrack);
-  const currentTime = usePlayerStore((s) => s.currentTime);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
   const seek = usePlayerStore((s) => s.seek);
 
   const [lyricsData, setLyricsData] = useState<LyricsResult | null>(null);
@@ -32,10 +71,31 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
   const [isSearching, setIsSearching] = useState<boolean>(false);
   const [isPastingCustom, setIsPastingCustom] = useState<boolean>(false);
   const [pastedText, setPastedText] = useState<string>('');
-  const [activeLineIndex, setActiveLineIndex] = useState<number>(-1);
 
   const activeLineRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const activeLineIndex = useLyricsSync({
+    enabled: Boolean(lyricsData?.parsedLines && lyricsData.parsedLines.length > 0),
+    lines: lyricsData?.parsedLines,
+    isPlaying,
+    trackKey: activeTrack?.id,
+  });
+
+  const { resumeAutoScroll } = useLyricsAutoScroll({
+    containerRef: scrollContainerRef,
+    activeLineRef,
+    activeLineIndex,
+    enabled: Boolean(lyricsData?.parsedLines && lyricsData.parsedLines.length > 0),
+  });
+
+  const handleLyricLineClick = React.useCallback(
+    (time: number) => {
+      resumeAutoScroll();
+      seek(time);
+    },
+    [resumeAutoScroll, seek]
+  );
 
   useEffect(() => {
     if (!activeTrack) {
@@ -58,7 +118,6 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
     let isMounted = true;
     setIsLoading(true);
     setLyricsData(null);
-    setActiveLineIndex(-1);
 
     getTrackLyrics(
       activeTrack.title,
@@ -75,41 +134,6 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
       isMounted = false;
     };
   }, [activeTrack?.id, activeTrack?.title, activeTrack?.artist]);
-
-  useEffect(() => {
-    if (!lyricsData?.parsedLines || lyricsData.parsedLines.length === 0) return;
-
-    const lines = lyricsData.parsedLines;
-    let currentIdx = -1;
-
-    for (let i = 0; i < lines.length; i++) {
-      if (currentTime >= lines[i].time) {
-        currentIdx = i;
-      } else {
-        break;
-      }
-    }
-
-    if (currentIdx !== activeLineIndex) {
-      setActiveLineIndex(currentIdx);
-    }
-  }, [currentTime, lyricsData, activeLineIndex]);
-
-  useEffect(() => {
-    if (document.hidden || !document.hasFocus()) return;
-    const container = scrollContainerRef.current;
-    const activeEl = activeLineRef.current;
-    if (container && activeEl) {
-      const containerRect = container.getBoundingClientRect();
-      const lineRect = activeEl.getBoundingClientRect();
-      const relativeTop = lineRect.top - containerRect.top + container.scrollTop;
-      const targetScrollTop = relativeTop - (container.clientHeight / 2) + (activeEl.clientHeight / 2);
-      container.scrollTo({
-        top: Math.max(0, targetScrollTop),
-        behavior: 'smooth',
-      });
-    }
-  }, [activeLineIndex]);
 
   const handleManualSearch = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -286,7 +310,7 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
 
       {/* Manual Search Bar if isSearching or lyrics not found */}
       {isSearching && (
-        <div className="p-3 border-b border-black/[0.05] dark:border-white/10 bg-white/50 dark:bg-white/[0.04] backdrop-blur-md relative z-10 shrink-0 space-y-2">
+        <div className="p-3 border-b border-black/[0.05] dark:border-white/10 bg-white/85 dark:bg-white/[0.04] relative z-10 shrink-0 space-y-2">
           {!isPastingCustom ? (
             <>
               <form onSubmit={handleManualSearch} className="flex gap-1.5">
@@ -428,29 +452,18 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
           <div className="space-y-3 py-4">
             {lyricsData.parsedLines.map((line: LrcLine, idx: number) => {
               const isActive = idx === activeLineIndex;
-              const isPast = idx < activeLineIndex;
-
               return (
-                <div
+                <PanelLyricRow
                   key={idx}
-                  ref={isActive ? activeLineRef : null}
-                  onClick={() => seek(line.time)}
-                  style={{ contentVisibility: 'auto', containIntrinsicSize: '0 36px' }}
-                  className={`cursor-pointer transition-[background-color,border-color,opacity] duration-200 rounded-xl px-3 py-1.5 text-xs font-bold ${
-                    isActive
-                      ? 'bg-black/[0.08] dark:bg-white/[0.14] border-l-4 border-[#142347] dark:border-white text-[#142347] dark:text-white shadow-2xs'
-                      : isPast
-                      ? 'text-[#64748B] dark:text-white/60 hover:text-[#142347] dark:hover:text-white hover:bg-white/40 dark:hover:bg-white/10'
-                      : 'text-[#94A3B8] dark:text-white/40 hover:text-[#142347] dark:hover:text-white hover:bg-white/40 dark:hover:bg-white/10'
-                  }`}
-                >
-                  <LiquidWordLine
-                    line={line}
-                    isActive={isActive}
-                    themeMode={typeof document !== 'undefined' && document.documentElement.classList.contains('dark') ? 'dark' : 'light'}
-                    hasWordSync={Boolean(lyricsData?.hasWordSync)}
-                  />
-                </div>
+                  line={line}
+                  isActive={isActive}
+                  isPast={idx < activeLineIndex}
+                  isPlaying={isActive ? isPlaying : false}
+                  hasWordSync={Boolean(lyricsData?.hasWordSync)}
+                  themeMode={typeof document !== 'undefined' && document.documentElement.classList.contains('dark') ? 'dark' : 'light'}
+                  activeLineRef={activeLineRef}
+                  onSeek={handleLyricLineClick}
+                />
               );
             })}
           </div>

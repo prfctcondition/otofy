@@ -1,5 +1,6 @@
 import { useAudioReactive } from './audio/useAudioReactive';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { ViewportMode, Track, Playlist, ArtistDetails, SourceType, IconType } from './types';
 import { TopNavbar } from './components/TopNavbar';
 import { LeftLibraryDock } from './components/LeftLibraryDock';
@@ -60,8 +61,83 @@ import {
 } from './services/dailyMixService';
 
 export default function App() {
-  const libraryStore = useLibraryStore();
-  const searchStore = useSearchStore();
+  const libraryStore = useLibraryStore(
+    useShallow((s) => ({
+      playlists: s.playlists,
+      selectedPlaylistId: s.selectedPlaylistId,
+      currentPlaylistTracks: s.currentPlaylistTracks,
+      viewingPlaylist: s.viewingPlaylist,
+      currentArtistDetails: s.currentArtistDetails,
+      isLoadingTracks: s.isLoadingTracks,
+      currentView: s.currentView,
+      viewportMode: s.viewportMode,
+      isSidebarCollapsed: s.isSidebarCollapsed,
+      isRightPanelOpen: s.isRightPanelOpen,
+      selectedFilter: s.selectedFilter,
+      globalSearch: s.globalSearch,
+      playlistSearch: s.playlistSearch,
+      isPlaylistSearchVisible: s.isPlaylistSearchVisible,
+      mobileActiveTab: s.mobileActiveTab,
+      isEqModalOpen: s.isEqModalOpen,
+      isShareModalOpen: s.isShareModalOpen,
+      isImportModalOpen: s.isImportModalOpen,
+      isCreatePlaylistModalOpen: s.isCreatePlaylistModalOpen,
+      isSyncModalOpen: s.isSyncModalOpen,
+      isLyricsModalOpen: s.isLyricsModalOpen,
+      isQueueOpen: s.isQueueOpen,
+      isFullscreenLyrics: s.isFullscreenLyrics,
+      isUpdateModalOpen: s.isUpdateModalOpen,
+      updateInfo: s.updateInfo,
+      canGoBack: s.historyIndex > 0,
+      canGoForward: s.historyIndex < s.history.length - 1,
+      loadLibrary: s.loadLibrary,
+      selectPlaylist: s.selectPlaylist,
+      setCustomPlaylistView: s.setCustomPlaylistView,
+      setCurrentArtistDetails: s.setCurrentArtistDetails,
+      setIsLoadingTracks: s.setIsLoadingTracks,
+      setIsLyricsModalOpen: s.setIsLyricsModalOpen,
+      setViewportMode: s.setViewportMode,
+      setGlobalSearch: s.setGlobalSearch,
+      openCatalog: s.openCatalog,
+      openStats: s.openStats,
+      navigateBack: s.navigateBack,
+      navigateForward: s.navigateForward,
+      setCurrentView: s.setCurrentView,
+      setMobileActiveTab: s.setMobileActiveTab,
+      setSelectedFilter: s.setSelectedFilter,
+      toggleSidebar: s.toggleSidebar,
+      toggleCreatePlaylistModal: s.toggleCreatePlaylistModal,
+      toggleImportModal: s.toggleImportModal,
+      togglePlaylistSearch: s.togglePlaylistSearch,
+      setPlaylistSearch: s.setPlaylistSearch,
+      saveViewingPlaylistToLibrary: s.saveViewingPlaylistToLibrary,
+      toggleLike: s.toggleLike,
+      toggleLyricsModal: s.toggleLyricsModal,
+      toggleEqModal: s.toggleEqModal,
+      toggleQueue: s.toggleQueue,
+      toggleShareModal: s.toggleShareModal,
+      closeCreatePlaylistModal: s.closeCreatePlaylistModal,
+      toggleSyncModal: s.toggleSyncModal,
+      closeUpdateModal: s.closeUpdateModal,
+      addTrackToPlaylist: s.addTrackToPlaylist,
+      removeTrackFromPlaylist: s.removeTrackFromPlaylist,
+      createPlaylistFromTracks: s.createPlaylistFromTracks,
+      togglePinPlaylist: s.togglePinPlaylist,
+      deletePlaylist: s.deletePlaylist,
+      recordEntityPlayed: s.recordEntityPlayed,
+      updateTracksPopularity: s.updateTracksPopularity,
+      setTracklistSort: s.setTracklistSort,
+    }))
+  );
+  const hasSearchOverlayContent = useSearchStore(
+    (s) =>
+      s.isSearching ||
+      s.hasSearched ||
+      s.results.length > 0 ||
+      Boolean(s.artistCard) ||
+      Boolean(s.playlistCard) ||
+      s.playlistResults.length > 0
+  );
   const mainAmbientRef = useRef<HTMLDivElement | null>(null);
   useAudioReactive(mainAmbientRef);
 
@@ -561,7 +637,7 @@ export default function App() {
   const recordCurrentEntityPlayed = () => {
     if (!currentPlaylist) return;
     if (currentPlaylist.type === 'Artist') {
-      const art = libraryStore.followedArtists.find(
+      const art = useLibraryStore.getState().followedArtists.find(
         (a) => a.name.toLowerCase() === currentPlaylist.title.toLowerCase() || a.id === currentPlaylist.id
       );
       if (art) {
@@ -569,7 +645,7 @@ export default function App() {
       }
     } else if (currentPlaylist.type === 'Album') {
       const cleanPlId = currentPlaylist.id.replace(/^album[-_]/i, '').trim();
-      const alb = libraryStore.savedAlbums.find(
+      const alb = useLibraryStore.getState().savedAlbums.find(
         (a) =>
           a.id === currentPlaylist.id ||
           a.id === cleanPlId ||
@@ -640,7 +716,7 @@ export default function App() {
   };
 
   const handleSelectCollection = async (itemOrTitle: QuickAccessItem | string, playlistId?: string) => {
-    searchStore.clearResults();
+    useSearchStore.getState().clearResults();
     libraryStore.setSelectedFilter('All');
 
     const isObj = typeof itemOrTitle === 'object' && itemOrTitle !== null;
@@ -1200,7 +1276,7 @@ export default function App() {
     const cleanArtist = artistName?.trim().toLowerCase();
 
     // Check if album is already saved in library
-    const savedAlbum = libraryStore.savedAlbums.find((a) => {
+    const savedAlbum = useLibraryStore.getState().savedAlbums.find((a) => {
       const savedCleanId = a.id.replace(/^album[-_]/i, '').trim();
       if (cleanBrowseId && (savedCleanId === cleanBrowseId || a.id === browseId || (a.playlistId && a.playlistId === cleanBrowseId))) {
         return true;
@@ -1354,7 +1430,8 @@ export default function App() {
         });
 
         // If album was already saved or is in savedAlbums, update its cached snapshot!
-        const existingSaved = libraryStore.savedAlbums.find((a) => {
+        const currentSavedAlbums = useLibraryStore.getState().savedAlbums;
+        const existingSaved = currentSavedAlbums.find((a) => {
           const savedCleanId = a.id.replace(/^album[-_]/i, '').trim();
           if (cleanBrowseId && (savedCleanId === cleanBrowseId || a.id === browseId || (a.playlistId && a.playlistId === cleanBrowseId))) {
             return true;
@@ -1366,7 +1443,7 @@ export default function App() {
         });
 
         if (existingSaved) {
-          const updatedAlbums = libraryStore.savedAlbums.map((a) => {
+          const updatedAlbums = currentSavedAlbums.map((a) => {
             if (a.id === existingSaved.id) {
               return {
                 ...a,
@@ -1428,19 +1505,15 @@ export default function App() {
         onNavigateCatalog={libraryStore.openCatalog}
         onNavigateStats={libraryStore.openStats}
         onNavigateBack={libraryStore.navigateBack}
-        canGoBack={libraryStore.historyIndex > 0}
-        canGoForward={libraryStore.historyIndex < libraryStore.history.length - 1}
+        canGoBack={libraryStore.canGoBack}
+        canGoForward={libraryStore.canGoForward}
         onNavigateForward={libraryStore.navigateForward}
       />
 
       {/* Search Dropdown Overlay */}
       <SearchResultsOverlay
-        isOpen={
-          globalSearch.trim().length > 1 &&
-          searchStore.hasSearched &&
-          (!searchStore.isSearching || searchStore.results.length > 0 || Boolean(searchStore.artistCard) || searchStore.playlistResults.length > 0)
-        }
-        onClose={() => searchStore.clearResults()}
+        isOpen={globalSearch.trim().length > 1 && hasSearchOverlayContent}
+        onClose={() => useSearchStore.getState().clearResults()}
         onOpenArtist={handleOpenArtistView}
       />
 

@@ -22,6 +22,9 @@ import cloudSyncService from './services/cloudSyncService.js';
 import updateService from './services/updateService.js';
 import discordRpc from './services/discordRpcService.js';
 import obsOverlayService from './services/obsOverlayService.js';
+import { LRUCache } from './services/lruCache.js';
+import { getCachedCover, getCoverCacheStats, clearCoverCache } from './services/coverCacheService.js';
+import subgenreService from './services/subgenreService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -109,6 +112,15 @@ protocol.registerSchemesAsPrivileged([
       bypassCSP: true,
       stream: true,
       supportFetchAPI: true,
+    },
+  },
+  {
+    scheme: 'otofy-art',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
     },
   },
 ]);
@@ -223,6 +235,22 @@ function createWindow() {
     mainWindow?.webContents.send('window:state-change', false);
   });
 
+  mainWindow.on('show', () => {
+    mainWindow?.webContents.send('window:visibility-change', true);
+  });
+
+  mainWindow.on('restore', () => {
+    mainWindow?.webContents.send('window:visibility-change', true);
+  });
+
+  mainWindow.on('hide', () => {
+    mainWindow?.webContents.send('window:visibility-change', false);
+  });
+
+  mainWindow.on('minimize', () => {
+    mainWindow?.webContents.send('window:visibility-change', false);
+  });
+
   if (process.env.NODE_ENV === 'development') {
     mainWindow.loadURL('http://localhost:3000');
   } else {
@@ -258,40 +286,33 @@ function createWindow() {
   downloadQueue.setSender(mainWindow.webContents);
 }
 
-// In-Memory IPC Cache with 1-hour TTL
-const IPC_CACHE = new Map<string, { data: any; timestamp: number }>();
-const IPC_CACHE_TTL = 60 * 60 * 1000; // 1 hour
+// Bounded LRU IPC Cache with 30-minute TTL
+const IPC_CACHE = new LRUCache<any>({
+  maxEntries: 100,
+  defaultTtlMs: 30 * 60 * 1000,
+});
 
 function getIpcCache<T>(key: string): T | null {
   const item = IPC_CACHE.get(key);
-  if (!item) return null;
-  if (Date.now() - item.timestamp > IPC_CACHE_TTL) {
-    IPC_CACHE.delete(key);
-    return null;
-  }
-  return item.data as T;
+  return item !== undefined ? (item as T) : null;
 }
 
 function setIpcCache<T>(key: string, data: T): void {
-  if (IPC_CACHE.size > 500) {
-    const oldest = IPC_CACHE.keys().next().value;
-    if (oldest) IPC_CACHE.delete(oldest);
-  }
-  IPC_CACHE.set(key, { data, timestamp: Date.now() });
+  IPC_CACHE.set(key, data);
 }
 
 ipcMain.handle(
   'music:resolve-stream',
   async (
     _event,
-    { trackId, source, title, artist, excludeIds, durationSec }: { trackId: string; source: string; title?: string; artist?: string; excludeIds?: string[]; durationSec?: number }
+    { trackId, source, title, artist, excludeIds, durationSec, forceRefresh }: { trackId: string; source: string; title?: string; artist?: string; excludeIds?: string[]; durationSec?: number; forceRefresh?: boolean }
   ) => {
     const normalizedSource = source?.toUpperCase();
     if (normalizedSource === 'YT' || source?.toLowerCase() === 'youtube') {
-      return await ytResolver.resolve(trackId, title, artist, undefined, excludeIds, durationSec);
+      return await ytResolver.resolve(trackId, title, artist, undefined, excludeIds, durationSec, Boolean(forceRefresh));
     }
     if (normalizedSource === 'SC' || source?.toLowerCase() === 'soundcloud') {
-      return await scResolver.resolve(trackId);
+      return await scResolver.resolve(trackId, false, Boolean(forceRefresh));
     }
     throw new Error(`Unsupported music source: ${source}`);
   }
@@ -299,9 +320,15 @@ ipcMain.handle(
 
 import innertubeService from './services/innertubeService.js';
 
-ipcMain.handle('music:search', async (_event, { query, source }: { query: string; source?: 'YT' | 'SC' | 'ALL' }) => {
-  return await searchService.searchAll(query, source);
-});
+ipcMain.handle(
+  'music:search',
+  async (
+    _event,
+    { query, source, filterMode }: { query: string; source?: 'YT' | 'SC' | 'ALL'; filterMode?: 'clean' | 'raw' }
+  ) => {
+    return await searchService.searchAll(query, source, filterMode);
+  }
+);
 
 ipcMain.handle('music:search-playlists', async (_event, { query, source }: { query: string; source?: 'YT' | 'SC' | 'ALL' }) => {
   return await searchService.searchPlaylists(query, source);
@@ -341,7 +368,8 @@ ipcMain.handle('obs:get-status', async () => {
   return {
     enabled: obsOverlayService.isRunning(),
     port: 19847,
-    url: 'http://localhost:19847'
+    url: 'http://localhost:19847',
+    clientsCount: obsOverlayService.getClientsCount(),
   };
 });
 
@@ -505,6 +533,18 @@ ipcMain.handle('music:get-genre-tracks', async (_event, { query }: { query: stri
     return [];
   }
 });
+
+ipcMain.handle(
+  'music:get-subgenre-content',
+  async (_event, { title, queries }: { title: string; queries: string[] }) => {
+    try {
+      return await subgenreService.getSubgenreContent(title, queries);
+    } catch (err) {
+      console.warn('[main] getSubgenreContent error:', err);
+      return { tracks: [], playlists: [] };
+    }
+  }
+);
 
 ipcMain.handle('music:get-moods-and-genres', async (_event, args?: { lang?: string }) => {
   const lang = args?.lang || 'en';
@@ -990,18 +1030,18 @@ ipcMain.handle('app:set-hardware-acceleration', (_event, enabled: boolean) => {
   return true;
 });
 
-function getDirectorySize(dirPath: string): number {
+async function getDirectorySizeAsync(dirPath: string): Promise<number> {
   let size = 0;
   try {
-    if (!fs.existsSync(dirPath)) return 0;
-    const files = fs.readdirSync(dirPath, { withFileTypes: true });
-    for (const file of files) {
-      const fullPath = path.join(dirPath, file.name);
-      if (file.isDirectory()) {
-        size += getDirectorySize(fullPath);
-      } else if (file.isFile()) {
+    const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = path.join(dirPath, entry.name);
+      if (entry.isDirectory()) {
+        size += await getDirectorySizeAsync(fullPath);
+      } else if (entry.isFile()) {
         try {
-          size += fs.statSync(fullPath).size;
+          const st = await fs.promises.stat(fullPath);
+          size += st.size;
         } catch {}
       }
     }
@@ -1014,7 +1054,11 @@ ipcMain.handle('app:get-cache-size', async () => {
     const userData = app.getPath('userData');
     const cacheDir = path.join(userData, 'Cache');
     const codeCacheDir = path.join(userData, 'Code Cache');
-    const totalBytes = getDirectorySize(cacheDir) + getDirectorySize(codeCacheDir);
+    const [cBytes, ccBytes] = await Promise.all([
+      getDirectorySizeAsync(cacheDir),
+      getDirectorySizeAsync(codeCacheDir),
+    ]);
+    const totalBytes = cBytes + ccBytes;
     const mb = (totalBytes / (1024 * 1024)).toFixed(1);
     return { bytes: totalBytes, formatted: `${mb} MB` };
   } catch {
@@ -1032,6 +1076,29 @@ ipcMain.handle('app:clear-cache', async () => {
   } catch (err) {
     console.warn('Failed to clear cache:', err);
     return false;
+  }
+});
+
+ipcMain.handle('cache:getCoverStats', async () => {
+  try {
+    return await getCoverCacheStats();
+  } catch {
+    return {
+      diskBytes: 0,
+      diskFiles: 0,
+      ramBytes: 0,
+      ramEntries: 0,
+      maxRamBytes: 25 * 1024 * 1024,
+      maxDiskBytes: 300 * 1024 * 1024,
+    };
+  }
+});
+
+ipcMain.handle('cache:clearCovers', async () => {
+  try {
+    return await clearCoverCache();
+  } catch {
+    return { clearedFiles: 0, freedBytes: 0 };
   }
 });
 
@@ -1196,13 +1263,28 @@ ipcMain.handle(
         targetPath = status.filePath;
       } else {
         const expectedMp3 = path.join(downloadsPath, downloadService.getExpectedFilename(payload.track, 'mp3'));
-        if (fs.existsSync(expectedMp3)) targetPath = expectedMp3;
-        const expectedFlac = path.join(downloadsPath, downloadService.getExpectedFilename(payload.track, 'flac'));
-        if (fs.existsSync(expectedFlac)) targetPath = expectedFlac;
+        try {
+          await fs.promises.access(expectedMp3);
+          targetPath = expectedMp3;
+        } catch {}
+        if (!targetPath) {
+          const expectedFlac = path.join(downloadsPath, downloadService.getExpectedFilename(payload.track, 'flac'));
+          try {
+            await fs.promises.access(expectedFlac);
+            targetPath = expectedFlac;
+          } catch {}
+        }
       }
     }
 
-    if (targetPath && fs.existsSync(targetPath)) {
+    let targetExists = false;
+    if (targetPath) {
+      try {
+        await fs.promises.access(targetPath);
+        targetExists = true;
+      } catch {}
+    }
+    if (targetPath && targetExists) {
       shell.showItemInFolder(path.resolve(targetPath));
       return { success: true, filePath: targetPath };
     }
@@ -1329,11 +1411,12 @@ app.whenReady().then(() => {
       }
       pathname = path.normalize(pathname);
 
-      if (!fs.existsSync(pathname)) {
+      let stat: fs.Stats;
+      try {
+        stat = await fs.promises.stat(pathname);
+      } catch {
         return new Response('File not found', { status: 404 });
       }
-
-      const stat = fs.statSync(pathname);
       const fileSize = stat.size;
       const ext = path.extname(pathname).toLowerCase();
       const mimeType = ext === '.flac' ? 'audio/flac' : ext === '.wav' ? 'audio/wav' : ext === '.ogg' ? 'audio/ogg' : 'audio/mpeg';
@@ -1387,7 +1470,48 @@ app.whenReady().then(() => {
     }
   });
 
+  protocol.handle('otofy-art', async (request) => {
+    try {
+      const parsed = new URL(request.url);
+      const pathParts = parsed.pathname.replace(/^\/+/, '').split('/');
+      const tier = pathParts[0] === 'full' ? 'full' : 'thumb';
+      const hashParam = pathParts[1] || undefined;
+      const upstreamUrl = parsed.searchParams.get('url') || undefined;
+
+      const cached = await getCachedCover({
+        tier,
+        url: upstreamUrl,
+        hash: hashParam,
+      });
+
+      if (!cached) {
+        return new Response('Cover not found', {
+          status: 404,
+          headers: {
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+
+      return new Response(new Uint8Array(cached.buffer), {
+        status: 200,
+        headers: {
+          'Content-Type': cached.contentType,
+          'Content-Length': String(cached.buffer.byteLength),
+          'Cache-Control': 'public, max-age=31536000, immutable',
+        },
+      });
+    } catch {
+      return new Response('Invalid cover request', { status: 400 });
+    }
+  });
+
   createWindow();
+  obsOverlayService.setClientCountListener((count) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('obs:clients-changed', count);
+    }
+  });
   obsOverlayService.start();
 
   if (closeToTray) {

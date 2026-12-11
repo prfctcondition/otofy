@@ -2,6 +2,7 @@ import { Innertube } from 'youtubei.js';
 import { cleanArtistAndTitle, splitArtists } from './trackParser.js';
 import authService from './authService.js';
 import { electronFetch } from './networkService.js';
+import { LRUCache } from './lruCache.js';
 
 const INVALID_ARTIST_LABELS = new Set([
   'song',
@@ -13,23 +14,109 @@ const INVALID_ARTIST_LABELS = new Set([
   'podcast',
   'unknown artist',
   'unknown',
+  'various artists',
+  'трек',
+  'видео',
+  'песня',
+  'альбом',
+  'сингл',
   '•',
+  '·',
   '&',
   'и',
   'and',
 ]);
 
+function isMetadataSegment(text: string): boolean {
+  const clean = text.trim();
+  if (!clean) return true;
+  if (/^[•·,|/\\-]+$/.test(clean)) return true;
+  if (INVALID_ARTIST_LABELS.has(clean.toLowerCase())) return true;
+  if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(clean)) return true;
+  if (/^(19|20)\d{2}$/.test(clean)) return true;
+  if (/(\bviews?\b|\bplays?\b|\bstreams?\b|\bsubscribers?\b|\blisteners?\b|\bmonthly\b|прослушиван|просмотр|подписчик|слушател)/i.test(clean)) {
+    return true;
+  }
+  if (/^\d+(?:[.,]\d+)?\s*[KMB]$/i.test(clean)) return true;
+  return false;
+}
+
+function stripBulletMetadata(text: string): string {
+  if (!text || typeof text !== 'string') return '';
+  if (!/[•·]/.test(text)) return text.trim();
+  const segments = text
+    .split(/[•·]/)
+    .map((s) => s.trim())
+    .filter((s) => !isMetadataSegment(s));
+  return segments[0] || '';
+}
+
 function isValidArtistLabel(text: string | undefined): boolean {
   if (!text || typeof text !== 'string') return false;
-  const clean = text.trim();
+  const clean = stripBulletMetadata(text);
   if (!clean) return false;
-  if (INVALID_ARTIST_LABELS.has(clean.toLowerCase())) return false;
-  if (/^\d+:\d+$/.test(clean)) return false;
-  if (/^(19|20)\d{2}$/.test(clean)) return false;
-  if (/(\bviews?\b|\bplays?\b|\bstreams?\b|\bsubscribers?\b|\bmonthly\b|прослушиван|просмотр|подписчик|слушател)/i.test(clean)) {
-    return false;
+  return !isMetadataSegment(clean);
+}
+
+function extractArtistsFromRuns(runs: any[]): Array<{ name: string; browseId?: string }> {
+  if (!Array.isArray(runs) || runs.length === 0) return [];
+
+  // Split runs into bullet-separated segments so we ignore album/view/duration segments
+  type RunPiece = { text: string; browseId?: string; pageType?: string; isAlbum: boolean };
+  const segments: RunPiece[][] = [[]];
+
+  for (const r of runs) {
+    const rawText = typeof r?.text === 'string' ? r.text : '';
+    if (!rawText) continue;
+    const bId = r?.endpoint?.payload?.browseId || r?.navigationEndpoint?.browseEndpoint?.browseId;
+    const pageType =
+      r?.endpoint?.payload?.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType ||
+      r?.navigationEndpoint?.browseEndpoint?.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType;
+    const isAlbum =
+      pageType === 'MUSIC_PAGE_TYPE_ALBUM' ||
+      (typeof bId === 'string' && bId.startsWith('MPREb_'));
+
+    const parts: string[] = rawText.split(/[•·]/);
+    parts.forEach((part: string, idx: number) => {
+      if (idx > 0) {
+        segments.push([]);
+      }
+      const trimmed = part.trim();
+      if (trimmed) {
+        segments[segments.length - 1].push({
+          text: part,
+          browseId: typeof bId === 'string' ? bId : undefined,
+          pageType,
+          isAlbum,
+        });
+      }
+    });
   }
-  return true;
+
+  // First pick explicitly linked UC artist/channel runs (excluding album links)
+  const linked: Array<{ name: string; browseId?: string }> = [];
+  for (const seg of segments) {
+    if (seg.some((p) => p.isAlbum)) continue;
+    for (const p of seg) {
+      if (p.browseId && p.browseId.startsWith('UC') && isValidArtistLabel(p.text)) {
+        linked.push({ name: p.text.trim(), browseId: p.browseId });
+      }
+    }
+  }
+  if (linked.length > 0) return linked;
+
+  // Otherwise take the first non-album, non-metadata segment (e.g. "Channel Name • 123K views • 3:45")
+  for (const seg of segments) {
+    if (seg.length === 0 || seg.some((p) => p.isAlbum)) continue;
+    const joined = seg.map((p) => p.text).join('').trim();
+    if (!joined || isMetadataSegment(joined)) continue;
+    const parts = splitArtists(joined).filter((p) => isValidArtistLabel(p));
+    if (parts.length > 0) {
+      return parts.map((name) => ({ name }));
+    }
+  }
+
+  return [];
 }
 
 export interface StructuredArtistInfo {
@@ -52,7 +139,7 @@ export function extractStructuredArtists(
 
   const addArtist = (rawName: string | undefined, browseId?: string) => {
     if (!rawName || typeof rawName !== 'string') return;
-    const cleanName = rawName.trim().replace(/\s*-\s*topic$/i, '').trim();
+    const cleanName = stripBulletMetadata(rawName).replace(/\s*-\s*topic$/i, '').trim();
     if (!isValidArtistLabel(cleanName)) return;
     const lower = cleanName.toLowerCase();
     if (!seenLower.has(lower)) {
@@ -85,47 +172,62 @@ export function extractStructuredArtists(
     }
   }
 
-  // Inspect flex_columns runs for any linked artist entities (UC... browseId)
+  // Inspect flex_columns runs (both linked UC... entities and unlinked video channel runs)
   if (Array.isArray(item?.flex_columns)) {
     for (let colIdx = 1; colIdx < item.flex_columns.length; colIdx++) {
       const runs = item.flex_columns[colIdx]?.title?.runs;
-      if (!Array.isArray(runs)) continue;
-      for (const r of runs) {
-        const bId =
-          r?.endpoint?.payload?.browseId ||
-          r?.navigationEndpoint?.browseEndpoint?.browseId;
-        const pageType =
-          r?.endpoint?.payload?.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType ||
-          r?.navigationEndpoint?.browseEndpoint?.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType;
-        if (bId && typeof bId === 'string' && bId.startsWith('UC') && pageType !== 'MUSIC_PAGE_TYPE_ALBUM') {
-          addArtist(r.text, bId);
+      if (Array.isArray(runs) && runs.length > 0) {
+        const extracted = extractArtistsFromRuns(runs);
+        for (const entry of extracted) {
+          addArtist(entry.name, entry.browseId);
+        }
+        if (artists.length > 0) break;
+      }
+      const colText = item.flex_columns[colIdx]?.title?.text;
+      if (artists.length === 0 && typeof colText === 'string' && colText.trim()) {
+        const cleanedCol = stripBulletMetadata(colText);
+        if (cleanedCol && isValidArtistLabel(cleanedCol)) {
+          for (const part of splitArtists(cleanedCol)) {
+            addArtist(part, undefined);
+          }
+          if (artists.length > 0) break;
         }
       }
     }
   }
 
-  // Also check subtitle runs for linked artist entities
-  if (Array.isArray(item?.subtitle?.runs)) {
-    for (const r of item.subtitle.runs) {
-      const bId =
-        r?.endpoint?.payload?.browseId ||
-        r?.navigationEndpoint?.browseEndpoint?.browseId;
-      if (bId && typeof bId === 'string' && bId.startsWith('UC')) {
-        addArtist(r.text, bId);
-      }
+  // Also check subtitle runs for linked or unlinked artist/channel entities
+  if (artists.length === 0 && Array.isArray(item?.subtitle?.runs)) {
+    const extracted = extractArtistsFromRuns(item.subtitle.runs);
+    for (const entry of extracted) {
+      addArtist(entry.name, entry.browseId);
     }
   }
 
+  const isExplicitVideo =
+    item?.item_type === 'video' ||
+    (Array.isArray(item?.flex_columns) &&
+      item.flex_columns.some((fc: any) => {
+        const txt = (fc?.title?.text || (fc?.title?.runs || []).map((r: any) => r.text).join('') || '').toLowerCase();
+        return /\b(views?|просмотр)\b/i.test(txt) || /^\s*video\s*[•·]/i.test(txt);
+      }));
+
   const isOfficialSong =
-    artists.length > 0 ||
-    item?.item_type === 'song' ||
-    Boolean(item?.album?.id || item?.album?.name);
+    !isExplicitVideo &&
+    (item?.item_type === 'song' ||
+      Boolean(item?.album?.id || item?.album?.name) ||
+      (Array.isArray(item?.artists) && item.artists.length > 0));
+
+  const validFallbackArtist =
+    fallbackArtist && isValidArtistLabel(fallbackArtist) ? fallbackArtist.trim() : '';
 
   if (artists.length === 0) {
-    const rawFallback = extractInnertubeArtist(item) || fallbackArtist || '';
-    const splitList = splitArtists(rawFallback);
-    for (const part of splitList) {
-      addArtist(part, undefined);
+    const rawFallback = extractInnertubeArtist(item) || validFallbackArtist;
+    if (rawFallback) {
+      const splitList = splitArtists(rawFallback);
+      for (const part of splitList) {
+        addArtist(part, undefined);
+      }
     }
   }
 
@@ -136,18 +238,18 @@ export function extractStructuredArtists(
     }
   }
 
-  if (fallbackArtist && fallbackBrowseId && fallbackBrowseId.startsWith('UC')) {
-    const matchArt = artists.find((a) => a.toLowerCase() === fallbackArtist.trim().toLowerCase());
+  if (validFallbackArtist && fallbackBrowseId && fallbackBrowseId.startsWith('UC')) {
+    const matchArt = artists.find((a) => a.toLowerCase() === validFallbackArtist.toLowerCase());
     if (matchArt && !artistBrowseIds[matchArt]) {
       artistBrowseIds[matchArt] = fallbackBrowseId;
     }
   }
 
-  const finalArtistStr = artists.length > 0 ? artists.join(', ') : (fallbackArtist || 'Unknown Artist');
+  const finalArtistStr = artists.length > 0 ? artists.join(', ') : (validFallbackArtist || 'Unknown Artist');
 
   return {
     artist: finalArtistStr,
-    artists: artists.length > 0 ? artists : [finalArtistStr],
+    artists: artists.length > 0 ? artists : (validFallbackArtist ? [validFallbackArtist] : []),
     artistBrowseId: primaryBrowseId,
     artistBrowseIds,
     isOfficialSong,
@@ -155,54 +257,74 @@ export function extractStructuredArtists(
 }
 
 function extractInnertubeArtist(item: any): string {
-  if (Array.isArray(item.artists) && item.artists.length > 0) {
+  if (Array.isArray(item?.artists) && item.artists.length > 0) {
     const valid = item.artists
-      .map((a: any) => (typeof a === 'string' ? a : a.name))
+      .map((a: any) => stripBulletMetadata(typeof a === 'string' ? a : a?.name || ''))
       .filter((n: string) => isValidArtistLabel(n));
     if (valid.length > 0) {
       return valid.join(', ');
     }
   }
 
-  if (item.author) {
-    const aName = typeof item.author === 'string' ? item.author : item.author.name;
+  if (Array.isArray(item?.authors) && item.authors.length > 0) {
+    const valid = item.authors
+      .map((a: any) => stripBulletMetadata(typeof a === 'string' ? a : a?.name || ''))
+      .filter((n: string) => isValidArtistLabel(n));
+    if (valid.length > 0) {
+      return valid.join(', ');
+    }
+  }
+
+  if (item?.author) {
+    const aName = stripBulletMetadata(typeof item.author === 'string' ? item.author : item.author?.name || '');
     if (isValidArtistLabel(aName)) {
       return aName;
     }
   }
 
-  if (Array.isArray(item.authors) && item.authors.length > 0) {
-    const valid = item.authors
-      .map((a: any) => (typeof a === 'string' ? a : a.name))
-      .filter((n: string) => isValidArtistLabel(n));
-    if (valid.length > 0) {
-      return valid.join(', ');
+  if (Array.isArray(item?.flex_columns)) {
+    for (let colIdx = 1; colIdx < item.flex_columns.length; colIdx++) {
+      const runs = item.flex_columns[colIdx]?.title?.runs;
+      if (Array.isArray(runs) && runs.length > 0) {
+        const extracted = extractArtistsFromRuns(runs);
+        if (extracted.length > 0) {
+          return extracted.map((e) => e.name).join(', ');
+        }
+      }
+      const colText = item.flex_columns[colIdx]?.title?.text;
+      if (typeof colText === 'string' && colText.trim()) {
+        const cleaned = stripBulletMetadata(colText);
+        if (isValidArtistLabel(cleaned)) {
+          return cleaned;
+        }
+      }
     }
   }
 
-  if (Array.isArray(item.subtitle?.runs)) {
-    const runs = item.subtitle.runs
-      .map((r: any) => r.text)
-      .filter(
-        (t: string) =>
-          t &&
-          t !== ' • ' &&
-          t !== '•' &&
-          isValidArtistLabel(t)
-      );
-    if (runs.length > 0) {
-      return runs[0];
+  if (Array.isArray(item?.subtitle?.runs)) {
+    const extracted = extractArtistsFromRuns(item.subtitle.runs);
+    if (extracted.length > 0) {
+      return extracted.map((e) => e.name).join(', ');
+    }
+  }
+
+  if (typeof item?.subtitle?.text === 'string') {
+    const cleaned = stripBulletMetadata(item.subtitle.text);
+    if (isValidArtistLabel(cleaned)) {
+      return cleaned;
     }
   }
 
   // Fallback to channel or uploader if artist isn't directly tagged
-  const ch = (typeof item.channel === 'string' ? item.channel : item.channel?.name) ||
-             (typeof item.owner === 'string' ? item.owner : item.owner?.name) ||
-             (typeof item.author === 'string' ? item.author : item.author?.name) ||
-             item.short_byline?.text ||
-             item.byline?.text;
-  if (ch && typeof ch === 'string' && isValidArtistLabel(ch)) {
-    return ch;
+  const ch = (typeof item?.channel === 'string' ? item.channel : item?.channel?.name) ||
+             (typeof item?.owner === 'string' ? item.owner : item?.owner?.name) ||
+             item?.short_byline?.text ||
+             item?.byline?.text;
+  if (ch && typeof ch === 'string') {
+    const cleanedCh = stripBulletMetadata(ch);
+    if (isValidArtistLabel(cleanedCh)) {
+      return cleanedCh;
+    }
   }
 
   return '';
@@ -228,6 +350,8 @@ export interface InnertubeTrack {
   albumBrowseId?: string;
   externalUrl?: string;
   views?: number;
+  rawTitle?: string;
+  ytContentType?: 'song' | 'video';
 }
 
 export interface InnertubeAlbum {
@@ -275,6 +399,8 @@ export interface InnertubeAlbumDetails {
 
 let innertubeInstance: Innertube | null = null;
 let initPromise: Promise<Innertube> | null = null;
+let innertubeCreatedAt = 0;
+const INNERTUBE_SESSION_TTL_MS = 4 * 60 * 60 * 1000;
 
 export function parseDurationToSec(durationStr: string): number {
   if (!durationStr) return 0;
@@ -289,15 +415,19 @@ export function parseDurationToSec(durationStr: string): number {
 export function resetInnertubeInstance(): void {
   innertubeInstance = null;
   initPromise = null;
+  innertubeCreatedAt = 0;
 }
 
 export async function getInnertube(): Promise<Innertube> {
-  if (innertubeInstance) {
+  if (innertubeInstance && Date.now() - innertubeCreatedAt < INNERTUBE_SESSION_TTL_MS) {
     if (innertubeInstance.session?.context?.client) {
       innertubeInstance.session.context.client.hl = 'en';
       innertubeInstance.session.context.client.gl = 'US';
     }
     return innertubeInstance;
+  }
+  if (innertubeInstance && Date.now() - innertubeCreatedAt >= INNERTUBE_SESSION_TTL_MS) {
+    resetInnertubeInstance();
   }
   if (initPromise) return initPromise;
 
@@ -315,6 +445,7 @@ export async function getInnertube(): Promise<Innertube> {
         yt.session.context.client.gl = 'US';
       }
       innertubeInstance = yt;
+      innertubeCreatedAt = Date.now();
       return yt;
     } catch (err) {
       console.error('[InnertubeService] Failed to create Innertube instance:', err);
@@ -697,21 +828,26 @@ export function scoreArtist(a: any, query: string, topResultBrowseId?: string): 
   return score;
 }
 
-interface CacheEntry<T> {
-  data: T;
-  expiresAt: number;
-}
-
-const searchCache = new Map<string, CacheEntry<{ artistCard?: any; songs: InnertubeTrack[] }>>();
-const artistCache = new Map<string, CacheEntry<InnertubeArtistDetails>>();
-const albumCache = new Map<string, CacheEntry<InnertubeAlbumDetails>>();
+const searchCache = new LRUCache<{ artistCard?: any; songs: InnertubeTrack[] }>({
+  maxEntries: 80,
+  defaultTtlMs: 5 * 60 * 1000,
+});
+const artistCache = new LRUCache<InnertubeArtistDetails>({
+  maxEntries: 25,
+  defaultTtlMs: 10 * 60 * 1000,
+});
+const albumCache = new LRUCache<InnertubeAlbumDetails>({
+  maxEntries: 40,
+  defaultTtlMs: 10 * 60 * 1000,
+});
 
 export function mapMusicItemToTrack(
   item: any,
-  fallbackArtistName: string = 'Unknown Artist',
+  fallbackArtistName: string = '',
   fallbackChannelId?: string,
   fallbackAlbumName?: string,
-  fallbackArtworkUrl?: string
+  fallbackArtworkUrl?: string,
+  ytContentType?: 'song' | 'video'
 ): InnertubeTrack | null {
   const vId = item?.id || item?.video_id || item?.playlistItemData?.videoId;
   if (!vId || typeof vId !== 'string') return null;
@@ -732,7 +868,7 @@ export function mapMusicItemToTrack(
     const cleaned = cleanArtistAndTitle(rawTitle, meta.artist);
     title = cleaned.title;
     artist = cleaned.artist;
-    artists = splitArtists(artist);
+    artists = artist && artist.toLowerCase() !== 'unknown artist' ? splitArtists(artist) : [];
   }
 
   const flexRuns = (item.flex_columns || []).map((fc: any) => {
@@ -808,6 +944,9 @@ export function mapMusicItemToTrack(
   const artistUrl = primaryArtistBrowseId ? `https://music.youtube.com/channel/${primaryArtistBrowseId}` : undefined;
   const externalUrl = `https://music.youtube.com/watch?v=${vId}`;
 
+  const resolvedYtContentType: 'song' | 'video' | undefined =
+    ytContentType || (item?.item_type === 'video' ? 'video' : meta.isOfficialSong ? 'song' : undefined);
+
   return {
     id: vId,
     title,
@@ -828,6 +967,8 @@ export function mapMusicItemToTrack(
     albumBrowseId,
     externalUrl,
     views: parsedViews || undefined,
+    rawTitle: rawTitle.trim() || 'Untitled',
+    ytContentType: resolvedYtContentType,
   };
 }
 
@@ -843,8 +984,8 @@ export async function search(query: string): Promise<{
 }> {
   const cleanQKey = query.trim().toLowerCase();
   const cachedSearch = searchCache.get(cleanQKey);
-  if (cachedSearch && Date.now() < cachedSearch.expiresAt) {
-    return cachedSearch.data;
+  if (cachedSearch) {
+    return cachedSearch;
   }
 
   const yt = await getInnertube();
@@ -909,7 +1050,7 @@ export async function search(query: string): Promise<{
     : await scoreArtistCandidates(yt, query, rawCandidates);
   const bestCandidate = scoredCandidates[0];
 
-  if (bestCandidate && bestCandidate.score > 0) {
+  if (bestCandidate && bestCandidate.score > 0 && bestCandidate.breakdown.metadataScore > 0) {
     const isObscure = !bestCandidate.isVerified && bestCandidate.subs < 10_000 && bestCandidate.totalReleases < 3;
     const isGatekeeperSuppressed = isObscure && maxTrackViews >= 100_000;
     const isViralTrackOvershadowed =
@@ -930,15 +1071,22 @@ export async function search(query: string): Promise<{
 
   const seenIds = new Set<string>();
 
-  const processItems = (items: any[], forcedArtist?: string, forcedBrowseId?: string) => {
+  const processItems = (
+    items: any[],
+    forcedArtist?: string,
+    forcedBrowseId?: string,
+    ytContentType?: 'song' | 'video'
+  ) => {
     for (const item of items) {
       const vId = item?.id || item?.video_id;
       if (!vId || seenIds.has(vId)) continue;
       const mapped = mapMusicItemToTrack(
         item,
-        forcedArtist || query.trim(),
-        forcedBrowseId || artistCard?.browseId,
-        forcedArtist ? `${forcedArtist} - Top Tracks` : ''
+        forcedArtist || '',
+        forcedBrowseId,
+        forcedArtist ? `${forcedArtist} - Top Tracks` : '',
+        undefined,
+        ytContentType
       );
       if (mapped) {
         seenIds.add(mapped.id);
@@ -947,7 +1095,9 @@ export async function search(query: string): Promise<{
     }
   };
 
+  const hasTrackSeparator = /\s[-–—]\s/.test(query);
   const isArtistQuery = Boolean(
+    !hasTrackSeparator &&
     artistCard &&
     artistCard.browseId &&
     (bestCandidate?.isVerified || bestCandidate?.subs >= 15_000 || (bestCandidate?.totalReleases || 0) >= 3)
@@ -974,23 +1124,52 @@ export async function search(query: string): Promise<{
         } catch {}
       }
       if (officialSongs.length > 0) {
-        processItems(officialSongs.slice(0, 15), artistCard.name, artistCard.browseId);
+        processItems(officialSongs.slice(0, 15), artistCard.name, artistCard.browseId, 'song');
       }
     } catch (err) {
       console.warn('[InnertubeService] Failed to load official artist songs for top results:', err);
     }
   }
 
-  if (songRes.status === 'fulfilled' && songRes.value) {
-    const shelf = songRes.value.contents?.[0];
-    const items: any[] = shelf && 'contents' in shelf ? (shelf.contents as any[]) : [];
-    processItems(items);
+  if (songRes.status === 'fulfilled' && songRes.value?.contents) {
+    for (const shelf of songRes.value.contents as any[]) {
+      const items: any[] = shelf && 'contents' in shelf ? (shelf.contents as any[]) : [];
+      if (items.length > 0) {
+        processItems(items, undefined, undefined, 'song');
+      }
+    }
   }
 
-  if (videoRes.status === 'fulfilled' && videoRes.value) {
-    const shelf = videoRes.value.contents?.[0];
-    const items: any[] = shelf && 'contents' in shelf ? (shelf.contents as any[]) : [];
-    processItems(items);
+  if (videoRes.status === 'fulfilled' && videoRes.value?.contents) {
+    for (const shelf of videoRes.value.contents as any[]) {
+      const items: any[] = shelf && 'contents' in shelf ? (shelf.contents as any[]) : [];
+      if (items.length > 0) {
+        processItems(items, undefined, undefined, 'video');
+      }
+    }
+  }
+
+  // Supplement with MusicShelf / non-artist MusicCardShelf items from general YT Music search
+  if (genRes.status === 'fulfilled' && genRes.value?.contents) {
+    for (const shelf of genRes.value.contents as any[]) {
+      if (shelf?.type === 'MusicShelf' && Array.isArray(shelf.contents)) {
+        const shelfTitle = (shelf.title?.text || shelf.header?.title?.text || '').toLowerCase();
+        const shelfType: 'song' | 'video' | undefined =
+          shelfTitle.includes('video') || shelfTitle.includes('видео')
+            ? 'video'
+            : shelfTitle.includes('song') || shelfTitle.includes('трек') || shelfTitle.includes('песн')
+            ? 'song'
+            : undefined;
+        processItems(shelf.contents, undefined, undefined, shelfType);
+      } else if (shelf?.type === 'MusicCardShelf') {
+        const cardVidId = shelf.title?.endpoint?.payload?.videoId || shelf.on_tap?.payload?.videoId || shelf.endpoint?.payload?.videoId;
+        if (cardVidId && typeof cardVidId === 'string' && !seenIds.has(cardVidId)) {
+          const cardSubText = (shelf.subtitle?.text || '').toLowerCase();
+          const cardType: 'song' | 'video' = cardSubText.includes('video') || cardSubText.includes('видео') ? 'video' : 'song';
+          processItems([{ ...shelf, id: cardVidId, item_type: cardType }], undefined, undefined, cardType);
+        }
+      }
+    }
   }
 
   if (songs.length === 0) {
@@ -1024,11 +1203,9 @@ export async function search(query: string): Promise<{
   }
 
   const searchResult = { artistCard, songs };
-  if (searchCache.size > 200) {
-    const firstKey = searchCache.keys().next().value;
-    if (firstKey) searchCache.delete(firstKey);
+  if (songs.length > 0 || songRes.status === 'fulfilled' || videoRes.status === 'fulfilled') {
+    searchCache.set(cleanQKey, searchResult);
   }
-  searchCache.set(cleanQKey, { data: searchResult, expiresAt: Date.now() + 5 * 60 * 1000 });
 
   return searchResult;
 }
@@ -1322,8 +1499,14 @@ async function findRealChannelInfo(yt: Innertube, artistName: string): Promise<{
   return {};
 }
 
-const trackDateCache = new Map<string, { uploadDate?: string; releaseYear?: string }>();
-const trackPopularityCache = new Map<string, number>();
+const trackDateCache = new LRUCache<{ uploadDate?: string; releaseYear?: string }>({
+  maxEntries: 1500,
+  defaultTtlMs: 24 * 60 * 60 * 1000,
+});
+const trackPopularityCache = new LRUCache<number>({
+  maxEntries: 1500,
+  defaultTtlMs: 60 * 60 * 1000,
+});
 
 export async function enrichTracksWithUploadDates(
   yt: Innertube,
@@ -1464,8 +1647,8 @@ export async function getArtist(artistNameOrId: string, fallbackArtistName?: str
   const cleanFallbackName = fallbackArtistName?.trim();
   const cacheKey = `${cleanQuery.toLowerCase()}::${(cleanFallbackName || '').toLowerCase()}`;
   const cachedArtist = artistCache.get(cacheKey);
-  if (cachedArtist && Date.now() < cachedArtist.expiresAt) {
-    return cachedArtist.data;
+  if (cachedArtist) {
+    return cachedArtist;
   }
 
   const yt = await getInnertube();
@@ -1767,13 +1950,9 @@ export async function getArtist(artistNameOrId: string, fallbackArtistName?: str
     relatedArtists,
   };
 
-  if (artistCache.size > 200) {
-    const firstKey = artistCache.keys().next().value;
-    if (firstKey) artistCache.delete(firstKey);
-  }
-  artistCache.set(cacheKey, { data: result, expiresAt: Date.now() + 10 * 60 * 1000 });
+  artistCache.set(cacheKey, result);
   if (artistBrowseId) {
-    artistCache.set(artistBrowseId.toLowerCase(), { data: result, expiresAt: Date.now() + 10 * 60 * 1000 });
+    artistCache.set(artistBrowseId.toLowerCase(), result);
   }
 
   return result;
@@ -1955,8 +2134,8 @@ export async function getArtistFullTracks(channelIdOrName: string, fallbackArtis
 export async function getAlbum(browseId: string): Promise<InnertubeAlbumDetails> {
   const cleanKey = browseId.trim().toLowerCase();
   const cachedAlbum = albumCache.get(cleanKey);
-  if (cachedAlbum && Date.now() < cachedAlbum.expiresAt) {
-    return cachedAlbum.data;
+  if (cachedAlbum) {
+    return cachedAlbum;
   }
 
   const yt = await getInnertube();
@@ -1972,13 +2151,9 @@ export async function getAlbum(browseId: string): Promise<InnertubeAlbumDetails>
   }
 
   const cacheAndReturn = (result: InnertubeAlbumDetails): InnertubeAlbumDetails => {
-    if (albumCache.size > 200) {
-      const firstKey = albumCache.keys().next().value;
-      if (firstKey) albumCache.delete(firstKey);
-    }
-    albumCache.set(cleanKey, { data: result, expiresAt: Date.now() + 10 * 60 * 1000 });
+    albumCache.set(cleanKey, result);
     if (result.browseId && result.browseId.toLowerCase() !== cleanKey) {
-      albumCache.set(result.browseId.toLowerCase(), { data: result, expiresAt: Date.now() + 10 * 60 * 1000 });
+      albumCache.set(result.browseId.toLowerCase(), result);
     }
     return result;
   };
@@ -2159,7 +2334,7 @@ export async function getAlbum(browseId: string): Promise<InnertubeAlbumDetails>
         if (sItems.length > 0) {
           const sTracks: InnertubeTrack[] = [];
           for (const item of sItems.slice(0, 25)) {
-            const mapped = mapMusicItemToTrack(item, 'Artist', undefined, cleanId);
+            const mapped = mapMusicItemToTrack(item, '', undefined, cleanId);
             if (mapped) sTracks.push(mapped);
           }
           return cacheAndReturn({
@@ -2338,7 +2513,7 @@ export async function getGenreTracks(query: string): Promise<InnertubeTrack[]> {
       }
 
       for (const item of items) {
-        const mapped = mapMusicItemToTrack(item, query, undefined, query);
+        const mapped = mapMusicItemToTrack(item, '', undefined, query);
         if (mapped && isCuratedSongValid(mapped) && !tracks.some((t) => t.id === mapped.id)) {
           tracks.push(mapped);
         }
@@ -2356,7 +2531,7 @@ export async function getGenreTracks(query: string): Promise<InnertubeTrack[]> {
       const items: any[] = shelf && 'contents' in shelf ? (shelf.contents as any[]) : [];
 
       for (const item of items) {
-        const mapped = mapMusicItemToTrack(item, query, undefined, query);
+        const mapped = mapMusicItemToTrack(item, '', undefined, query);
         if (mapped && isCuratedSongValid(mapped) && !tracks.some((t) => t.id === mapped.id)) {
           tracks.push(mapped);
         }
@@ -2641,8 +2816,8 @@ export async function getTracksPopularity(
   for (const t of ytTracks) {
     const vId = t.sourceId || t.id;
     if (!vId || !/^[a-zA-Z0-9_-]{11}$/.test(vId)) continue;
-    if (trackPopularityCache.has(vId)) {
-      const cached = trackPopularityCache.get(vId)!;
+    const cached = trackPopularityCache.get(vId);
+    if (cached !== undefined) {
       result[t.id] = cached;
       result[vId] = cached;
     } else {

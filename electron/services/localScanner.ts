@@ -8,6 +8,7 @@ import {
   TrackMetadata,
   DownloadFormat,
 } from './downloadService.js';
+import { storeLocalEmbeddedCover } from './coverCacheService.js';
 
 const SUPPORTED_EXTENSIONS = new Set(['.mp3', '.flac', '.opus', '.m4a']);
 
@@ -19,13 +20,16 @@ function formatDuration(seconds: number): string {
 }
 
 export async function scanLocalFiles(downloadsPath: string): Promise<TrackMetadata[]> {
-  if (!downloadsPath || !fs.existsSync(downloadsPath)) {
+  if (!downloadsPath) return [];
+  try {
+    await fs.promises.access(downloadsPath);
+  } catch {
     return [];
   }
 
   let entries: string[] = [];
   try {
-    entries = fs.readdirSync(downloadsPath);
+    entries = await fs.promises.readdir(downloadsPath);
   } catch (err) {
     console.warn('[LocalScanner] Failed to read downloads folder:', err);
     return [];
@@ -39,13 +43,18 @@ export async function scanLocalFiles(downloadsPath: string): Promise<TrackMetada
   const index = readDownloadedIndex();
   const existingFilesMap = new Map<string, string>(); // normalized path -> trackId
 
-  for (const [id, item] of Object.entries(index)) {
-    if (item.filePath && fs.existsSync(item.filePath)) {
-      existingFilesMap.set(path.resolve(item.filePath).toLowerCase(), id);
-    } else {
+  await Promise.all(
+    Object.entries(index).map(async ([id, item]) => {
+      if (item.filePath) {
+        try {
+          await fs.promises.access(item.filePath);
+          existingFilesMap.set(path.resolve(item.filePath).toLowerCase(), id);
+          return;
+        } catch {}
+      }
       delete index[id];
-    }
-  }
+    })
+  );
 
   let indexModified = false;
   const verifiedTracks: TrackMetadata[] = [];
@@ -60,6 +69,19 @@ export async function scanLocalFiles(downloadsPath: string): Promise<TrackMetada
       const existingId = existingFilesMap.get(normalizedKey)!;
       const entry = index[existingId];
       if (entry && entry.track) {
+        if (entry.track.artworkUrl?.startsWith('data:image/')) {
+          const commaIdx = entry.track.artworkUrl.indexOf(',');
+          if (commaIdx > 0) {
+            try {
+              const rawBuf = Buffer.from(entry.track.artworkUrl.slice(commaIdx + 1), 'base64');
+              const cachedArtUrl = await storeLocalEmbeddedCover(rawBuf);
+              if (cachedArtUrl) {
+                entry.track.artworkUrl = cachedArtUrl;
+                indexModified = true;
+              }
+            } catch {}
+          }
+        }
         verifiedTracks.push(entry.track);
         continue;
       }
@@ -93,12 +115,13 @@ export async function scanLocalFiles(downloadsPath: string): Promise<TrackMetada
       const album = metadata.common.album?.trim() || 'Local Files';
       const durSec = Math.round(metadata.format.duration || 0);
 
-      // Extract embedded cover art
+      // Extract embedded cover art directly into the disk cover cache (no base64 bloat)
       let artworkUrl: string | undefined = undefined;
       if (metadata.common.picture && metadata.common.picture.length > 0) {
         const pic = metadata.common.picture[0];
         try {
-          artworkUrl = `data:${pic.format};base64,${Buffer.from(pic.data).toString('base64')}`;
+          artworkUrl =
+            (await storeLocalEmbeddedCover(Buffer.from(pic.data), pic.format)) || undefined;
         } catch {}
       }
 
@@ -107,7 +130,7 @@ export async function scanLocalFiles(downloadsPath: string): Promise<TrackMetada
 
       let mtime = Date.now();
       try {
-        mtime = fs.statSync(fullPath).mtimeMs;
+        mtime = (await fs.promises.stat(fullPath)).mtimeMs;
       } catch {}
 
       const track: TrackMetadata = {

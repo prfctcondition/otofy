@@ -6,6 +6,7 @@ import installer from '@ffmpeg-installer/ffmpeg';
 import { app } from 'electron';
 import ytResolver from './ytResolver.js';
 import scResolver from './scResolver.js';
+import { getCachedCover } from './coverCacheService.js';
 
 // Configure ffmpeg path safely for dev and packaged environments
 let ffmpegPath = installer.path;
@@ -65,11 +66,23 @@ export function checkTrackDownloaded(
 async function downloadArtworkToTemp(artworkUrl?: string): Promise<string | null> {
   if (!artworkUrl) return null;
   try {
-    const res = await fetch(artworkUrl);
-    if (!res.ok) return null;
-    const arrayBuffer = await res.arrayBuffer();
+    let buffer: Buffer | null = null;
+
+    if (artworkUrl.startsWith('otofy-art://')) {
+      const artUrl = new URL(artworkUrl);
+      const parts = artUrl.pathname.replace(/^\/+/, '').split('/');
+      const hash = parts[1] || undefined;
+      const upstream = artUrl.searchParams.get('url') || undefined;
+      const cached = await getCachedCover({ tier: 'full', url: upstream, hash });
+      if (cached) buffer = cached.buffer;
+    } else if (artworkUrl.startsWith('http')) {
+      const cached = await getCachedCover({ tier: 'full', url: artworkUrl });
+      if (cached) buffer = cached.buffer;
+    }
+
+    if (!buffer) return null;
     const tempPath = path.join(os.tmpdir(), `otofy-art-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`);
-    fs.writeFileSync(tempPath, Buffer.from(arrayBuffer));
+    await fs.promises.writeFile(tempPath, buffer);
     return tempPath;
   } catch (err) {
     console.warn('[DownloadService] Failed to download artwork to temp:', err);

@@ -66,7 +66,7 @@ export const RightInspectionPanel: React.FC<RightInspectionPanelProps> = ({
       {/* Scrollable Content */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4 relative z-10">
         {/* Large Crisp Artwork Cover on Glossy Card */}
-        <div className="relative group shadow-[0_8px_24px_rgba(0,0,0,0.08)] rounded-2xl p-1 bg-white/70 dark:bg-white/[0.05] backdrop-blur-md border border-white dark:border-white/10">
+        <div className="relative group shadow-[0_8px_24px_rgba(0,0,0,0.08)] rounded-2xl p-1 bg-white/85 dark:bg-white/[0.05] border border-white dark:border-white/10">
           <PlaceholderArtwork
             icon={track.iconName}
             imageUrl={track.artworkUrl}
@@ -129,7 +129,7 @@ export const RightInspectionPanel: React.FC<RightInspectionPanelProps> = ({
         </div>
 
         {/* "About the Artist" Card in Frosted Glass */}
-        <div className="rounded-xl bg-white/50 dark:bg-white/[0.04] backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-[0_2px_8px_rgba(0,0,0,0.03),inset_0_1px_1.5px_#FFFFFF] dark:shadow-none overflow-hidden">
+        <div className="rounded-xl bg-white/75 dark:bg-white/[0.04] border border-white/80 dark:border-white/10 shadow-[0_2px_8px_rgba(0,0,0,0.03),inset_0_1px_1.5px_#FFFFFF] dark:shadow-none overflow-hidden">
           {/* Artist Banner */}
           <div
             className="h-20 w-full relative flex items-end p-3 bg-gradient-to-tr from-black/[0.05] via-transparent to-transparent dark:from-white/[0.06] dark:via-transparent dark:to-transparent"
@@ -173,7 +173,7 @@ export const RightInspectionPanel: React.FC<RightInspectionPanelProps> = ({
 
         {/* Next in Queue Preview Card */}
         {nextTrack && (
-          <div className="rounded-xl bg-white/50 dark:bg-white/[0.04] backdrop-blur-xl border border-white/80 dark:border-white/10 shadow-[0_2px_8px_rgba(0,0,0,0.03),inset_0_1px_1.5px_#FFFFFF] dark:shadow-none p-3">
+          <div className="rounded-xl bg-white/75 dark:bg-white/[0.04] border border-white/80 dark:border-white/10 shadow-[0_2px_8px_rgba(0,0,0,0.03),inset_0_1px_1.5px_#FFFFFF] dark:shadow-none p-3">
             <div className="flex items-center justify-between mb-2">
               <span className="text-[11px] font-bold text-[#94A3B8] dark:text-white/60 uppercase tracking-wider">
                 Next in queue

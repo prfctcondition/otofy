@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { CoverImage } from './CoverImage';
 import { createPortal } from 'react-dom';
 import { X, HelpCircle, Play, Pause, Check, Music } from 'lucide-react';
 import type { Track, TrackAlternative } from '../types';
@@ -181,9 +182,10 @@ export const TrackConflictModal: React.FC<TrackConflictModalProps> = ({ isOpen, 
                   className="p-3 rounded-2xl bg-white dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10 hover:border-slate-300 dark:hover:border-white/20 transition-all flex items-center justify-between gap-3 shadow-xs"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <img
+                    <CoverImage
                       src={alt.artworkUrl || `https://i.ytimg.com/vi/${alt.sourceId}/hqdefault.jpg`}
                       alt={alt.title}
+                      tier="thumb"
                       className="w-11 h-11 rounded-xl object-cover shrink-0 bg-slate-100 dark:bg-white/10 shadow-xs"
                     />
                     <div className="min-w-0">

@@ -1,4 +1,10 @@
 import { cleanArtistAndTitle } from './trackParser.js';
+import { LRUCache } from './lruCache.js';
+
+const scStreamCache = new LRUCache<SCResolveResult>({
+  maxEntries: 200,
+  defaultTtlMs: 15 * 60 * 1000,
+});
 
 export interface SCResolveResult {
   url: string;
@@ -118,7 +124,20 @@ export async function fetchSC(urlPath: string, params: Record<string, string | n
   return res;
 }
 
-export async function resolve(trackId: string, skipSnippetFallback = false): Promise<SCResolveResult> {
+export async function resolve(
+  trackId: string,
+  skipSnippetFallback = false,
+  forceRefresh = false
+): Promise<SCResolveResult> {
+  if (forceRefresh) {
+    scStreamCache.delete(trackId);
+    cachedClientId = null;
+    clientIdExpiresAt = 0;
+  } else {
+    const cached = scStreamCache.get(trackId);
+    if (cached) return cached;
+  }
+
   const trackRes = await fetchSC(`https://api-v2.soundcloud.com/tracks/${encodeURIComponent(trackId)}`);
 
   if (!trackRes.ok) {
@@ -176,12 +195,10 @@ export async function resolve(trackId: string, skipSnippetFallback = false): Pro
     return scoreTranscoding(b) - scoreTranscoding(a);
   });
 
-  const clientId = await getClientId();
   for (const transcoding of sortedTranscodings) {
     if (!transcoding.url) continue;
     try {
-      const sep = transcoding.url.includes('?') ? '&' : '?';
-      const streamRes = await fetch(`${transcoding.url}${sep}client_id=${clientId}`);
+      const streamRes = await fetchSC(transcoding.url);
       if (!streamRes.ok) continue;
 
       const streamData: any = await streamRes.json();
@@ -197,11 +214,13 @@ export async function resolve(trackId: string, skipSnippetFallback = false): Pro
 
       const durationSec = Math.round((trackData.duration || transcoding.duration || 0) / 1000);
 
-      return {
+      const resolved: SCResolveResult = {
         url: streamData.url,
         format,
         duration: durationSec,
       };
+      scStreamCache.set(trackId, resolved);
+      return resolved;
     } catch {
       continue;
     }

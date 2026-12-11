@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { CoverImage } from './CoverImage';
 import {
   Sparkles,
   Plus,
@@ -285,11 +286,11 @@ export const SuggestedTracksSection: React.FC<SuggestedTracksSectionProps> = ({
               <div className="flex items-center gap-3 min-w-0 flex-1">
                 <div className="relative w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-black/10 dark:bg-white/10 flex items-center justify-center">
                   {track.artworkUrl ? (
-                    <img
+                    <CoverImage
                       src={track.artworkUrl}
                       alt={track.title}
+                      tier="thumb"
                       className="w-full h-full object-cover"
-                      loading="lazy"
                     />
                   ) : (
                     <Music size={16} className="text-white/40" />

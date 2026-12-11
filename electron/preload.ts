@@ -1,10 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.exposeInMainWorld('electronAPI', {
-  resolveStream: (trackId: string, source: string, title?: string, artist?: string, excludeIds?: string[], durationSec?: number) =>
-    ipcRenderer.invoke('music:resolve-stream', { trackId, source, title, artist, excludeIds, durationSec }),
-  searchMusic: (query: string, source?: 'YT' | 'SC' | 'ALL') =>
-    ipcRenderer.invoke('music:search', { query, source }),
+  resolveStream: (trackId: string, source: string, title?: string, artist?: string, excludeIds?: string[], durationSec?: number, forceRefresh?: boolean) =>
+    ipcRenderer.invoke('music:resolve-stream', { trackId, source, title, artist, excludeIds, durationSec, forceRefresh }),
+  searchMusic: (query: string, source?: 'YT' | 'SC' | 'ALL', filterMode?: 'clean' | 'raw') =>
+    ipcRenderer.invoke('music:search', { query, source, filterMode }),
   updateDiscordPresence: (payload: any) =>
     ipcRenderer.invoke('discord:update-presence', payload),
   clearDiscordPresence: () =>
@@ -15,6 +15,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('obs:get-status'),
   sendObsSpectrum: (bars: number[]) =>
     ipcRenderer.send('obs:spectrum', bars),
+  onObsClientsChanged: (callback: (count: number) => void) => {
+    const handler = (_event: unknown, count: number) => callback(count);
+    ipcRenderer.on('obs:clients-changed', handler);
+    return () => ipcRenderer.removeListener('obs:clients-changed', handler);
+  },
   getArtistDetails: (artistName: string, source?: 'YT' | 'SC', browseId?: string) =>
     ipcRenderer.invoke('music:get-artist-details', { artistName, source, browseId }),
   getArtistFullTracks: (channelId: string, artistName?: string) =>
@@ -31,6 +36,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('music:get-genre-tracks', { query }),
   getMoodsAndGenres: (lang?: string) =>
     ipcRenderer.invoke('music:get-moods-and-genres', { lang }),
+  getSubgenreContent: (payload: { title: string; queries: string[] }) =>
+    ipcRenderer.invoke('music:get-subgenre-content', payload),
   searchArtists: (query: string) =>
     ipcRenderer.invoke('music:search-artists', { query }),
   getRelatedTracks: (trackId: string, source: 'YT' | 'SC', artist?: string, title?: string) =>
@@ -123,6 +130,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('window:state-change', handler);
     return () => ipcRenderer.removeListener('window:state-change', handler);
   },
+  onWindowVisibility: (callback: (visible: boolean) => void) => {
+    const handler = (_event: unknown, visible: boolean) => callback(visible);
+    ipcRenderer.on('window:visibility-change', handler);
+    return () => ipcRenderer.removeListener('window:visibility-change', handler);
+  },
   onMediaKey: (callback: (key: string) => void) => {
     const handler = (_event: unknown, key: string) => callback(key);
     ipcRenderer.on('media-key', handler);
@@ -150,6 +162,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setHardwareAcceleration: (enabled: boolean) => ipcRenderer.invoke('app:set-hardware-acceleration', enabled),
   getCacheSize: () => ipcRenderer.invoke('app:get-cache-size'),
   clearCache: () => ipcRenderer.invoke('app:clear-cache'),
+  getCoverCacheStats: () => ipcRenderer.invoke('cache:getCoverStats'),
+  clearCoverCache: () => ipcRenderer.invoke('cache:clearCovers'),
   getDownloadsPath: () => ipcRenderer.invoke('storage:get-downloads-path'),
   selectDownloadsFolder: () => ipcRenderer.invoke('storage:select-downloads-folder'),
   openFolder: (folderPath?: string) => ipcRenderer.invoke('storage:open-folder', folderPath),

@@ -2,11 +2,11 @@
 // Serves 1-bit OBS Now Playing widget on port 19847
 
 import http from 'http';
-import https from 'https';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { app } from 'electron';
+import { getCachedCover } from './coverCacheService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,6 +27,7 @@ export interface ObsTrackState {
 class ObsOverlayService {
   private server: http.Server | null = null;
   private sseClients: Set<http.ServerResponse> = new Set();
+  private clientCountListener: ((count: number) => void) | null = null;
   private staticDir: string;
   private currentState: ObsTrackState = {
     title: '',
@@ -107,34 +108,61 @@ class ObsOverlayService {
 
         res.write('data: ' + JSON.stringify(this.currentState) + '\n\n');
         this.sseClients.add(res);
+        this.notifyClientsChanged();
 
         req.on('close', () => {
-          this.sseClients.delete(res);
+          if (this.sseClients.delete(res)) {
+            this.notifyClientsChanged();
+          }
         });
         return;
       }
 
       if (pathname === '/api/art') {
         const targetUrl = parsedUrl.searchParams.get('url');
-        if (!targetUrl || !targetUrl.startsWith('http')) {
+        if (!targetUrl || (!targetUrl.startsWith('http') && !targetUrl.startsWith('otofy-art://'))) {
           res.writeHead(400, { 'Content-Type': 'text/plain' });
           res.end('Missing or invalid url parameter');
           return;
         }
 
-        const client = targetUrl.startsWith('https') ? https : http;
-        client.get(targetUrl, (proxyRes) => {
-          const headers = {
-            'Content-Type': proxyRes.headers['content-type'] || 'image/jpeg',
-            'Cache-Control': 'public, max-age=86400',
-            'Access-Control-Allow-Origin': req.headers.origin || WILDCARD
-          };
-          res.writeHead(proxyRes.statusCode || 200, headers);
-          proxyRes.pipe(res);
-        }).on('error', (err) => {
-          res.writeHead(502, { 'Content-Type': 'text/plain' });
-          res.end('Failed to proxy artwork: ' + err.message);
-        });
+        let tier: 'thumb' | 'full' = 'full';
+        let lookupUrl: string | undefined = targetUrl;
+        let lookupHash: string | undefined = undefined;
+
+        if (targetUrl.startsWith('otofy-art://')) {
+          try {
+            const artUrl = new URL(targetUrl);
+            const parts = artUrl.pathname.replace(/^\/+/, '').split('/');
+            tier = parts[0] === 'thumb' ? 'thumb' : 'full';
+            lookupHash = parts[1] || undefined;
+            lookupUrl = artUrl.searchParams.get('url') || undefined;
+          } catch {
+            lookupUrl = undefined;
+          }
+        }
+
+        getCachedCover({ tier, url: lookupUrl, hash: lookupHash })
+          .then((cached) => {
+            if (res.writableEnded) return;
+            if (!cached) {
+              res.writeHead(404, { 'Content-Type': 'text/plain' });
+              res.end('Artwork not found');
+              return;
+            }
+            res.writeHead(200, {
+              'Content-Type': cached.contentType,
+              'Content-Length': String(cached.buffer.byteLength),
+              'Cache-Control': 'public, max-age=86400',
+              'Access-Control-Allow-Origin': req.headers.origin || WILDCARD,
+            });
+            res.end(cached.buffer);
+          })
+          .catch((err) => {
+            if (res.writableEnded) return;
+            res.writeHead(502, { 'Content-Type': 'text/plain' });
+            res.end('Failed to proxy artwork: ' + (err?.message || String(err)));
+          });
         return;
       }
 
@@ -186,7 +214,9 @@ class ObsOverlayService {
       try {
         client.write(sseMessage);
       } catch {
-        this.sseClients.delete(client);
+        if (this.sseClients.delete(client)) {
+          this.notifyClientsChanged();
+        }
       }
     }
   }
@@ -198,9 +228,27 @@ class ObsOverlayService {
       try {
         client.write(sseMessage);
       } catch {
-        this.sseClients.delete(client);
+        if (this.sseClients.delete(client)) {
+          this.notifyClientsChanged();
+        }
       }
     }
+  }
+
+  public setClientCountListener(listener: ((count: number) => void) | null): void {
+    this.clientCountListener = listener;
+  }
+
+  private notifyClientsChanged(): void {
+    if (this.clientCountListener) {
+      try {
+        this.clientCountListener(this.sseClients.size);
+      } catch {}
+    }
+  }
+
+  public getClientsCount(): number {
+    return this.sseClients.size;
   }
 
   public isRunning(): boolean {
@@ -216,7 +264,11 @@ class ObsOverlayService {
       this.server.close();
       this.server = null;
     }
+    const hadClients = this.sseClients.size > 0;
     this.sseClients.clear();
+    if (hadClients) {
+      this.notifyClientsChanged();
+    }
   }
 }
 

@@ -56,9 +56,9 @@
 
 /* Light Theme Aesthetics */
 .liquid-glass-panel {
-  background: rgba(255, 255, 255, 0.40);
-  backdrop-filter: blur(35px) saturate(190%);
-  -webkit-backdrop-filter: blur(35px) saturate(190%);
+  background: rgba(255, 255, 255, 0.80);
+  /* backdrop-filter removed for GPU perf */
+  /* -webkit-backdrop-filter removed */
   border: 1.2px solid rgba(255, 255, 255, 0.75);
   box-shadow: 
     0 10px 24px -4px rgba(0, 0, 0, 0.10),
@@ -68,9 +68,9 @@
 }
 
 .liquid-glass-panel-subtle {
-  background: rgba(255, 255, 255, 0.32);
-  backdrop-filter: blur(32px) saturate(180%);
-  -webkit-backdrop-filter: blur(32px) saturate(180%);
+  background: rgba(255, 255, 255, 0.74);
+  /* backdrop-filter removed for GPU perf */
+  /* -webkit-backdrop-filter removed */
   border: 1.2px solid rgba(255, 255, 255, 0.65);
   box-shadow: 
     0 6px 18px -3px rgba(0, 0, 0, 0.07),
@@ -78,9 +78,9 @@
 }
 
 .liquid-glass-highlight {
-  background: rgba(255, 255, 255, 0.78);
-  backdrop-filter: blur(30px) saturate(190%);
-  -webkit-backdrop-filter: blur(30px) saturate(190%);
+  background: rgba(255, 255, 255, 0.92);
+  /* backdrop-filter removed for GPU perf */
+  /* -webkit-backdrop-filter removed */
   border: 1.2px solid #FFFFFF;
   box-shadow: 
     0 8px 20px -2px rgba(0, 0, 0, 0.08),
@@ -88,9 +88,9 @@
 }
 
 .liquid-glass-pill {
-  background: rgba(255, 255, 255, 0.65);
-  backdrop-filter: blur(25px) saturate(190%);
-  -webkit-backdrop-filter: blur(25px) saturate(190%);
+  background: rgba(255, 255, 255, 0.88);
+  /* backdrop-filter removed for GPU perf */
+  /* -webkit-backdrop-filter removed */
   border: 1.2px solid rgba(255, 255, 255, 0.95);
   box-shadow: 
     inset 0 1px 1.5px 0 #FFFFFF,
@@ -111,9 +111,9 @@
 }
 
 .dark .liquid-glass-panel {
-  background: rgba(6, 6, 8, 0.88);
-  backdrop-filter: blur(35px) saturate(190%);
-  -webkit-backdrop-filter: blur(35px) saturate(190%);
+  background: rgba(8, 8, 11, 0.94);
+  /* backdrop-filter removed for GPU perf */
+  /* -webkit-backdrop-filter removed */
   border: 1px solid rgba(255, 255, 255, 0.10);
   box-shadow: 
     0 14px 36px -6px rgba(0, 0, 0, 0.95),
@@ -122,9 +122,9 @@
 }
 
 .dark .liquid-glass-panel-subtle {
-  background: rgba(8, 8, 11, 0.82);
-  backdrop-filter: blur(32px) saturate(180%);
-  -webkit-backdrop-filter: blur(32px) saturate(180%);
+  background: rgba(10, 10, 14, 0.90);
+  /* backdrop-filter removed for GPU perf */
+  /* -webkit-backdrop-filter removed */
   border: 1px solid rgba(255, 255, 255, 0.08);
   box-shadow: 
     0 8px 24px -4px rgba(0, 0, 0, 0.85),
@@ -132,9 +132,9 @@
 }
 
 .dark .liquid-glass-highlight {
-  background: rgba(12, 12, 16, 0.92);
-  backdrop-filter: blur(30px) saturate(190%);
-  -webkit-backdrop-filter: blur(30px) saturate(190%);
+  background: rgba(14, 14, 19, 0.96);
+  /* backdrop-filter removed for GPU perf */
+  /* -webkit-backdrop-filter removed */
   border: 1px solid rgba(255, 255, 255, 0.15);
   box-shadow: 
     0 10px 28px -2px rgba(0, 0, 0, 0.90),

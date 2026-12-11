@@ -1,7 +1,7 @@
 {
   "name": "otofy",
   "private": true,
-  "version": "1.2.10",
+  "version": "1.2.11",
   "type": "module",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -56,6 +56,7 @@
     "@capacitor/core": "^7.2.0",
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
     "@tailwindcss/vite": "^4.1.14",
+    "@tanstack/react-virtual": "^3.14.34",
     "@vitejs/plugin-react": "^5.0.4",
     "dexie": "^4.0.11",
     "fluent-ffmpeg": "^2.1.3",

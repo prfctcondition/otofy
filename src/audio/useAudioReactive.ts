@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import { audioEngine } from './AudioEngine';
 import { usePlayerStore } from '../store/playerStore';
+import { isAppVisible, subscribeAppVisibility } from '../utils/windowVisibility';
 
 interface AudioReactiveOptions {
   baseScale?: number;
@@ -10,7 +11,7 @@ interface AudioReactiveOptions {
 }
 
 export function useAudioReactive(
-  targetRef: React.RefObject<HTMLDivElement | null>,
+  targetRef: RefObject<HTMLDivElement | null>,
   options: AudioReactiveOptions = {}
 ) {
   const isPlaying = usePlayerStore((s) => s.isPlaying);
@@ -22,83 +23,102 @@ export function useAudioReactive(
     beatImpulse: 0,
     lastBeatSignal: 0,
     smoothScale: 1.0,
-    smoothBrightness: 1.0,
+    smoothOpacity: 0.9,
   });
 
   useEffect(() => {
     const el = targetRef.current;
-    if (!el || !isEnabled) {
+    if (!el || !isEnabled || !isPlaying) {
       if (el) {
         el.style.transform = '';
-        el.style.filter = '';
+        el.style.opacity = '';
         el.style.willChange = 'auto';
       }
       return;
     }
 
-    let rafId: number = 0;
+    let rafId = 0;
+    let isRunning = false;
     const state = stateRef.current;
-    el.style.transformOrigin = 'center center';
-    el.style.willChange = 'transform, filter';
+
+    const resetVisualState = () => {
+      state.bassFollower = 0;
+      state.midFollower = 0;
+      state.beatImpulse = 0;
+      state.smoothScale = 1.0;
+      state.smoothOpacity = 0.9;
+      el.style.transform = '';
+      el.style.opacity = '';
+      el.style.willChange = 'auto';
+    };
+
+    const stopLoop = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      isRunning = false;
+      resetVisualState();
+    };
 
     const tick = () => {
-      if (isPlaying && !audioEngine.paused) {
-        const { bass, mid, high } = audioEngine.getAudioEnergy();
-
-        // 1. Organic bassline follower (swells smoothly with 808s and basslines)
-        state.bassFollower += (bass - state.bassFollower) / 3.6;
-        state.midFollower += (mid - state.midFollower) / 4.2;
-
-        // 2. Punchy beat onset (kick drum + snare/clap attack)
-        const beatSignal = (bass / 0.6) + (mid / 0.4);
-        const delta = beatSignal - state.lastBeatSignal;
-        state.lastBeatSignal = beatSignal;
-
-        if (delta > 0.026) {
-          state.beatImpulse = Math.min(1.0, state.beatImpulse + (delta / 0.15));
-        }
-
-        // Spring relaxation physics for snappy bounce
-        state.beatImpulse += (0 - state.beatImpulse) / 5.0;
-
-        // Multi-frequency responsive scale & brightness:
-        // - Bass groove gives continuous organic breathing (up to +4% scale)
-        // - Kick & snare impulse gives punchy expansion (up to +6% scale)
-        // - High frequency shimmer and overall energy elevates bloom (+10% to +35%)
-        const targetScale = 1.0 + (state.bassFollower / 20.0) + (state.beatImpulse / 15.0);
-        const targetBrightness = 1.0 + (state.bassFollower / 5.0) + (state.beatImpulse / 3.0) + (high / 7.0);
-
-        // Smooth physical follower
-        state.smoothScale += (targetScale - state.smoothScale) / 2.2;
-        state.smoothBrightness += (targetBrightness - state.smoothBrightness) / 2.2;
-
-        el.style.transform = 'scale(' + state.smoothScale.toFixed(4) + ')';
-        el.style.filter = 'brightness(' + state.smoothBrightness.toFixed(3) + ')';
-      } else {
-        if (state.smoothScale > 1.002 || state.smoothBrightness > 1.002) {
-          state.smoothScale += (1.0 - state.smoothScale) / 4.0;
-          state.smoothBrightness += (1.0 - state.smoothBrightness) / 4.0;
-          el.style.transform = 'scale(' + state.smoothScale.toFixed(4) + ')';
-          el.style.filter = 'brightness(' + state.smoothBrightness.toFixed(3) + ')';
-        } else {
-          state.smoothScale = 1.0;
-          state.smoothBrightness = 1.0;
-          el.style.transform = '';
-          el.style.filter = '';
-        }
+      if (!isRunning) return;
+      if (!isAppVisible() || audioEngine.paused) {
+        stopLoop();
+        return;
       }
+
+      const { bass, mid, high } = audioEngine.getAudioEnergy();
+
+      state.bassFollower += (bass - state.bassFollower) / 3.6;
+      state.midFollower += (mid - state.midFollower) / 4.2;
+
+      const beatSignal = bass / 0.6 + mid / 0.4;
+      const delta = beatSignal - state.lastBeatSignal;
+      state.lastBeatSignal = beatSignal;
+
+      if (delta > 0.026) {
+        state.beatImpulse = Math.min(1.0, state.beatImpulse + delta / 0.15);
+      }
+
+      state.beatImpulse += (0 - state.beatImpulse) / 5.0;
+
+      // Pure GPU-composited transform + opacity (zero CSS filter passes on full-screen layer)
+      const targetScale = 1.0 + state.bassFollower / 22.0 + state.beatImpulse / 16.0;
+      const targetOpacity = Math.min(1.0, 0.85 + state.bassFollower / 8.0 + state.beatImpulse / 6.0 + high / 14.0);
+
+      state.smoothScale += (targetScale - state.smoothScale) / 2.2;
+      state.smoothOpacity += (targetOpacity - state.smoothOpacity) / 2.2;
+
+      el.style.transform = `scale3d(${state.smoothScale.toFixed(4)}, ${state.smoothScale.toFixed(4)}, 1)`;
+      el.style.opacity = state.smoothOpacity.toFixed(3);
 
       rafId = requestAnimationFrame(tick);
     };
 
-    rafId = requestAnimationFrame(tick);
+    const startLoop = () => {
+      if (isRunning || !isAppVisible()) return;
+      isRunning = true;
+      el.style.transformOrigin = 'center center';
+      el.style.willChange = 'transform, opacity';
+      rafId = requestAnimationFrame(tick);
+    };
+
+    if (isAppVisible()) {
+      startLoop();
+    }
+
+    const unsubVisibility = subscribeAppVisibility((visible) => {
+      if (visible && isPlaying) {
+        startLoop();
+      } else {
+        stopLoop();
+      }
+    });
 
     return () => {
-      cancelAnimationFrame(rafId);
-      if (el) {
-        el.style.transform = '';
-        el.style.filter = '';
-      }
+      unsubVisibility();
+      stopLoop();
     };
   }, [isPlaying, isEnabled, targetRef]);
 }

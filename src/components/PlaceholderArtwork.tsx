@@ -16,6 +16,7 @@ import {
   History,
 } from 'lucide-react';
 import { IconType } from '../types';
+import { CoverImage, CoverTier } from './CoverImage';
 
 interface PlaceholderArtworkProps {
   icon: IconType;
@@ -29,6 +30,7 @@ interface PlaceholderArtworkProps {
   rounded?: string;
   className?: string;
   specularBorder?: boolean;
+  tier?: CoverTier;
 }
 
 const extractYtVideoId = (str?: string): string | undefined => {
@@ -56,8 +58,9 @@ export const PlaceholderArtwork: React.FC<PlaceholderArtworkProps> = React.memo(
   rounded = 'rounded-md',
   className = '',
   specularBorder = true,
+  tier,
 }) => {
-  const [imageError, setImageError] = React.useState(false);
+  const effectiveTier: CoverTier = tier ?? (typeof size === 'number' && size <= 180 ? 'thumb' : 'full');
 
   const ytFallbackUrl = React.useMemo(() => {
     const vId = extractYtVideoId(sourceId) || extractYtVideoId(imageUrl);
@@ -77,33 +80,15 @@ export const PlaceholderArtwork: React.FC<PlaceholderArtworkProps> = React.memo(
     return clean;
   }, [imageUrl]);
 
-  const [currentImgUrl, setCurrentImgUrl] = React.useState<string | undefined>(
-    normalizedImgUrl || ytFallbackUrl
-  );
-
-  React.useEffect(() => {
-    setImageError(false);
-    setCurrentImgUrl(normalizedImgUrl || ytFallbackUrl);
-  }, [normalizedImgUrl, ytFallbackUrl]);
-
-  const handleImageError = () => {
-    if (currentImgUrl !== ytFallbackUrl && ytFallbackUrl) {
-      setCurrentImgUrl(ytFallbackUrl);
-    } else {
-      setImageError(true);
-    }
-  };
-
+  const resolvedUrl = normalizedImgUrl || ytFallbackUrl;
   const computedSize = typeof size === 'number' ? `${size}px` : size;
   const computedIconSize =
     iconSize ?? (typeof size === 'number' ? Math.round(size / (1 / 0.44)) : 20);
 
-  const hasImage = Boolean(currentImgUrl && !imageError);
-
   const renderIcon = () => {
     const props = {
       size: computedIconSize,
-      className: 'text-white/80 drop-shadow-sm transition-transform duration-300 group-hover:scale-105',
+      className: 'text-white/80 drop-shadow-sm',
     };
 
     switch (icon) {
@@ -146,20 +131,26 @@ export const PlaceholderArtwork: React.FC<PlaceholderArtworkProps> = React.memo(
       style={{
         width: computedSize,
         height: computedSize,
-        background: hasImage ? '#142347' : `linear-gradient(135deg, ${gradientFrom} 0%, ${gradientTo} 100%)`,
+        background: resolvedUrl ? '#142347' : `linear-gradient(135deg, ${gradientFrom} 0%, ${gradientTo} 100%)`,
       }}
     >
-      {hasImage && (
-        <img
-          src={currentImgUrl}
+      {resolvedUrl ? (
+        <CoverImage
+          src={resolvedUrl}
           alt="Artwork"
-          onError={handleImageError}
+          tier={effectiveTier}
           className="absolute inset-0 w-full h-full object-cover z-0 pointer-events-none"
-          draggable={false}
-          loading="lazy"
-          decoding="async"
-          referrerPolicy="no-referrer"
+          fallback={
+            <div
+              className="absolute inset-0 flex items-center justify-center z-0"
+              style={{ background: `linear-gradient(135deg, ${gradientFrom} 0%, ${gradientTo} 100%)` }}
+            >
+              {renderIcon()}
+            </div>
+          }
         />
+      ) : (
+        <div className="relative z-10">{renderIcon()}</div>
       )}
 
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/[0.18] via-transparent to-black/30 z-10" />
@@ -167,8 +158,6 @@ export const PlaceholderArtwork: React.FC<PlaceholderArtworkProps> = React.memo(
       {specularBorder && (
         <div className="pointer-events-none absolute inset-0 rounded-[inherit] border border-white/[0.15] z-10" />
       )}
-
-      {!hasImage && <div className="relative z-10">{renderIcon()}</div>}
     </div>
   );
 });

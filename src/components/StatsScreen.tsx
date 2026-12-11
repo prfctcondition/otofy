@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { CoverImage } from './CoverImage';
 import {
   ArrowLeft,
   Clock,
@@ -111,11 +112,15 @@ export const StatsScreen: React.FC = () => {
       number: 1,
       title: tItem.title,
       artist: tItem.artist,
+      album: '',
       duration: '3:00',
       durationSec: 180,
+      dateAdded: new Date().toISOString(),
       source: 'YT',
       sourceLabel: 'YouTube',
       iconName: 'music',
+      gradientFrom: '#1E293B',
+      gradientTo: '#142347',
       isLiked: false,
       playbackCount: 1,
       artworkUrl: tItem.artworkUrl,
@@ -175,7 +180,7 @@ export const StatsScreen: React.FC = () => {
           <div className="w-7 h-7 rounded-full border-2 border-slate-900 dark:border-white border-t-transparent animate-spin" />
         </div>
       ) : !stats || stats.totalPlays === 0 ? (
-        <div className="max-w-6xl mx-auto py-20 text-center rounded-2xl border border-black/[0.06] dark:border-white/10 bg-white/50 dark:bg-white/[0.02] backdrop-blur-xl p-8">
+        <div className="max-w-6xl mx-auto py-20 text-center rounded-2xl border border-black/[0.06] dark:border-white/10 bg-white/80 dark:bg-white/[0.02] p-8">
           <div className="w-14 h-14 rounded-full bg-black/[0.04] dark:bg-white/[0.06] text-slate-700 dark:text-white/70 flex items-center justify-center mx-auto mb-4">
             <Activity size={26} />
           </div>
@@ -187,7 +192,7 @@ export const StatsScreen: React.FC = () => {
       ) : (
         <div className="stats-cq-container max-w-6xl mx-auto space-y-6 pb-16">
           <div className="stats-cq-metrics">
-            <div className="p-4 sm:p-5 rounded-2xl bg-white/70 dark:bg-[#0C0C10]/80 backdrop-blur-xl border border-black/[0.06] dark:border-white/10 shadow-xs flex flex-col justify-between">
+            <div className="p-4 sm:p-5 rounded-2xl bg-white/85 dark:bg-[#0C0C10]/90 border border-black/[0.06] dark:border-white/10 shadow-xs flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-white/50">
@@ -204,7 +209,7 @@ export const StatsScreen: React.FC = () => {
               </p>
             </div>
 
-            <div className="p-4 sm:p-5 rounded-2xl bg-white/70 dark:bg-[#0C0C10]/80 backdrop-blur-xl border border-black/[0.06] dark:border-white/10 shadow-xs flex flex-col justify-between">
+            <div className="p-4 sm:p-5 rounded-2xl bg-white/85 dark:bg-[#0C0C10]/90 border border-black/[0.06] dark:border-white/10 shadow-xs flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-white/50">
@@ -221,7 +226,7 @@ export const StatsScreen: React.FC = () => {
               </p>
             </div>
 
-            <div className="p-4 sm:p-5 rounded-2xl bg-white/70 dark:bg-[#0C0C10]/80 backdrop-blur-xl border border-black/[0.06] dark:border-white/10 shadow-xs flex flex-col justify-between">
+            <div className="p-4 sm:p-5 rounded-2xl bg-white/85 dark:bg-[#0C0C10]/90 border border-black/[0.06] dark:border-white/10 shadow-xs flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-white/50">
@@ -241,7 +246,7 @@ export const StatsScreen: React.FC = () => {
               </p>
             </div>
 
-            <div className="p-4 sm:p-5 rounded-2xl bg-white/70 dark:bg-[#0C0C10]/80 backdrop-blur-xl border border-black/[0.06] dark:border-white/10 shadow-xs flex flex-col justify-between">
+            <div className="p-4 sm:p-5 rounded-2xl bg-white/85 dark:bg-[#0C0C10]/90 border border-black/[0.06] dark:border-white/10 shadow-xs flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-white/50">
@@ -260,7 +265,7 @@ export const StatsScreen: React.FC = () => {
           </div>
 
           <div className="stats-cq-split">
-            <div className="p-5 sm:p-6 rounded-2xl bg-white/70 dark:bg-[#0C0C10]/80 backdrop-blur-xl border border-black/[0.06] dark:border-white/10 shadow-xs flex flex-col">
+            <div className="p-5 sm:p-6 rounded-2xl bg-white/85 dark:bg-[#0C0C10]/90 border border-black/[0.06] dark:border-white/10 shadow-xs flex flex-col">
               <div className="mb-4">
                 <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <TrendingUp size={16} className="text-[#1C3061] dark:text-white" />
@@ -321,7 +326,7 @@ export const StatsScreen: React.FC = () => {
               </div>
             </div>
 
-            <div className="p-5 sm:p-6 rounded-2xl bg-white/70 dark:bg-[#0C0C10]/80 backdrop-blur-xl border border-black/[0.06] dark:border-white/10 shadow-xs flex flex-col">
+            <div className="p-5 sm:p-6 rounded-2xl bg-white/85 dark:bg-[#0C0C10]/90 border border-black/[0.06] dark:border-white/10 shadow-xs flex flex-col">
               <div className="mb-4">
                 <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <User size={16} className="text-[#1C3061] dark:text-white" />
@@ -346,13 +351,16 @@ export const StatsScreen: React.FC = () => {
 
                       <div className="relative w-10 h-10 rounded-full overflow-hidden shrink-0 border border-black/[0.08] dark:border-white/10">
                         {avatar ? (
-                          <img
+                          <CoverImage
                             src={avatar}
                             alt={artist.artist}
+                            tier="thumb"
                             className="w-full h-full object-cover"
-                            onError={(e) => {
-                              (e.target as HTMLElement).style.display = 'none';
-                            }}
+                            fallback={
+                              <div className="w-full h-full bg-slate-200 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 flex items-center justify-center font-bold text-sm">
+                                {artist.artist.slice(0, 1).toUpperCase()}
+                              </div>
+                            }
                           />
                         ) : (
                           <div className="w-full h-full bg-slate-200 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 flex items-center justify-center font-bold text-sm">
@@ -394,7 +402,7 @@ export const StatsScreen: React.FC = () => {
           </div>
 
           <div className="stats-cq-split">
-            <div className="p-5 sm:p-6 rounded-2xl bg-white/70 dark:bg-[#0C0C10]/80 backdrop-blur-xl border border-black/[0.06] dark:border-white/10 shadow-xs">
+            <div className="p-5 sm:p-6 rounded-2xl bg-white/85 dark:bg-[#0C0C10]/90 border border-black/[0.06] dark:border-white/10 shadow-xs">
               <div className="mb-4">
                 <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <Activity size={16} className="text-[#1C3061] dark:text-white" />
@@ -443,7 +451,7 @@ export const StatsScreen: React.FC = () => {
               </div>
             </div>
 
-            <div className="p-5 sm:p-6 rounded-2xl bg-white/70 dark:bg-[#0C0C10]/80 backdrop-blur-xl border border-black/[0.06] dark:border-white/10 shadow-xs">
+            <div className="p-5 sm:p-6 rounded-2xl bg-white/85 dark:bg-[#0C0C10]/90 border border-black/[0.06] dark:border-white/10 shadow-xs">
               <div className="mb-4">
                 <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <Calendar size={16} className="text-[#1C3061] dark:text-white" />

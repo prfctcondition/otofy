@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
+import { CoverImage } from './CoverImage';
 import { ListMusic, X, Play, Trash2, Music, Volume2, FolderPlus, Plus } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { usePlayerStore } from '../store/playerStore';
 import { useLibraryStore } from '../store/libraryStore';
 import { useContextMenuStore } from '../store/contextMenuStore';
@@ -68,7 +70,17 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
     jumpToQueueIndex,
     removeFromQueue,
     clearQueue,
-  } = usePlayerStore();
+  } = usePlayerStore(
+    useShallow((s) => ({
+      queue: s.queue,
+      queueIndex: s.queueIndex,
+      activeTrack: s.activeTrack,
+      isPlaying: s.isPlaying,
+      jumpToQueueIndex: s.jumpToQueueIndex,
+      removeFromQueue: s.removeFromQueue,
+      clearQueue: s.clearQueue,
+    }))
+  );
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -238,9 +250,10 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
               <div className="flex items-center gap-3.5 p-3 rounded-2xl bg-black/[0.04] dark:bg-white/[0.06] border border-black/10 dark:border-white/10 shadow-xs relative">
                 <div className="relative w-12 h-12 rounded-xl overflow-hidden shadow-sm shrink-0 border border-white dark:border-white/10">
                   {currentPlaying.artworkUrl ? (
-                    <img
+                    <CoverImage
                       src={currentPlaying.artworkUrl}
                       alt={currentPlaying.title}
+                      tier="thumb"
                       className="w-full h-full object-cover"
                     />
                   ) : (
@@ -345,9 +358,10 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
 
                         <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 border border-slate-200 dark:border-white/10 shadow-2xs">
                           {track.artworkUrl ? (
-                            <img
+                            <CoverImage
                               src={track.artworkUrl}
                               alt={track.title}
+                              tier="thumb"
                               className="w-full h-full object-cover"
                             />
                           ) : (

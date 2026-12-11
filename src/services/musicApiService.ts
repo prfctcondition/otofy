@@ -266,11 +266,13 @@ export async function apiGetArtistDetails(
       const data = await window.electronAPI.getArtistDetails(cleanName, 'YT', browseId);
       if (data && (Array.isArray(data.topTracks) || Array.isArray(data.relatedArtists))) {
         return {
-          name: data.name || cleanName,
+          name: (data as any).name || data.artist || cleanName,
           channelId: data.channelId || browseId,
           avatarUrl: data.avatarUrl,
           topTracks: (data.topTracks || []).map((t: any, idx: number) => normalizeToTrack(t, idx)),
-          relatedArtists: Array.isArray(data.relatedArtists) ? data.relatedArtists : [],
+          relatedArtists: Array.isArray(data.relatedArtists)
+            ? data.relatedArtists.map((r) => ({ ...r, avatarUrl: r.avatarUrl || '' }))
+            : [],
         };
       }
     }

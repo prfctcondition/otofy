@@ -1,133 +1,144 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
+import { CoverImage } from './CoverImage';
+import { GenreSceneCard } from './GenreSceneCard';
 import {
   Play,
   Heart,
-  Radio,
   Sparkles,
   Music,
-  User,
   Compass,
-  Flame,
-  Sun,
-  Box,
-  Disc,
-  Headphones,
   Waves,
-  Zap,
   History,
   Loader2,
   Shuffle,
+  ChevronRight,
+  ArrowRight,
 } from 'lucide-react';
 import {
   QUICK_ACCESS_ITEMS,
-  RECOMMENDED_STATIONS,
-  MADE_FOR_YOU_ITEMS,
-  QuickAccessItem,
-  StationItem,
-  MadeForYouItem,
+  type QuickAccessItem,
+  type StationItem,
+  type MadeForYouItem,
 } from '../data/homeData';
-import { getStoredDailyMixes } from '../services/dailyMixService';
-import type { DailyMixConfig, MoodOrGenreItem } from '../types';
+import {
+  getSubgenreById,
+  HOME_FEATURED_GENRES,
+  setPendingSubgenreId,
+  type SubgenreDef,
+} from '../data/subgenresCatalog';
+import type { Track } from '../types';
 import { useTranslation } from '../i18n';
 import { useSettingsStore } from '../store/settingsStore';
 import { usePlayerStore } from '../store/playerStore';
 import { useLibraryStore } from '../store/libraryStore';
 import { useToastStore } from '../store/toastStore';
-import { generateWaveTracks, invalidateWaveCache, getCachedWave, WAVE_PLAYLIST_ID } from '../services/waveService';
 import { apiGetGenreTracks } from '../services/musicApiService';
+import { generateWaveTracks, invalidateWaveCache, getCachedWave, WAVE_PLAYLIST_ID } from '../services/waveService';
 
-const MOOD_PILLS_CONFIG: Record<string, string[]> = {
-  ru: ['В дороге', 'Заряд энергии', 'Отдых', 'Концентрация', 'Вечеринка', 'Романтика', 'Рок', 'Хип-хоп'],
-  en: ['Road Trip', 'Energy Boost', 'Relax & Chill', 'Deep Focus', 'Party Vibes', 'Romance', 'Rock', 'Hip-Hop'],
-  de: ['Unterwegs', 'Energieschub', 'Entspannung', 'Fokus', 'Party', 'Romantik', 'Rock', 'Hip-Hop'],
-  es: ['Para el camino', 'Energía', 'Relax', 'Concentración', 'Fiesta', 'Romance', 'Rock', 'Hip-hop'],
-  fr: ['Sur la route', 'Énergie', 'Détente', 'Concentration', 'Fête', 'Romance', 'Rock', 'Hip-hop'],
-  ja: ['ドライブ', 'エナジー', 'リラックス', '集中', 'パーティー', 'ロマンス', 'ロック', 'ヒップホップ'],
-  pt: ['Na estrada', 'Energia', 'Relaxar', 'Concentração', 'Festa', 'Romance', 'Rock', 'Hip-hop'],
-  zh: ['在路上', '充满活力', '放松', '专注', '派对', '浪漫', '摇滚', '嘻哈'],
-};
-
-const STRIPE_COLORS = [
-  '#ffc200',
-  '#ffc200',
-  '#00a513',
-  '#337dff',
-  '#b47bff',
-  '#e24b00',
-  '#e24b00',
-  '#ff8500',
-];
-
-function getCanonicalMoodPills(lang: string): MoodOrGenreItem[] {
-  const titles = MOOD_PILLS_CONFIG[lang] || MOOD_PILLS_CONFIG.en;
-  return titles.map((title, idx) => ({
-    id: `home-mood-${idx}`,
-    title,
-    stripeColor: STRIPE_COLORS[idx] || '#337dff',
-    params: '',
-    browseId: '',
-  }));
-}
+const SYSTEM_QUICK_ACCESS_IDS = new Set(['qa-liked', 'qa-discover', 'qa-history']);
+const TRENDING_SUBGENRE_IDS = ['hyperpop', 'hardstyle', 'hardtekk', 'breakcore'] as const;
+const TRENDING_IDS = new Set<string>(TRENDING_SUBGENRE_IDS);
 
 interface HomeScreenProps {
   onSelectCollection: (itemOrTitle: QuickAccessItem | string, playlistId?: string) => void;
   onPlayCollection?: (itemOrTitle: QuickAccessItem | string, playlistId?: string) => void;
-  onOpenStation: (station: StationItem) => void;
-  onPlayStation: (station: StationItem) => void;
-  onOpenMix: (mix: MadeForYouItem) => void;
-  onPlayMix: (mix: MadeForYouItem) => void;
+  onOpenStation?: (station: StationItem) => void;
+  onPlayStation?: (station: StationItem) => void;
+  onOpenMix?: (mix: MadeForYouItem) => void;
+  onPlayMix?: (mix: MadeForYouItem) => void;
   onShowAll?: () => void;
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   onSelectCollection,
   onPlayCollection,
-  onOpenStation,
-  onPlayStation,
-  onOpenMix,
-  onPlayMix,
   onShowAll,
 }) => {
   const { t, language } = useTranslation();
-  const settingsStore = useSettingsStore();
-  const playTrack = usePlayerStore((s) => s.playTrack);
-  const libraryStore = useLibraryStore();
-  const toastStore = useToastStore();
-  const favoriteArtists = settingsStore.favoriteArtists || [];
-  const [isWaveLoading, setIsWaveLoading] = useState<boolean>(false);
-  const moodPills = useMemo(() => getCanonicalMoodPills(language), [language]);
+  const isRu = language === 'ru';
 
-  const [dynamicMixes, setDynamicMixes] = useState<DailyMixConfig[]>([]);
+  const favoriteArtists = useSettingsStore((s) => s.favoriteArtists) || [];
+  const favoriteArtistAvatars = useSettingsStore((s) => s.favoriteArtistAvatars);
+  const setIsOnboardingModalOpen = useSettingsStore((s) => s.setIsOnboardingModalOpen);
+  const setIsWaveGeneratingModalOpen = useSettingsStore((s) => s.setIsWaveGeneratingModalOpen);
+
+  const playTrack = usePlayerStore((s) => s.playTrack);
+  const setCustomPlaylistView = useLibraryStore((s) => s.setCustomPlaylistView);
+  const likedCount = useLibraryStore(
+    (s) => s.playlists.find((p) => p.id === 'pl-liked')?.songCount ?? 0
+  );
+
+  const toastSuccess = useToastStore((s) => s.success);
+  const toastError = useToastStore((s) => s.error);
+
+  const [isWaveLoading, setIsWaveLoading] = useState<boolean>(false);
+  const [loadingSceneId, setLoadingSceneId] = useState<string | null>(null);
+
+  const quickAccessItems = useMemo(
+    () => QUICK_ACCESS_ITEMS.filter((item) => SYSTEM_QUICK_ACCESS_IDS.has(item.id)),
+    []
+  );
+
+  const trendingScenes = useMemo(
+    () =>
+      TRENDING_SUBGENRE_IDS.map((id) => getSubgenreById(id)).filter(
+        (sub): sub is SubgenreDef => Boolean(sub)
+      ),
+    []
+  );
+
+  const compactGenres = useMemo(
+    () => HOME_FEATURED_GENRES.filter((item) => !TRENDING_IDS.has(item.id)).slice(0, 8),
+    []
+  );
 
   const getQuickAccessTitle = (item: QuickAccessItem) => {
     if (item.id === 'qa-liked') return t.library.likedSongs;
     if (item.id === 'qa-history') return t.home.history;
     if (item.id === 'qa-discover') return t.home.discoverWeekly;
-    if (item.id === 'qa-phonk') return `${t.home.dailyMix} 1 • Phonk`;
-    if (item.id === 'qa-lofi') return `${t.home.dailyMix} 2 • Lo-Fi`;
-    if (item.id === 'qa-synth') return `${t.home.dailyMix} 3 • Synthwave`;
-    if (item.id === 'qa-rap') return `${t.home.dailyMix} 4 • Hip-Hop`;
     return item.title;
+  };
+
+  const getQuickAccessSubtitle = (item: QuickAccessItem) => {
+    if (item.id === 'qa-history') return t.home.historySubtitle || item.subtitle;
+    return item.subtitle;
+  };
+
+  const getQuickAccessBadge = (item: QuickAccessItem) => {
+    if (item.id === 'qa-liked') {
+      return `${likedCount} ${t.library?.tracksCount || 'tracks'}`;
+    }
+    if (item.id === 'qa-discover') {
+      return isRu ? 'Микс недели' : 'Weekly Mix';
+    }
+    if (item.id === 'qa-history') {
+      return isRu ? 'Недавние' : 'Recent';
+    }
+    return '';
+  };
+
+  const openWavePlaylistView = (tracks: Track[]) => {
+    const waveName = t.wave?.title || 'My Wave';
+    setCustomPlaylistView(waveName, tracks, {
+      id: WAVE_PLAYLIST_ID,
+      type: 'Playlist',
+      creator: 'Otofy',
+      description: `${t.wave?.artistsPrefix || 'Based on: '}${favoriteArtists.join(', ')}`,
+      iconName: 'waves',
+      gradientFrom: '#1E293B',
+      gradientTo: '#142347',
+    });
   };
 
   const handleOpenWaveView = async () => {
     if (favoriteArtists.length === 0) {
-      settingsStore.setIsOnboardingModalOpen(true);
+      setIsOnboardingModalOpen(true);
       return;
     }
-    const waveName = t.wave?.title || 'My Wave';
 
     const cached = getCachedWave(favoriteArtists);
     if (cached && cached.length > 0) {
-      libraryStore.setCustomPlaylistView(waveName, cached, {
-        id: WAVE_PLAYLIST_ID,
-        type: 'Playlist',
-        creator: 'Otofy',
-        description: `${t.wave?.artistsPrefix || 'Based on: '}${favoriteArtists.join(', ')}`,
-        iconName: 'waves',
-        gradientFrom: '#1E293B',
-        gradientTo: '#142347',
-      });
+      openWavePlaylistView(cached);
       return;
     }
 
@@ -135,20 +146,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     try {
       const tracks = await generateWaveTracks(favoriteArtists);
       if (tracks && tracks.length > 0) {
-        libraryStore.setCustomPlaylistView(waveName, tracks, {
-          id: WAVE_PLAYLIST_ID,
-          type: 'Playlist',
-          creator: 'Otofy',
-          description: `${t.wave?.artistsPrefix || 'Based on: '}${favoriteArtists.join(', ')}`,
-          iconName: 'waves',
-          gradientFrom: '#1E293B',
-          gradientTo: '#142347',
-        });
+        openWavePlaylistView(tracks);
       }
     } catch (e) {
       console.warn('[HomeScreen] Failed to open My Wave tracks:', e);
-      const errorTitle = language === 'ru' ? 'Ошибка' : 'Error';
-      toastStore.error(errorTitle, 'Failed to load My Wave');
+      toastError(isRu ? 'Ошибка' : 'Error', 'Failed to load My Wave');
     } finally {
       setIsWaveLoading(false);
     }
@@ -157,32 +159,23 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const handleWaveClick = async (e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     if (favoriteArtists.length === 0) {
-      settingsStore.setIsOnboardingModalOpen(true);
+      setIsOnboardingModalOpen(true);
       return;
     }
     setIsWaveLoading(true);
     const stationTitle = t.wave?.stationStarted || 'My Wave started';
-    const errorTitle = language === 'ru' ? 'Ошибка' : 'Error';
     const waveName = t.wave?.title || 'My Wave';
 
     try {
       const tracks = await generateWaveTracks(favoriteArtists);
       if (tracks && tracks.length > 0) {
-        libraryStore.setCustomPlaylistView(waveName, tracks, {
-          id: WAVE_PLAYLIST_ID,
-          type: 'Playlist',
-          creator: 'Otofy',
-          description: `${t.wave?.artistsPrefix || 'Based on: '}${favoriteArtists.join(', ')}`,
-          iconName: 'waves',
-          gradientFrom: '#1E293B',
-          gradientTo: '#142347',
-        });
+        openWavePlaylistView(tracks);
         await playTrack(tracks[0], tracks);
-        toastStore.success(stationTitle, `${waveName} (${tracks.length})`);
+        toastSuccess(stationTitle, `${waveName} (${tracks.length})`);
       }
     } catch (e) {
       console.warn('[HomeScreen] My wave failed:', e);
-      toastStore.error(errorTitle, 'Failed to load My Wave');
+      toastError(isRu ? 'Ошибка' : 'Error', 'Failed to load My Wave');
     } finally {
       setIsWaveLoading(false);
     }
@@ -190,497 +183,388 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   const handleRemixWave = () => {
     if (favoriteArtists.length === 0) {
-      settingsStore.setIsOnboardingModalOpen(true);
+      setIsOnboardingModalOpen(true);
       return;
     }
     invalidateWaveCache();
-    settingsStore.setIsWaveGeneratingModalOpen(true);
+    setIsWaveGeneratingModalOpen(true);
   };
 
-  const handlePlayMood = async (item: MoodOrGenreItem) => {
-    const errorTitle = t.common?.error || (language === 'ru' ? 'Ошибка' : 'Error');
-    const stationTitle = t.moods?.stationStarted || 'Station Started';
-    const noTracksPrefix = t.moods?.noTracksFound || 'No tracks found for';
+  const handleOpenSubgenreById = (subgenreId: string) => {
+    setPendingSubgenreId(subgenreId);
+    onShowAll?.();
+  };
+
+  const handlePlaySubgenre = async (subgenre: SubgenreDef, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setLoadingSceneId(subgenre.id);
+    const stationTitle = t.moods?.stationStarted || (isRu ? 'Станция запущена' : 'Station Started');
+    const errorTitle = isRu ? 'Ошибка' : 'Error';
+    const noTracksPrefix = t.moods?.noTracksFound || (isRu ? 'Не удалось найти треки для' : 'No tracks found for');
 
     try {
-      const tracks = await apiGetGenreTracks(item.title);
-      if (tracks && tracks.length > 0) {
-        libraryStore.setCustomPlaylistView(item.title, tracks, {
-          creator: 'YouTube Music',
-          description: `${t.moods?.title || 'Moods & Genres'}: ${item.title}`,
-          iconName: 'radio',
-          gradientFrom: '#1E293B',
-          gradientTo: '#142347',
+      const electronApi = window.electronAPI as any;
+      let tracks: Track[] = [];
+
+      if (electronApi?.getSubgenreContent) {
+        const res = await electronApi.getSubgenreContent({
+          title: subgenre.name,
+          queries: subgenre.searchQueries,
         });
-        await playTrack(tracks[0], tracks);
-        toastStore.success(stationTitle, `${item.title} (${tracks.length})`);
+        const raw = Array.isArray(res?.tracks) ? res.tracks : [];
+        tracks = raw.map((r: any, idx: number) => {
+          const src: 'YT' | 'SC' = r.source === 'SC' ? 'SC' : 'YT';
+          const sourceId = String(r.sourceId || r.id || `${subgenre.id}-${idx}`);
+          return {
+            id: `subgenre-${subgenre.id}-${src}-${sourceId}`,
+            number: idx + 1,
+            title: r.title || `Track ${idx + 1}`,
+            artist: r.artist || subgenre.name,
+            artists: Array.isArray(r.artists) ? r.artists : undefined,
+            album: r.album || `${subgenre.name} Station`,
+            duration: r.duration || '3:30',
+            durationSec: typeof r.durationSec === 'number' && r.durationSec > 0 ? r.durationSec : 210,
+            dateAdded: 'Otofy Curated',
+            source: src,
+            sourceLabel: r.sourceLabel || (src === 'SC' ? 'SoundCloud' : 'YouTube Music'),
+            sourceId,
+            artworkUrl: r.artworkUrl || r.thumbnail,
+            iconName: 'music',
+            gradientFrom: subgenre.accentColor,
+            gradientTo: '#09090B',
+            isLiked: false,
+          };
+        });
+      }
+
+      if (tracks.length === 0) {
+        tracks = await apiGetGenreTracks(subgenre.searchQueries[0] || subgenre.name);
+      }
+
+      if (tracks.length > 0) {
+        const shuffled = [...tracks].sort(() => Math.random() - 0.5);
+        toastSuccess(stationTitle, `${subgenre.name} (${shuffled.length})`);
+        await playTrack(shuffled[0], shuffled);
       } else {
-        toastStore.error(errorTitle, `${noTracksPrefix} «${item.title}»`);
+        toastError(errorTitle, `${noTracksPrefix} «${subgenre.name}»`);
       }
     } catch {
-      toastStore.error(errorTitle, `${noTracksPrefix} «${item.title}»`);
+      toastError(errorTitle, `${noTracksPrefix} «${subgenre.name}»`);
+    } finally {
+      setLoadingSceneId(null);
     }
   };
-
-  useEffect(() => {
-    let isMounted = true;
-    getStoredDailyMixes().then((mixes) => {
-      if (isMounted && mixes && mixes.length > 0) {
-        setDynamicMixes(mixes);
-      }
-    });
-    return () => {
-      isMounted = false;
-    };
-  }, []);
-
-  const displayMixes = useMemo(() => {
-    return MADE_FOR_YOU_ITEMS.map((item) => {
-      const targetNumber = item.cardVariant === 'discover' ? 0 : parseInt(item.mixNumber || '1', 10);
-      const match = dynamicMixes.find((m) => m.mixNumber === targetNumber);
-      if (match) {
-        return {
-          ...item,
-          title: match.title || item.title,
-          subtitle: match.subtitle || item.subtitle,
-        };
-      }
-      return item;
-    });
-  }, [dynamicMixes]);
 
   const renderQuickAccessIcon = (item: QuickAccessItem) => {
     switch (item.icon) {
       case 'heart':
         return <Heart size={20} className="text-white fill-white" />;
-      case 'zap':
-        return <Zap size={20} className="text-cyan-200 fill-cyan-200" />;
       case 'sparkles':
         return <Sparkles size={20} className="text-fuchsia-200" />;
-      case 'headphones':
-        return <Headphones size={20} className="text-amber-200" />;
-      case 'waves':
-        return <Waves size={20} className="text-orange-200" />;
-      case 'flame':
-        return <Flame size={20} className="text-pink-200 fill-pink-200" />;
       case 'history':
         return <History size={20} className="text-slate-200" />;
-      case 'radio':
-        return <Radio size={20} className="text-slate-200" />;
-      case 'disc':
-        return <Disc size={20} className="text-purple-200" />;
-      case 'music':
       default:
         return <Music size={20} className="text-white/90" />;
     }
   };
 
   return (
-    <div id="home-screen-view" className="flex-1 overflow-y-auto px-6 py-5 pb-20 relative select-none bg-transparent">
-      <section id="my-wave-hero-section" className="relative z-10 mb-8">
-        <div
-          onClick={handleOpenWaveView}
-          className="relative overflow-hidden rounded-2xl bg-white/70 hover:bg-white/80 dark:bg-[#0C0C10]/90 dark:hover:bg-[#111116] backdrop-blur-2xl border border-black/[0.07] hover:border-black/20 dark:border-white/10 dark:hover:border-white/20 p-5 sm:p-6 shadow-[0_4px_24px_rgba(0,0,0,0.04),inset_0_1px_1.5px_rgba(255,255,255,0.9)] dark:shadow-[0_8px_32px_rgba(0,0,0,0.5)] flex flex-col md:flex-row items-start md:items-center justify-between gap-5 group transition-all duration-200 cursor-pointer"
-        >
-          <div className="pointer-events-none absolute -top-16 -left-16 w-56 h-56 rounded-full bg-black/[0.02] dark:bg-white/[0.03] blur-3xl" />
-          <div className="pointer-events-none absolute -bottom-16 right-1/4 w-56 h-56 rounded-full bg-black/[0.015] dark:bg-white/[0.02] blur-3xl" />
+    <div
+      id="home-screen-view"
+      className="flex-1 overflow-y-auto px-6 py-5 pb-8 relative select-none bg-[#EEF2F7]/90 dark:bg-transparent"
+    >
+      <div className="w-full flex flex-col gap-5">
+        {/* 1. HERO CENTERPIECE: MY WAVE */}
+        <section id="my-wave-hero-section" className="relative z-10">
+          <div
+            onClick={handleOpenWaveView}
+            className="relative min-h-[192px] overflow-hidden rounded-3xl bg-white/95 hover:bg-white dark:bg-[#0C0D12] dark:hover:bg-[#11131B] border border-slate-200/90 hover:border-slate-300 dark:border-white/10 dark:hover:border-white/20 p-6 sm:p-7 shadow-[0_8px_28px_rgba(15,23,42,0.06),inset_0_1px_1.5px_rgba(255,255,255,0.95)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.55)] flex flex-col lg:flex-row items-start lg:items-center justify-between gap-5 group transition-colors duration-200 cursor-pointer"
+          >
+            {/* Layered CSS radial highlights (zero backdrop-filter GPU overhead) */}
+            <div
+              className="pointer-events-none absolute inset-0 opacity-95 dark:opacity-100"
+              style={{
+                backgroundImage:
+                  'radial-gradient(circle at 8% 20%, rgba(51, 125, 255, 0.16), transparent 44%), radial-gradient(circle at 88% 85%, rgba(168, 85, 247, 0.14), transparent 42%)',
+              }}
+            />
 
-          <div className="relative z-10 flex items-center gap-4 min-w-0 flex-1">
-            <div className="relative w-14 h-14 sm:w-16 sm:h-16 shrink-0 rounded-2xl bg-[#142347] text-white dark:bg-white dark:text-black flex items-center justify-center shadow-md dark:shadow-[0_4px_20px_rgba(255,255,255,0.15)] overflow-hidden transition-transform group-hover:scale-105">
-              <Waves size={30} />
-            </div>
+            <div className="relative z-10 flex items-start sm:items-center gap-4 sm:gap-5 min-w-0 flex-1">
+              <div className="relative w-16 h-16 sm:w-20 sm:h-20 shrink-0 rounded-2xl bg-[#142347] text-white dark:bg-white dark:text-black flex items-center justify-center shadow-lg dark:shadow-[0_6px_24px_rgba(255,255,255,0.18)] overflow-hidden transition-transform duration-200 group-hover:scale-[1.03]">
+                <Waves size={36} />
+              </div>
 
-            <div className="flex flex-col min-w-0 flex-1">
-              <div className="flex items-center gap-2 mb-1 flex-wrap">
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black tracking-wider uppercase bg-black/[0.05] text-[#142347] border border-black/10 dark:bg-white/10 dark:text-white/90 dark:border-white/10">
-                  {t.wave?.badge || 'Personal Stream'}
-                </span>
-                {favoriteArtists.length > 0 && (
-                  <div className="flex items-center gap-1.5">
-                    <div className="flex -space-x-1.5 overflow-hidden py-0.5">
-                      {favoriteArtists.slice(0, 3).map((artistName) => {
-                        const avatar = settingsStore.favoriteArtistAvatars?.[artistName];
-                        if (!avatar) return null;
-                        return (
-                          <img
-                            key={artistName}
-                            src={avatar}
-                            alt={artistName}
-                            referrerPolicy="no-referrer"
-                            className="inline-block h-4 w-4 rounded-full ring-1 ring-white dark:ring-black object-cover"
-                            loading="lazy"
-                          />
-                        );
-                      })}
-                    </div>
-                    <span className="text-[11px] text-[#64748B] dark:text-white/50 font-medium truncate">
+              <div className="flex flex-col min-w-0 flex-1">
+                <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black tracking-wider uppercase bg-[#142347]/[0.06] text-[#142347] border border-[#142347]/10 dark:bg-white/10 dark:text-white/90 dark:border-white/15">
+                    {t.wave?.badge || 'Personal Stream'}
+                  </span>
+                  {favoriteArtists.length > 0 && (
+                    <span className="text-[11px] text-[#64748B] dark:text-white/55 font-semibold truncate">
                       {favoriteArtists.length} {t.wave?.artistsCount || 'favorite artists'}
                     </span>
+                  )}
+                </div>
+
+                <h1 className="text-3xl sm:text-4xl font-black text-[#142347] dark:text-white tracking-tight leading-none truncate">
+                  {t.wave?.title || 'My Wave'}
+                </h1>
+
+                <p
+                  className="text-xs sm:text-sm text-[#475569] dark:text-white/70 max-w-3xl truncate mt-1.5"
+                  title={
+                    favoriteArtists.length > 0
+                      ? `${t.wave?.artistsPrefix || 'Based on: '}${favoriteArtists.join(', ')}`
+                      : (t.wave?.subtitle || 'Endless music flow tailored to your personal taste')
+                  }
+                >
+                  {favoriteArtists.length > 0
+                    ? `${t.wave?.artistsPrefix || 'Based on: '}${favoriteArtists.slice(0, 4).join(', ')}${favoriteArtists.length > 4 ? (t.wave?.andOthers || ' and others') : ''}`
+                    : (t.wave?.subtitle || 'Endless music flow tailored to your personal taste')}
+                </p>
+
+                {favoriteArtists.length > 0 && (
+                  <div className="flex items-center gap-1.5 mt-3 flex-wrap">
+                    {favoriteArtists.slice(0, 4).map((artistName) => {
+                      const avatar = favoriteArtistAvatars?.[artistName];
+                      return (
+                        <div
+                          key={artistName}
+                          className="inline-flex items-center gap-1.5 pl-1 pr-2.5 py-0.5 rounded-full bg-slate-100/90 dark:bg-white/[0.07] border border-slate-200/80 dark:border-white/10 max-w-[156px]"
+                        >
+                          {avatar ? (
+                            <CoverImage
+                              src={avatar}
+                              alt={artistName}
+                              tier="thumb"
+                              className="h-4 w-4 rounded-full object-cover shrink-0"
+                            />
+                          ) : (
+                            <span className="h-4 w-4 rounded-full bg-[#142347]/10 dark:bg-white/15 flex items-center justify-center shrink-0">
+                              <Music size={10} className="text-[#142347] dark:text-white/75" />
+                            </span>
+                          )}
+                          <span className="text-[11px] font-semibold text-[#142347] dark:text-white/85 truncate">
+                            {artistName}
+                          </span>
+                        </div>
+                      );
+                    })}
+                    {favoriteArtists.length > 4 && (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold text-[#64748B] dark:text-white/55 bg-slate-100/80 dark:bg-white/[0.05] border border-slate-200/70 dark:border-white/10">
+                        +{favoriteArtists.length - 4}
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
-
-              <h2 className="text-xl sm:text-2xl font-black text-[#142347] dark:text-white tracking-tight flex items-center gap-2 truncate">
-                {t.wave?.title || 'My Wave'}
-              </h2>
-
-              <p
-                className="text-xs sm:text-sm text-[#475569] dark:text-white/65 max-w-xl truncate mt-0.5"
-                title={
-                  favoriteArtists.length > 0
-                    ? `${t.wave?.artistsPrefix || 'Based on: '}${favoriteArtists.join(', ')}`
-                    : (t.wave?.subtitle || 'Endless music flow tailored to your personal taste')
-                }
-              >
-                {favoriteArtists.length > 0
-                  ? `${t.wave?.artistsPrefix || 'Based on: '}${favoriteArtists.slice(0, 4).join(', ')}${favoriteArtists.length > 4 ? (t.wave?.andOthers || ' and others') : ''}`
-                  : (t.wave?.subtitle || 'Endless music flow tailored to your personal taste')}
-              </p>
             </div>
-          </div>
 
-          <div className="relative z-10 flex items-center gap-2.5 w-full md:w-auto justify-end shrink-0">
-            {favoriteArtists.length > 0 && (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleRemixWave();
-                }}
-                disabled={isWaveLoading}
-                className="px-3.5 py-2 rounded-xl bg-black/[0.04] hover:bg-black/[0.08] text-[#142347] border border-black/10 dark:bg-white/10 dark:hover:bg-white/15 dark:text-white/90 dark:hover:text-white dark:border-white/10 text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95"
-                title={t.wave?.remixDesc || 'Remix My Wave with fresh tracks'}
-              >
-                <Shuffle size={14} className="text-slate-600 dark:text-white/70" />
-                <span>{t.wave?.remix || 'Remix'}</span>
-              </button>
-            )}
-
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                settingsStore.setIsOnboardingModalOpen(true);
-              }}
-              className="px-3.5 py-2 rounded-xl bg-black/[0.04] hover:bg-black/[0.08] text-[#142347] border border-black/10 dark:bg-white/10 dark:hover:bg-white/15 dark:text-white/90 dark:hover:text-white dark:border-white/10 text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95"
-              title={t.wave?.tune || 'Tune'}
-            >
-              <Sparkles size={14} className="text-slate-600 dark:text-white/70" />
-              <span>{t.wave?.tune || 'Tune'}</span>
-            </button>
-
-            <button
-              id="play-my-wave-btn"
-              onClick={handleWaveClick}
-              disabled={isWaveLoading}
-              className="h-10 sm:h-11 px-5 rounded-xl bg-[#142347] text-white hover:bg-[#101b38] dark:bg-white dark:text-black dark:hover:bg-white/90 active:scale-95 transition-all font-bold text-sm flex items-center gap-2 shadow-[0_4px_16px_rgba(20, 35, 71,0.2)] dark:shadow-[0_4px_20px_rgba(255,255,255,0.2)] cursor-pointer shrink-0"
-              title={t.wave?.listen || 'Listen'}
-            >
-              {isWaveLoading ? (
-                <Loader2 size={16} className="animate-spin text-white dark:text-black" />
-              ) : (
-                <Play size={16} className="fill-white text-white dark:fill-black dark:text-black translate-x-0.5" />
-              )}
-              <span>{t.wave?.listen || 'Listen'}</span>
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* 1. TOP QUICK-ACCESS GRID (8 items: 2 rows x 4 cols on desktop) */}
-      <section id="quick-access-section" className="relative z-10 mb-8">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-          {QUICK_ACCESS_ITEMS.map((item) => (
-            <div
-              key={item.id}
-              id={`quick-access-${item.id}`}
-              onClick={() => onSelectCollection(item, item.playlistId)}
-              className="group relative h-14 rounded-lg bg-white/45 dark:bg-white/[0.05] hover:bg-white/80 dark:hover:bg-white/[0.10] active:bg-white/90 dark:active:bg-white/[0.15] backdrop-blur-xl border border-white/85 dark:border-white/10 hover:border-white dark:hover:border-white/20 shadow-[0_2px_8px_rgba(0,0,0,0.04),inset_0_1px_1.5px_rgba(255,255,255,0.9)] dark:shadow-none hover:shadow-[0_6px_20px_rgba(0,0,0,0.08)] flex items-center overflow-hidden cursor-pointer transition-all duration-200"
-            >
-              <div
-                className="w-14 h-14 shrink-0 flex items-center justify-center shadow-inner relative overflow-hidden"
-                style={{
-                  background: `linear-gradient(135deg, ${item.gradientFrom}, ${item.gradientTo})`,
-                }}
-              >
-                <div className="absolute inset-0 bg-black/10 mix-blend-overlay" />
-                <div className="relative z-10">{renderQuickAccessIcon(item)}</div>
-              </div>
-
-              <span
-                className="flex-1 px-3 text-[13px] font-semibold text-[#142347] dark:text-white truncate group-hover:text-black dark:group-hover:text-white transition-colors tracking-tight"
-                title={getQuickAccessTitle(item)}
-              >
-                {getQuickAccessTitle(item)}
-              </span>
-
-              <div className="pr-3 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-200 shrink-0">
+            <div className="relative z-10 flex items-center gap-2.5 w-full lg:w-auto justify-end shrink-0">
+              {favoriteArtists.length > 0 && (
                 <button
-                  id={`play-qa-${item.id}`}
+                  type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (onPlayCollection) {
-                      onPlayCollection(item, item.playlistId);
-                    } else {
-                      onSelectCollection(item, item.playlistId);
-                    }
+                    handleRemixWave();
                   }}
-                  className="w-8 h-8 rounded-full bg-[#142347] text-white hover:bg-[#101b38] dark:bg-white dark:text-black dark:hover:bg-white/90 flex items-center justify-center border-0 shadow-none hover:scale-105 active:scale-95 transition-transform cursor-pointer"
-                  title={`Play ${getQuickAccessTitle(item)}`}
-                  aria-label={`Play ${getQuickAccessTitle(item)}`}
+                  disabled={isWaveLoading}
+                  className="h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-[#142347] border border-slate-200/90 dark:bg-white/10 dark:hover:bg-white/15 dark:text-white/90 dark:hover:text-white dark:border-white/15 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
+                  title={t.wave?.remixDesc || 'Remix My Wave with fresh tracks'}
                 >
-                  <Play size={13} className="fill-white text-white dark:fill-black dark:text-black" />
+                  <Shuffle size={14} className="text-slate-600 dark:text-white/75" />
+                  <span>{t.wave?.remix || 'Remix'}</span>
                 </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
+              )}
 
-      <section id="home-moods-section" className="relative z-10 mb-8">
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2">
-            <Compass size={18} className="text-slate-800 dark:text-white/70" />
-            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[#142347] dark:text-white">
-              {t.moods?.title || 'Moods & Genres'}
-            </h2>
-          </div>
-          <button
-            onClick={onShowAll}
-            className="text-xs font-bold text-[#64748B] dark:text-white/80 hover:text-[#142347] dark:hover:text-white px-3 py-1 rounded-full bg-white/50 dark:bg-white/[0.08] hover:bg-white/80 dark:hover:bg-white/[0.14] border border-white/80 dark:border-white/10 transition-all shadow-xs cursor-pointer"
-          >
-            {t.moods?.allMoods || 'All Moods & Genres'}
-          </button>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-4 gap-2">
-          {moodPills.slice(0, 8).map((pill) => (
-            <div
-              key={pill.id}
-              onClick={() => handlePlayMood(pill)}
-              className="group relative h-12 rounded-xl bg-white/60 dark:bg-[#1C1C1E]/80 hover:bg-white/85 dark:hover:bg-[#2C2C2E] border border-white/80 dark:border-white/10 hover:border-white dark:hover:border-white/20 transition-all duration-150 cursor-pointer flex items-center px-3 gap-3 overflow-hidden shadow-xs hover:shadow-md"
-            >
-              <div
-                className="w-1.5 h-6 rounded-full shrink-0 shadow-xs transition-transform group-hover:scale-y-110"
-                style={{ backgroundColor: pill.stripeColor }}
-              />
-              <span className="text-xs sm:text-sm font-semibold text-[#142347] dark:text-white/90 group-hover:text-black dark:group-hover:text-white truncate flex-1 min-w-0">
-                {pill.title}
-              </span>
-              <div className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
-                <div className="w-7 h-7 rounded-full bg-[#142347] text-white dark:bg-white dark:text-black flex items-center justify-center shadow-md hover:scale-105 active:scale-95 transition-transform">
-                  <Play size={11} className="fill-white dark:fill-black" />
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* 2. SECTION: RECOMMENDED STATIONS */}
-      <section id="recommended-stations-section" className="relative z-10 mb-9">
-        <div className="flex items-end justify-between mb-3">
-          <div>
-            <p className="text-xs font-semibold text-[#64748B] dark:text-white/70 tracking-wide mb-1">
-              {t.home.nonStopMusic}
-            </p>
-            <h2 className="text-xl font-bold tracking-tight text-[#142347] dark:text-white">
-              {t.home.recommendedStations}
-            </h2>
-          </div>
-          <button
-            id="show-all-stations-btn"
-            onClick={onShowAll}
-            className="text-xs font-bold text-[#64748B] dark:text-white/80 hover:text-[#142347] dark:hover:text-white px-3 py-1 rounded-full bg-white/50 dark:bg-white/[0.08] hover:bg-white/80 dark:hover:bg-white/[0.14] border border-white/80 dark:border-white/10 transition-all shadow-xs cursor-pointer"
-          >
-            {t.home.showAll}
-          </button>
-        </div>
-
-        {/* Recommended Stations Responsive Grid */}
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
-          {RECOMMENDED_STATIONS.map((station) => (
-            <div
-              key={station.id}
-              id={`station-card-${station.id}`}
-              onClick={() => onOpenStation(station)}
-              className="group flex flex-col p-3 rounded-2xl bg-white/50 dark:bg-white/[0.06] hover:bg-white/80 dark:hover:bg-white/[0.12] backdrop-blur-xl border border-white/80 dark:border-white/10 hover:border-white dark:hover:border-white/20 shadow-[0_4px_16px_rgba(0,0,0,0.04),inset_0_1px_1.5px_rgba(255,255,255,0.9)] dark:shadow-none hover:shadow-[0_12px_32px_rgba(0,0,0,0.12)] cursor-pointer transition-all duration-200 min-w-0"
-            >
-              {/* Authentic Spotify-style Radio Graphic Artwork */}
-              <div
-                className={`relative aspect-square w-full rounded-xl overflow-hidden shadow-md bg-gradient-to-br ${station.accentGradient} flex flex-col justify-between p-3 select-none`}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsOnboardingModalOpen(true);
+                }}
+                className="h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-[#142347] border border-slate-200/90 dark:bg-white/10 dark:hover:bg-white/15 dark:text-white/90 dark:hover:text-white dark:border-white/15 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
+                title={t.wave?.tune || 'Tune'}
               >
-                {/* Top Badge: Radio icon & "RADIO" */}
-                <div className="flex items-center justify-between z-10">
-                  <div className="flex items-center gap-1 opacity-90">
-                    <Radio size={13} className="text-white" />
-                  </div>
-                  <span className="text-[10px] font-black tracking-widest text-white/90 bg-black/35 px-1.5 py-0.5 rounded backdrop-blur-xs shrink-0">
-                    {station.badgeLabel}
-                  </span>
-                </div>
+                <Sparkles size={14} className="text-slate-600 dark:text-white/75" />
+                <span>{t.wave?.tune || 'Tune'}</span>
+              </button>
 
-                {/* Center / Split Graphic Texture */}
-                <div className="absolute inset-0 flex items-center justify-center opacity-30 pointer-events-none">
-                  <div className="w-24 h-24 rounded-full border border-white/30 flex items-center justify-center">
-                    <div className="w-16 h-16 rounded-full border border-white/40 flex items-center justify-center text-white/50 text-2xl font-black">
-                      {station.artistInitials}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Bottom Bold Station Title */}
-                <div className="relative z-10 pt-4 min-w-0">
-                  <span className="text-sm sm:text-base font-extrabold text-white tracking-tight leading-none block drop-shadow-md truncate">
-                    {station.title}
-                  </span>
-                </div>
-
-                {/* Hover Floating Play Button - MATCHED with bottom player */}
-                <div className="absolute bottom-3 right-3 opacity-0 group-hover:opacity-100 transition-opacity duration-200 z-20">
-                  <button
-                    id={`play-station-btn-${station.id}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onPlayStation(station);
-                    }}
-                    className="w-10 h-10 rounded-full bg-[#142347] text-white hover:bg-[#101b38] dark:bg-white dark:text-black dark:hover:bg-white/90 flex items-center justify-center border-0 shadow-none hover:scale-105 active:scale-95 transition-transform cursor-pointer"
-                    title={`${t.player.play} ${station.title}`}
-                  >
-                    <Play size={16} className="fill-white dark:fill-black" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Station Artists Subtitle */}
-              <div className="mt-2.5 px-0.5 min-w-0">
-                <p
-                  className="text-xs text-[#64748B] dark:text-white/60 group-hover:text-[#475569] dark:group-hover:text-white/80 leading-snug truncate transition-colors"
-                  title={
-                    station.artistsSummary.startsWith('With ')
-                      ? `${t.hero.withPrefix}${station.artistsSummary.slice(5)}`
-                      : station.artistsSummary
-                  }
-                >
-                  {station.artistsSummary.startsWith('With ')
-                    ? `${t.hero.withPrefix}${station.artistsSummary.slice(5)}`
-                    : station.artistsSummary}
-                </p>
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* 3. SECTION: MADE FOR YOU */}
-      <section id="made-for-you-section" className="relative z-10">
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="text-xl font-bold tracking-tight text-[#142347] dark:text-white">
-            {t.home.madeForYou}
-          </h2>
-          <button
-            id="show-all-made-for-you-btn"
-            onClick={onShowAll}
-            className="text-xs font-bold text-[#64748B] dark:text-white/80 hover:text-[#142347] dark:hover:text-white px-3 py-1 rounded-full bg-white/50 dark:bg-white/[0.08] hover:bg-white/80 dark:hover:bg-white/[0.14] border border-white/80 dark:border-white/10 transition-all shadow-xs cursor-pointer"
-          >
-            {t.home.showAll}
-          </button>
-        </div>
-
-        {/* Made For You Responsive Grid */}
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
-          {displayMixes.map((item) => (
-            <div
-              key={item.id}
-              id={`made-for-you-card-${item.id}`}
-              onClick={() => onOpenMix(item)}
-              className="group flex flex-col p-3 rounded-2xl bg-white/50 dark:bg-white/[0.06] hover:bg-white/80 dark:hover:bg-white/[0.12] backdrop-blur-xl border border-white/80 dark:border-white/10 hover:border-white dark:hover:border-white/20 shadow-[0_4px_16px_rgba(0,0,0,0.04),inset_0_1px_1.5px_rgba(255,255,255,0.9)] dark:shadow-none hover:shadow-[0_12px_32px_rgba(0,0,0,0.12)] cursor-pointer transition-all duration-200 min-w-0"
-            >
-              {/* Artwork Box */}
-              <div
-                className={`relative aspect-square w-full rounded-xl overflow-hidden shadow-md bg-gradient-to-br ${item.bgGradient} flex flex-col justify-between select-none`}
+              <button
+                id="play-my-wave-btn"
+                type="button"
+                onClick={handleWaveClick}
+                disabled={isWaveLoading}
+                className="h-11 sm:h-12 px-6 sm:px-7 rounded-2xl bg-[#142347] text-white hover:bg-[#101b38] dark:bg-white dark:text-black dark:hover:bg-white/90 active:scale-95 transition-all font-extrabold text-sm sm:text-base flex items-center gap-2 shadow-[0_6px_20px_rgba(20,35,71,0.22)] dark:shadow-[0_6px_24px_rgba(255,255,255,0.2)] cursor-pointer shrink-0"
+                title={t.wave?.listen || 'Listen'}
               >
-                {item.cardVariant === 'discover' ? (
-                  /* Discover Weekly Geometric Style */
-                  <div className="w-full h-full flex flex-col justify-between p-3 relative overflow-hidden bg-black">
-                    {/* Logo icon top */}
-                    <div className="flex items-center gap-1.5 z-10">
-                      <Sparkles size={14} className="text-cyan-400" />
-                    </div>
-
-                    {/* Geometric Gradient Ribbons */}
-                    <div className="absolute -right-6 -bottom-6 w-32 h-32 rounded-full bg-gradient-to-tr from-cyan-400 via-indigo-500 to-fuchsia-500 opacity-80 blur-lg pointer-events-none" />
-
-                    {/* Big Condensed Typography */}
-                    <div className="relative z-10 min-w-0">
-                      <span className="text-[17px] sm:text-[20px] font-black tracking-tight text-white leading-[0.95] block uppercase font-mono truncate">
-                        DISCOVER
-                        <br />
-                        WEEKLY
-                      </span>
-                    </div>
-                  </div>
+                {isWaveLoading ? (
+                  <Loader2 size={18} className="animate-spin text-white dark:text-black" />
                 ) : (
-                  /* Daily Mix Style with bottom banner & number badge */
-                  <div className="w-full h-full flex flex-col justify-between relative overflow-hidden">
-                    {/* Visual Art/Photo texture */}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-black/30" />
-                    <div className="p-2.5 relative z-10">
-                      <div className="w-5 h-5 rounded-full bg-white/20 flex items-center justify-center">
-                        <Music size={11} className="text-white" />
-                      </div>
-                    </div>
+                  <Play size={18} className="fill-white text-white dark:fill-black dark:text-black translate-x-0.5" />
+                )}
+                <span>{t.wave?.listen || 'Listen'}</span>
+              </button>
+            </div>
+          </div>
+        </section>
 
-                    {/* Bottom Pill Banner: "Daily Mix | 01" */}
-                    <div className="p-2 relative z-10 min-w-0">
-                      <div className="flex items-center gap-1 bg-black/60 backdrop-blur-md rounded-lg p-1.5 border border-white/10 min-w-0 overflow-hidden">
-                        <div
-                          className="px-1.5 py-0.5 rounded text-[9px] sm:text-[10px] font-black uppercase text-black shrink-0"
-                          style={{ backgroundColor: item.badgeColor }}
-                        >
-                          {t.home.dailyMix}
-                        </div>
-                        <span className="text-xs font-black text-white ml-auto pr-1 shrink-0">
-                          {item.mixNumber}
-                        </span>
+        {/* 2. QUICK ACCESS STRIP (3 system cards: Liked Songs, Discover Weekly, History) */}
+        <section id="quick-access-section" className="relative z-10">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            {quickAccessItems.map((item) => {
+              const title = getQuickAccessTitle(item);
+              const subtitle = getQuickAccessSubtitle(item);
+              const badge = getQuickAccessBadge(item);
+              return (
+                <div
+                  key={item.id}
+                  id={`quick-access-${item.id}`}
+                  onClick={() => onSelectCollection(item, item.playlistId)}
+                  className="group relative h-16 rounded-2xl bg-white/95 hover:bg-white dark:bg-[#171820] dark:hover:bg-[#20222C] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/20 shadow-[0_2px_10px_rgba(15,23,42,0.04)] hover:shadow-md flex items-center overflow-hidden cursor-pointer transition-colors duration-150"
+                >
+                  <div
+                    className="w-16 h-16 shrink-0 flex items-center justify-center relative overflow-hidden"
+                    style={{
+                      background: `linear-gradient(135deg, ${item.gradientFrom}, ${item.gradientTo})`,
+                    }}
+                  >
+                    <div className="relative z-10">{renderQuickAccessIcon(item)}</div>
+                  </div>
+
+                  <div className="flex-1 min-w-0 px-3.5">
+                    <div
+                      className="text-[13px] sm:text-sm font-bold text-[#142347] dark:text-white truncate group-hover:text-black dark:group-hover:text-white transition-colors tracking-tight"
+                      title={title}
+                    >
+                      {title}
+                    </div>
+                    {subtitle && (
+                      <div className="text-[11px] text-[#64748B] dark:text-white/50 truncate mt-0.5">
+                        {subtitle}
                       </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 pr-3 shrink-0">
+                    {badge && (
+                      <span className="hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600 dark:bg-white/[0.07] dark:text-white/60">
+                        {badge}
+                      </span>
+                    )}
+
+                    <div className="relative w-8 h-8 flex items-center justify-center">
+                      <ChevronRight
+                        size={16}
+                        className="text-slate-400 dark:text-white/40 transition-opacity duration-150 group-hover:opacity-0"
+                      />
+                      <button
+                        id={`play-qa-${item.id}`}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (onPlayCollection) {
+                            onPlayCollection(item, item.playlistId);
+                          } else {
+                            onSelectCollection(item, item.playlistId);
+                          }
+                        }}
+                        className="absolute inset-0 w-8 h-8 rounded-full bg-[#142347] text-white hover:bg-[#101b38] dark:bg-white dark:text-black dark:hover:bg-white/90 flex items-center justify-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:scale-105 active:scale-95 transition-all duration-150 cursor-pointer shadow-sm"
+                        title={`Play ${title}`}
+                        aria-label={`Play ${title}`}
+                      >
+                        <Play size={13} className="fill-white text-white dark:fill-black dark:text-black translate-x-0.5" />
+                      </button>
                     </div>
                   </div>
-                )}
-
-                {/* Hover Play Button - MATCHED with bottom player */}
-                <div className="absolute bottom-3 right-3 opacity-0 group-hover:opacity-100 transition-opacity duration-200 z-20">
-                  <button
-                    id={`play-mix-btn-${item.id}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onPlayMix(item);
-                    }}
-                    className="w-10 h-10 rounded-full bg-[#142347] text-white hover:bg-[#101b38] dark:bg-white dark:text-black dark:hover:bg-white/90 flex items-center justify-center border-0 shadow-none hover:scale-105 active:scale-95 transition-transform cursor-pointer"
-                    title={`${t.player.play} ${item.title}`}
-                  >
-                    <Play size={16} className="fill-white dark:fill-black" />
-                  </button>
                 </div>
-              </div>
+              );
+            })}
+          </div>
+        </section>
 
-              {/* Subtitle / Description */}
-              <div className="mt-2.5 px-0.5 min-w-0">
-                <p
-                  className="text-xs text-[#64748B] dark:text-white/60 group-hover:text-[#475569] dark:group-hover:text-white/80 leading-snug truncate transition-colors"
-                  title={
-                    item.subtitle.includes(' and more.')
-                      ? item.subtitle.replace(' and more.', ` ${t.hero.andMore}.`)
-                      : item.subtitle
-                  }
-                >
-                  {item.subtitle.includes(' and more.')
-                    ? item.subtitle.replace(' and more.', ` ${t.hero.andMore}.`)
-                    : item.subtitle}
-                </p>
-              </div>
+        {/* 3. TRENDING SCENES (4 rich cards in 1 row) */}
+        <section id="home-trending-scenes-section" className="relative z-10">
+          <div className="flex items-center justify-between mb-2.5">
+            <div className="flex items-center gap-2">
+              <h2 className="text-base sm:text-lg font-bold tracking-tight text-[#142347] dark:text-white">
+                Trending
+              </h2>
             </div>
-          ))}
-        </div>
-      </section>
+            <button
+              type="button"
+              onClick={onShowAll}
+              className="inline-flex items-center gap-1 text-xs font-bold text-[#64748B] dark:text-white/75 hover:text-[#142347] dark:hover:text-white px-2.5 py-1 rounded-full hover:bg-white/80 dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+            >
+              <span>{isRu ? 'Все сцены' : 'Explore all'}</span>
+              <ArrowRight size={13} />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+            {trendingScenes.map((scene) => (
+              <GenreSceneCard
+                key={scene.id}
+                title={scene.name}
+                description={scene.tagline}
+                tags={scene.tags}
+                accentColor={scene.accentColor}
+                isLoading={loadingSceneId === scene.id}
+                onClick={() => handleOpenSubgenreById(scene.id)}
+                onPlay={(e) => handlePlaySubgenre(scene, e)}
+                playTitle={`${isRu ? 'Включить' : 'Play'} ${scene.name}`}
+              />
+            ))}
+          </div>
+        </section>
+
+        {/* 4. COMPACT MOODS & GENRES (8 tiles = 4x2, zero orphan tiles) */}
+        <section id="home-moods-section" className="relative z-10">
+          <div className="flex items-center justify-between mb-2.5">
+            <div className="flex items-center gap-2">
+              <Compass size={18} className="text-slate-700 dark:text-white/75" />
+              <h2 className="text-base sm:text-lg font-bold tracking-tight text-[#142347] dark:text-white">
+                {t.moods?.title || 'Moods & Genres'}
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={onShowAll}
+              className="text-xs font-bold text-[#64748B] dark:text-white/80 hover:text-[#142347] dark:hover:text-white px-3 py-1 rounded-full bg-white/90 dark:bg-white/[0.08] hover:bg-white dark:hover:bg-white/[0.14] border border-slate-200/90 dark:border-white/10 transition-colors cursor-pointer shadow-xs"
+            >
+              {t.moods?.allMoods || 'All Moods & Genres'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {compactGenres.map((tile) => (
+              <button
+                key={tile.id}
+                type="button"
+                onClick={() => handleOpenSubgenreById(tile.id)}
+                className="group relative h-12 rounded-xl bg-white/95 hover:bg-white dark:bg-[#171820] dark:hover:bg-[#20222C] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/20 transition-colors duration-150 cursor-pointer flex items-center px-3 gap-2.5 overflow-hidden shadow-[0_2px_8px_rgba(15,23,42,0.03)] hover:shadow-sm text-left"
+              >
+                <div
+                  className="w-1.5 h-6 rounded-full shrink-0 transition-transform duration-150 group-hover:scale-y-110"
+                  style={{ backgroundColor: tile.accentColor }}
+                />
+                <div className="flex-1 min-w-0">
+                  <div className="text-xs sm:text-[13px] font-bold text-[#142347] dark:text-white/95 group-hover:text-black dark:group-hover:text-white truncate leading-tight">
+                    {tile.name}
+                  </div>
+                  <div className="text-[10px] font-medium text-[#64748B] dark:text-white/45 truncate leading-tight">
+                    {tile.category}
+                  </div>
+                </div>
+                <ChevronRight
+                  size={14}
+                  className="shrink-0 text-[#64748B] dark:text-white/40 opacity-0 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all"
+                />
+              </button>
+            ))}
+          </div>
+        </section>
+      </div>
     </div>
   );
 };

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { CoverImage } from './CoverImage';
 import { Play, Plus, Search, Check, User, ExternalLink, Sparkles, ListMusic, Loader2 } from 'lucide-react';
 import { useSearchStore } from '../store/searchStore';
 import { usePlayerStore } from '../store/playerStore';
@@ -18,8 +19,11 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
   onOpenArtist,
 }) => {
   const {
+    query,
     results,
     playlistResults,
+    playlistCard,
+    resolvedType,
     contentType,
     setContentType,
     artistCard,
@@ -27,6 +31,8 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
     hasSearched,
     sourceFilter,
     setSourceFilter,
+    filterMode,
+    setFilterMode,
   } = useSearchStore();
 
   const playTrack = usePlayerStore((state) => state.playTrack);
@@ -60,16 +66,30 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
 
   if (!isOpen) return null;
 
-  const currentQuery = useSearchStore.getState().query || '';
-  const isUrlQuery = /^https?:\/\//i.test(currentQuery.trim());
+  const currentQuery = (query || '').trim();
+  const isUrlQuery =
+    /^(https?:\/\/)?(www\.|m\.|on\.)?(music\.youtube\.com|youtube\.com|youtu\.be|soundcloud\.com|open\.spotify\.com)(?:\/|\?|$)/i.test(
+      currentQuery
+    );
   const hasEntities =
+    Boolean(playlistCard) ||
     (contentType === 'tracks' && (results.length > 0 || Boolean(artistCard))) ||
     (contentType === 'playlists' && playlistResults.length > 0);
 
-  // If resolving a URL or still searching without any ready entities, keep container hidden
-  // This completely eliminates the fleeting empty transparent overlay box on paste
-  if (isUrlQuery && !hasEntities) return null;
-  if (isSearching && !hasEntities) return null;
+  // Compact 1-row resolving pill when a music URL is pasted and not yet resolved
+  if (isUrlQuery && isSearching && !hasEntities) {
+    return (
+      <div
+        ref={overlayRef}
+        className="absolute top-16 left-4 right-4 md:left-64 md:right-64 z-50 flex justify-center pointer-events-none select-none"
+      >
+        <div className="pointer-events-auto inline-flex items-center gap-2.5 px-4 py-2.5 rounded-full bg-white dark:bg-[#0C0C10] border border-black/10 dark:border-white/15 shadow-[0_12px_32px_rgba(0,0,0,0.22)] text-xs font-bold text-[#142347] dark:text-white animate-in fade-in zoom-in-95 duration-150">
+          <Loader2 size={15} className="animate-spin text-[#142347] dark:text-white shrink-0" />
+          <span>Resolving link...</span>
+        </div>
+      </div>
+    );
+  }
 
   const resultToTrack = (result: SearchResult): Track => {
     return {
@@ -178,20 +198,65 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
     }
   };
 
+  const handleOpenResolvedPlaylist = async (playlist: SearchPlaylistResult) => {
+    if (results.length > 0) {
+      const tracks: Track[] = results.map((r, i) => ({
+        ...resultToTrack(r),
+        number: i + 1,
+        album: r.album || playlist.title,
+      }));
+      useLibraryStore.getState().setCustomPlaylistView(playlist.title, tracks, {
+        creator: playlist.creator,
+        artworkUrl: playlist.artworkUrl || tracks[0]?.artworkUrl,
+        songCount: tracks.length,
+        gradientFrom: playlist.source === 'YT' ? '#DC2626' : '#EA580C',
+        gradientTo: '#142347',
+        description: `${playlist.sourceLabel} • ${playlist.creator}`,
+      });
+      onClose();
+      return;
+    }
+    await handlePlaylistClick(playlist);
+  };
+
+  const handlePlayResolvedPlaylist = async (playlist: SearchPlaylistResult, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (results.length > 0) {
+      const tracks: Track[] = results.map((r, i) => ({
+        ...resultToTrack(r),
+        number: i + 1,
+        album: r.album || playlist.title,
+      }));
+      playTrack(tracks[0], tracks);
+      onClose();
+      return;
+    }
+    await handlePlaylistClick(playlist);
+  };
+
   const isEmpty =
     !isSearching &&
     hasSearched &&
+    !artistCard &&
+    !playlistCard &&
     ((contentType === 'tracks' && results.length === 0) ||
       (contentType === 'playlists' && playlistResults.length === 0));
 
   return (
     <div
       ref={overlayRef}
-      className="absolute top-16 left-4 right-4 md:left-64 md:right-64 z-50 max-h-[520px] overflow-y-auto rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.3)] p-3.5 bg-white/95 dark:bg-[#0C0C10]/95 backdrop-blur-3xl border border-white/90 dark:border-white/10 text-[#142347] dark:text-white animate-in fade-in zoom-in-95 duration-150 select-none custom-scrollbar"
+      className="absolute top-16 left-4 right-4 md:left-64 md:right-64 z-50 max-h-[520px] overflow-y-auto rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.3)] p-3.5 bg-white dark:bg-[#0C0C10] border border-black/10 dark:border-white/10 text-[#142347] dark:text-white animate-in fade-in zoom-in-95 duration-150 select-none custom-scrollbar"
     >
-      {/* Header with Type & Source Filters */}
+      {/* Subtle top loading bar when refreshing results while preserving list */}
+      {isSearching && hasEntities && (
+        <div className="h-0.5 w-full bg-black/[0.06] dark:bg-white/10 rounded-full overflow-hidden mb-2">
+          <div className="h-full w-1/3 bg-[#142347] dark:bg-white rounded-full animate-pulse" />
+        </div>
+      )}
+
+      {/* Header with Type, Source & Clean/Raw Filters */}
       <div className="flex items-center justify-between px-2.5 py-1.5 text-[11px] font-bold text-[#475569] dark:text-white/70 uppercase tracking-wider border-b border-black/[0.06] dark:border-white/[0.08] mb-2 gap-2 flex-wrap">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2 flex-wrap">
           {/* Content Type: Tracks vs Playlists */}
           <div className="inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/10 border border-black/[0.05] dark:border-white/10 text-[10px] font-bold">
             <button
@@ -216,11 +281,11 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
             </button>
           </div>
 
-          {/* Source Filter: MIXED, YT, SC */}
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/10 border border-black/[0.05] dark:border-white/10 text-[10px] font-bold lowercase">
+          {/* Source Filter: ALL, YT, SC */}
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/10 border border-black/[0.05] dark:border-white/10 text-[10px] font-bold">
             {(
               [
-                { id: 'ALL', label: 'MIXED' },
+                { id: 'ALL', label: 'ALL' },
                 { id: 'YT', label: 'YT' },
                 { id: 'SC', label: 'SC' },
               ] as const
@@ -238,21 +303,135 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
               </button>
             ))}
           </div>
+
+          {/* Clean / Raw Filter Mode */}
+          <div
+            className="inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/10 border border-black/[0.05] dark:border-white/10 text-[10px] font-bold"
+            title="Clean: prioritizes official releases & hides reuploads • Raw: unfiltered YT/SC results including slowed+reverb, nightcore & remixes"
+          >
+            {(
+              [
+                { id: 'clean', label: 'CLEAN' },
+                { id: 'raw', label: 'RAW' },
+              ] as const
+            ).map((mode) => (
+              <button
+                key={mode.id}
+                onClick={() => setFilterMode(mode.id)}
+                className={`px-2 py-0.5 rounded-md uppercase font-bold tracking-tight transition-all cursor-pointer ${
+                  filterMode === mode.id
+                    ? 'bg-[#142347] dark:bg-white text-white dark:text-black shadow-xs'
+                    : 'text-[#64748B] dark:text-white/70 hover:text-[#142347] dark:hover:text-white'
+                }`}
+              >
+                {mode.label}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <span className="text-[#142347] dark:text-white font-bold">
-          {contentType === 'tracks' ? `Tracks (${results.length})` : `Playlists (${playlistResults.length})`}
+        <span className="inline-flex items-center gap-1.5 text-[#142347] dark:text-white font-bold">
+          {isSearching && hasEntities && <Loader2 size={12} className="animate-spin opacity-75" />}
+          {resolvedType === 'playlist' && playlistCard
+            ? `Playlist (${playlistCard.songCount || results.length})`
+            : contentType === 'tracks'
+            ? `Tracks (${results.length})`
+            : `Playlists (${playlistResults.length})`}
         </span>
       </div>
 
-      {isSearching && (
-        <div className="flex flex-col items-center justify-center py-12 gap-3 text-[#334155] dark:text-white/70">
-          <div className="w-10 h-10 rounded-full bg-black/5 dark:bg-white/10 flex items-center justify-center text-[#142347] dark:text-white">
-            <span className="inline-block w-5 h-5 border-2 border-[#142347] dark:border-white border-t-transparent rounded-full animate-spin" />
+      {/* Compact immediate skeleton/spinner state on initial text search */}
+      {isSearching && !hasEntities && (
+        <div className="flex flex-col gap-2 py-2 px-1">
+          <div className="flex items-center gap-2 px-2 py-1 text-xs font-bold uppercase tracking-wider text-[#142347] dark:text-white">
+            <Loader2 size={14} className="animate-spin shrink-0" />
+            <span>
+              {contentType === 'playlists' ? 'Searching Playlists...' : 'Searching YouTube Music & SoundCloud...'}
+            </span>
           </div>
-          <p className="text-xs font-bold uppercase tracking-wider text-[#142347] dark:text-white">
-            {contentType === 'playlists' ? 'Searching Playlists...' : 'Searching YouTube Music & SoundCloud...'}
-          </p>
+          {[0, 1, 2, 3].map((idx) => (
+            <div
+              key={idx}
+              className="flex items-center justify-between p-2 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] animate-pulse"
+            >
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <div className="w-11 h-11 rounded-lg bg-black/10 dark:bg-white/10 shrink-0" />
+                <div className="flex flex-col gap-1.5 flex-1 min-w-0">
+                  <div className="h-3.5 w-44 max-w-[65%] rounded bg-black/10 dark:bg-white/10" />
+                  <div className="h-2.5 w-28 max-w-[45%] rounded bg-black/[0.07] dark:bg-white/[0.07]" />
+                </div>
+              </div>
+              <div className="h-3 w-8 rounded bg-black/10 dark:bg-white/10 ml-3 shrink-0" />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Resolved Direct Playlist Card */}
+      {playlistCard && (
+        <div
+          onClick={() => handleOpenResolvedPlaylist(playlistCard)}
+          className="mb-2.5 p-3 rounded-xl bg-black/[0.04] dark:bg-white/[0.06] border border-black/10 dark:border-white/10 flex items-center justify-between gap-3 hover:bg-black/[0.08] dark:hover:bg-white/[0.12] transition-all cursor-pointer group shadow-xs"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="relative w-14 h-14 rounded-lg overflow-hidden flex-shrink-0 bg-slate-900 border border-black/10 dark:border-white/15 shadow-md">
+              {playlistCard.artworkUrl ? (
+                <CoverImage
+                  src={playlistCard.artworkUrl}
+                  alt={playlistCard.title}
+                  tier="thumb"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center bg-[#142347] dark:bg-white text-white dark:text-black">
+                  <ListMusic size={22} />
+                </div>
+              )}
+              <span
+                className={`absolute top-1 right-1 px-1 py-0.2 rounded text-[9px] font-black text-white shadow-xs ${
+                  playlistCard.source === 'YT' ? 'bg-red-600' : 'bg-orange-500'
+                }`}
+              >
+                {playlistCard.source}
+              </span>
+            </div>
+            <div className="flex flex-col min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="font-bold text-sm text-[#142347] dark:text-white truncate">
+                  {playlistCard.title}
+                </span>
+                <span className="flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#142347] dark:bg-white text-white dark:text-black shrink-0">
+                  <ListMusic size={10} /> Playlist
+                </span>
+              </div>
+              <span className="text-xs text-[#334155] dark:text-white/80 font-semibold truncate mt-0.5">
+                {playlistCard.creator}
+                {typeof playlistCard.songCount === 'number' && playlistCard.songCount > 0
+                  ? ` • ${playlistCard.songCount} tracks`
+                  : ''}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-shrink-0">
+            <button
+              onClick={(e) => handlePlayResolvedPlaylist(playlistCard, e)}
+              className="flex items-center gap-1.5 text-xs font-bold px-3.5 py-1.5 rounded-full bg-[#142347] dark:bg-white text-white dark:text-black hover:opacity-90 shadow-xs transition-all cursor-pointer"
+            >
+              <Play size={12} fill="currentColor" />
+              <span>Play</span>
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                handleOpenResolvedPlaylist(playlistCard);
+              }}
+              className="flex items-center gap-1.5 text-xs font-bold px-3.5 py-1.5 rounded-full bg-white/80 dark:bg-white/20 hover:bg-white dark:hover:bg-white/30 text-[#142347] dark:text-white shadow-xs border border-black/10 dark:border-white/20 transition-all cursor-pointer"
+            >
+              <span>Open Playlist</span>
+              <ExternalLink size={12} />
+            </button>
+          </div>
         </div>
       )}
 
@@ -271,7 +450,7 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
       )}
 
       {/* Playlist Grid View */}
-      {!isSearching && contentType === 'playlists' && playlistResults.length > 0 && (
+      {contentType === 'playlists' && playlistResults.length > 0 && (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 p-1">
           {playlistResults.map((playlist) => {
             const isLoadingThis = loadingPlaylistId === playlist.id;
@@ -284,11 +463,11 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
                 {/* Artwork with source badge and hover play */}
                 <div className="relative aspect-square w-full rounded-lg overflow-hidden bg-slate-900 border border-black/5 dark:border-white/10 mb-2 shadow-xs">
                   {playlist.artworkUrl ? (
-                    <img
+                    <CoverImage
                       src={playlist.artworkUrl}
                       alt={playlist.title}
+                      tier="thumb"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      loading="lazy"
                     />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center bg-[#142347] dark:bg-white text-white dark:text-black">
@@ -342,7 +521,7 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
       )}
 
       {/* Tracks List View */}
-      {!isSearching && contentType === 'tracks' && results.length > 0 && (
+      {contentType === 'tracks' && (results.length > 0 || Boolean(artistCard)) && (
         <div className="flex flex-col gap-1">
           {/* Official Artist Card Banner */}
           {artistCard && (
@@ -353,11 +532,11 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
               <div className="flex items-center gap-3 min-w-0">
                 <div className="relative w-12 h-12 rounded-full overflow-hidden flex-shrink-0 bg-black/80 dark:bg-white/20 border-2 border-white/90 shadow-md">
                   {artistCard.avatarUrl ? (
-                    <img
+                    <CoverImage
                       src={artistCard.avatarUrl}
                       alt={artistCard.name}
+                      tier="thumb"
                       className="w-full h-full object-cover"
-                      referrerPolicy="no-referrer"
                     />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center text-white">
@@ -400,7 +579,7 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
                 {/* Artwork with specular highlight */}
                 <div className="relative w-12 h-12 flex-shrink-0 rounded-lg overflow-hidden bg-slate-900 border border-white/80 dark:border-white/10 shadow-xs">
                   {result.artworkUrl ? (
-                    <img src={result.artworkUrl} alt={result.title} className="w-full h-full object-cover" />
+                    <CoverImage src={result.artworkUrl} alt={result.title} tier="thumb" className="w-full h-full object-cover" />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center bg-[#142347] text-white/70">
                       <Play size={18} fill="currentColor" />

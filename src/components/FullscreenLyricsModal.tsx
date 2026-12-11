@@ -1,6 +1,9 @@
 import { LiquidWordLine } from './LiquidWordLine';
 import { useAudioReactive } from '../audio/useAudioReactive';
 import React, { useEffect, useState, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import { PlaybackProgressBar, formatPlaybackTime } from './PlaybackProgressBar';
+import { useLyricsSync, useLyricsAutoScroll } from '../hooks/useLyricsSync';
 import {
   X,
   Minimize2,
@@ -135,6 +138,46 @@ function generateRandomOrbs(trackKey: string, colors: ExtractedColors): AmbientO
   });
 }
 
+interface FullscreenLyricRowProps {
+  line: LrcLine;
+  isActive: boolean;
+  isPast: boolean;
+  isPlaying: boolean;
+  hasWordSync: boolean;
+  nextLineTime?: number;
+  activeLineRef: React.RefObject<HTMLDivElement | null>;
+  onSeek: (time: number) => void;
+}
+
+const FullscreenLyricRow = React.memo<FullscreenLyricRowProps>(
+  ({ line, isActive, isPast, isPlaying, hasWordSync, nextLineTime, activeLineRef, onSeek }) => (
+    <div
+      ref={isActive ? activeLineRef : undefined}
+      onClick={() => onSeek(line.time)}
+      className={`cursor-pointer transition-[transform,opacity] duration-200 rounded-2xl px-4 py-2 origin-left select-text leading-tight text-2xl sm:text-3xl md:text-4xl font-black ${
+        isActive
+          ? 'text-white scale-[1.04] opacity-100'
+          : isPast
+          ? 'text-white opacity-40 hover:opacity-80'
+          : 'text-white opacity-35 hover:opacity-80'
+      }`}
+      title={`Jump to ${formatPlaybackTime(line.time)}`}
+    >
+      <LiquidWordLine
+        line={line}
+        isActive={isActive}
+        isPlaying={isPlaying}
+        themeMode="dark"
+        hasWordSync={hasWordSync}
+        enableWordGlow={true}
+        nextLineTime={nextLineTime}
+      />
+    </div>
+  )
+);
+
+FullscreenLyricRow.displayName = 'FullscreenLyricRow';
+
 export const FullscreenLyricsModal: React.FC = () => {
   const isFullscreenLyrics = useLibraryStore((s) => s.isFullscreenLyrics);
   const toggleFullscreenLyrics = useLibraryStore((s) => s.toggleFullscreenLyrics);
@@ -143,8 +186,6 @@ export const FullscreenLyricsModal: React.FC = () => {
   const {
     activeTrack,
     isPlaying,
-    currentTime,
-    duration,
     volume,
     isMuted,
     isShuffle,
@@ -157,11 +198,33 @@ export const FullscreenLyricsModal: React.FC = () => {
     toggleMute,
     toggleShuffle,
     cycleRepeat,
-  } = usePlayerStore();
+  } = usePlayerStore(
+    useShallow((s) => ({
+      activeTrack: s.activeTrack,
+      isPlaying: s.isPlaying,
+      volume: s.volume,
+      isMuted: s.isMuted,
+      isShuffle: s.isShuffle,
+      repeatMode: s.repeatMode,
+      togglePlay: s.togglePlay,
+      nextTrack: s.nextTrack,
+      prevTrack: s.prevTrack,
+      seek: s.seek,
+      setVolume: s.setVolume,
+      toggleMute: s.toggleMute,
+      toggleShuffle: s.toggleShuffle,
+      cycleRepeat: s.cycleRepeat,
+    }))
+  );
 
   const [lyricsData, setLyricsData] = useState<LyricsResult | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
-  const [activeLineIndex, setActiveLineIndex] = useState<number>(-1);
+  const activeLineIndex = useLyricsSync({
+    enabled: Boolean(isFullscreenLyrics && lyricsData?.parsedLines && lyricsData.parsedLines.length > 0),
+    lines: lyricsData?.parsedLines,
+    isPlaying,
+    trackKey: activeTrack?.id,
+  });
   const [customSearch, setCustomSearch] = useState<string>('');
   const [extractedColors, setExtractedColors] = useState<ExtractedColors>(() =>
     getFallbackColors(activeTrack?.gradientFrom, activeTrack?.gradientTo)
@@ -259,7 +322,6 @@ export const FullscreenLyricsModal: React.FC = () => {
     let isMounted = true;
     setIsLoading(true);
     setLyricsData(null);
-    setActiveLineIndex(-1);
 
     getTrackLyrics(
       activeTrack.title,
@@ -278,54 +340,20 @@ export const FullscreenLyricsModal: React.FC = () => {
     };
   }, [isFullscreenLyrics, activeTrack?.id, activeTrack?.title]);
 
-  // Compute active lyric line based on current playback time
-  useEffect(() => {
-    if (!lyricsData?.parsedLines || lyricsData.parsedLines.length === 0) return;
+  const { resumeAutoScroll } = useLyricsAutoScroll({
+    containerRef: scrollContainerRef,
+    activeLineRef,
+    activeLineIndex,
+    enabled: Boolean(isFullscreenLyrics && lyricsData?.parsedLines?.length),
+  });
 
-    const lines = lyricsData.parsedLines;
-    let currentIdx = -1;
-
-    for (let i = 0; i < lines.length; i++) {
-      if (currentTime >= lines[i].time) {
-        currentIdx = i;
-      } else {
-        break;
-      }
-    }
-
-    if (currentIdx !== activeLineIndex) {
-      setActiveLineIndex(currentIdx);
-    }
-  }, [currentTime, lyricsData, activeLineIndex]);
-
-  // Smooth scroll active line into view (centered within lyrics container), never shifting the window
-  useEffect(() => {
-    if (document.hidden || !document.hasFocus()) return;
-    const lineEl = activeLineRef.current;
-    const containerEl = scrollContainerRef.current;
-    if (lineEl && containerEl) {
-      const containerRect = containerEl.getBoundingClientRect();
-      const lineRect = lineEl.getBoundingClientRect();
-      const relativeTop = lineRect.top - containerRect.top + containerEl.scrollTop;
-      const targetScroll = relativeTop - (containerEl.clientHeight / 2) + (lineEl.clientHeight / 2);
-
-      containerEl.scrollTo({
-        top: Math.max(0, targetScroll),
-        behavior: 'smooth',
-      });
-
-      // Pin root window and document body so browser never shifts outer viewport
-      if (window.scrollY !== 0 || window.scrollX !== 0) {
-        window.scrollTo(0, 0);
-      }
-      if (document.documentElement && document.documentElement.scrollTop !== 0) {
-        document.documentElement.scrollTop = 0;
-      }
-      if (document.body && document.body.scrollTop !== 0) {
-        document.body.scrollTop = 0;
-      }
-    }
-  }, [activeLineIndex]);
+  const handleLyricLineClick = React.useCallback(
+    (time: number) => {
+      resumeAutoScroll();
+      seek(time);
+    },
+    [resumeAutoScroll, seek]
+  );
 
   // Handle ESC key to exit fullscreen lyrics and reset any window offset
   useEffect(() => {
@@ -351,23 +379,6 @@ export const FullscreenLyricsModal: React.FC = () => {
   }, [isFullscreenLyrics, setFullscreenLyrics]);
 
   if (!isFullscreenLyrics) return null;
-
-  const formatTime = (secs: number) => {
-    if (!Number.isFinite(secs) || secs < 0 || isNaN(secs)) return '0:00';
-    const mins = Math.floor(secs / 60);
-    const remainder = Math.floor(secs % 60);
-    return `${mins}:${remainder < 10 ? '0' : ''}${remainder}`;
-  };
-
-  const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : (activeTrack?.durationSec || 0);
-  const progressPercent = safeDuration > 0 ? Math.min(100, Math.max(0, (currentTime / safeDuration) / 0.01)) : 0;
-
-  const handleScrub = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const newProgress = parseFloat(e.target.value);
-    if (Number.isFinite(newProgress) && safeDuration > 0) {
-      seek((newProgress / 100) / (1 / safeDuration));
-    }
-  };
 
   const handleVolumeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = parseFloat(e.target.value);
@@ -425,10 +436,6 @@ export const FullscreenLyricsModal: React.FC = () => {
     });
   };
 
-  const remainingSec = safeDuration > 0 ? safeDuration - currentTime : 999;
-  const isNearEnd = safeDuration > 5 && remainingSec >= 0 && remainingSec <= 3.5;
-  const endTrackFactor = isNearEnd ? Math.max(0, Math.min(1, remainingSec / 3.5)) : 1;
-
   return (
     <div
       id="fullscreen-lyrics-overlay"
@@ -437,7 +444,6 @@ export const FullscreenLyricsModal: React.FC = () => {
       <div
         ref={ambientOrbsRef}
         className="pointer-events-none absolute inset-0 overflow-hidden z-0 transition-opacity duration-700 ease-out"
-        style={{ opacity: endTrackFactor }}
       >
         {prevOrbs && (
           <div
@@ -477,7 +483,6 @@ export const FullscreenLyricsModal: React.FC = () => {
                   height: `${orb.sizePx}px`,
                   background: `radial-gradient(circle, ${orb.color} 0%, transparent 70%)`,
                   opacity: orb.opacity,
-                  willChange: 'transform',
                 }}
               />
             ))}
@@ -485,7 +490,7 @@ export const FullscreenLyricsModal: React.FC = () => {
         )}
       </div>
 
-      <header className="relative z-20 h-20 px-8 flex items-center justify-between border-b border-white/10 bg-black/20 backdrop-blur-md shrink-0">
+      <header className="relative z-20 h-20 px-8 flex items-center justify-between border-b border-white/10 bg-black/55 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <span className="text-base font-semibold tracking-wide text-white/80 select-none">
             Otofy Lyrics
@@ -549,31 +554,20 @@ export const FullscreenLyricsModal: React.FC = () => {
           </div>
         ) : lyricsData?.parsedLines && lyricsData.parsedLines.length > 0 ? (
           <div className="max-w-4xl mx-auto space-y-5 sm:space-y-7 md:space-y-8 py-20">
-            {lyricsData.parsedLines.map((line: LrcLine, idx: number) => {
+            {lyricsData.parsedLines.map((line: LrcLine, idx: number, lines: LrcLine[]) => {
               const isActive = idx === activeLineIndex;
-              const isPast = idx < activeLineIndex;
-
               return (
-                <div
+                <FullscreenLyricRow
                   key={idx}
-                  ref={isActive ? activeLineRef : null}
-                  onClick={() => seek(line.time)}
-                  className={`cursor-pointer transition-all duration-300 rounded-2xl px-4 py-2 origin-left select-text leading-tight ${
-                    isActive
-                      ? 'text-white font-black text-2xl sm:text-3xl md:text-4xl lg:text-5xl text-shadow-sm'
-                      : isPast
-                      ? 'text-white/40 hover:text-white/80 font-bold text-xl sm:text-2xl md:text-3xl lg:text-4xl'
-                      : 'text-white/35 hover:text-white/80 font-bold text-xl sm:text-2xl md:text-3xl lg:text-4xl'
-                  }`}
-                  title={`Jump to ${formatTime(line.time)}`}
-                >
-                  <LiquidWordLine
-                    line={line}
-                    isActive={isActive}
-                    themeMode="dark"
-                    hasWordSync={Boolean(lyricsData?.hasWordSync)}
-                  />
-                </div>
+                  line={line}
+                  isActive={isActive}
+                  isPast={idx < activeLineIndex}
+                  isPlaying={isActive ? isPlaying : false}
+                  hasWordSync={Boolean(lyricsData?.hasWordSync)}
+                  nextLineTime={lines[idx + 1]?.time}
+                  activeLineRef={activeLineRef}
+                  onSeek={handleLyricLineClick}
+                />
               );
             })}
           </div>
@@ -616,7 +610,7 @@ export const FullscreenLyricsModal: React.FC = () => {
         )}
       </main>
 
-      <footer className="relative z-20 h-24 px-8 flex items-center justify-between border-t border-white/10 bg-black/40 backdrop-blur-xl shrink-0 gap-6">
+      <footer className="relative z-20 h-24 px-8 flex items-center justify-between border-t border-white/10 bg-black/70 shrink-0 gap-6">
         <div className="flex items-center gap-3.5 w-1/4 min-w-[200px]">
           {activeTrack && (
             <PlaceholderArtwork
@@ -695,28 +689,7 @@ export const FullscreenLyricsModal: React.FC = () => {
             </button>
           </div>
 
-          <div className="w-full flex items-center gap-3 text-xs text-white/50 font-mono">
-            <span className="w-10 text-right tabular-nums">{formatTime(currentTime)}</span>
-            <div className="relative flex-1 flex items-center group h-6 cursor-pointer">
-              <div className="w-full h-1 bg-white/20 rounded-full overflow-hidden group-hover:h-1.5 transition-all">
-                <div
-                  className="h-full bg-white rounded-full transition-[width] duration-75"
-                  style={{ width: `${progressPercent}%` }}
-                />
-              </div>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="0.1"
-                value={progressPercent}
-                onChange={handleScrub}
-                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-                title="Seek"
-              />
-            </div>
-            <span className="w-10 tabular-nums">{formatTime(safeDuration)}</span>
-          </div>
+          <PlaybackProgressBar variant="fullscreen" />
         </div>
 
         <div className="flex items-center justify-end gap-3 w-1/4 min-w-[200px] text-white/70">

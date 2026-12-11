@@ -7,6 +7,7 @@ interface Deck {
   source: MediaElementAudioSourceNode | null;
   gain: GainNode | null;
   hls: Hls | null;
+  isUnloading: boolean;
 }
 
 const STORAGE_KEY_VOLUME = 'otofy_saved_volume';
@@ -67,7 +68,8 @@ export class AudioEngine {
 
   private masterGainNode: GainNode | null = null;
   private analyserNode: AnalyserNode | null = null;
-  private visualizerFreqData: Uint8Array | null = null;
+  private visualizerFreqData: Uint8Array<ArrayBuffer> | null = null;
+  private energyFreqData: Uint8Array<ArrayBuffer> | null = null;
   private limiterNode: DynamicsCompressorNode | null = null;
   private eqFilters: BiquadFilterNode[] = [];
   private isInitialized = false;
@@ -75,6 +77,9 @@ export class AudioEngine {
   private currentVolume = getInitialSavedVolume();
   private isMuted = false;
   private currentDeviceId = 'default';
+  private crossfadeCleanupTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeCrossfadeToken = 0;
+  private idleSuspendTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
     this.deckA = {
@@ -83,6 +88,7 @@ export class AudioEngine {
       source: null,
       gain: null,
       hls: null,
+      isUnloading: false,
     };
     this.deckB = {
       id: 'B',
@@ -90,6 +96,7 @@ export class AudioEngine {
       source: null,
       gain: null,
       hls: null,
+      isUnloading: false,
     };
 
     this.configureAudioElement(this.deckA.audio);
@@ -101,39 +108,100 @@ export class AudioEngine {
     return url.includes('.m3u8') || url.includes('/stream/hls') || url.includes('application/x-mpegURL');
   }
 
-  private attachTrackToDeck(deck: Deck, url: string): void {
+  private destroyHlsInstance(deck: Deck): void {
     if (deck.hls) {
       try {
+        deck.hls.stopLoad();
+        deck.hls.detachMedia();
         deck.hls.destroy();
       } catch {}
       deck.hls = null;
     }
+  }
+
+  private clearCrossfadeTimer(): void {
+    this.activeCrossfadeToken++;
+    if (this.crossfadeCleanupTimer) {
+      clearTimeout(this.crossfadeCleanupTimer);
+      this.crossfadeCleanupTimer = null;
+    }
+  }
+
+  private cancelIdleSuspend(): void {
+    if (this.idleSuspendTimer) {
+      clearTimeout(this.idleSuspendTimer);
+      this.idleSuspendTimer = null;
+    }
+  }
+
+  private scheduleIdleSuspend(): void {
+    this.cancelIdleSuspend();
+    this.idleSuspendTimer = setTimeout(() => {
+      if (
+        this.ctx &&
+        this.ctx.state === 'running' &&
+        this.deckA.audio.paused &&
+        this.deckB.audio.paused &&
+        !this.crossfadeCleanupTimer
+      ) {
+        this.ctx.suspend().catch(() => {});
+      }
+    }, 25000);
+  }
+
+  public isElementUnloading(el: EventTarget | null): boolean {
+    if (el === this.deckA.audio) return this.deckA.isUnloading || (!this.deckA.hls && !this.deckA.audio.getAttribute('src'));
+    if (el === this.deckB.audio) return this.deckB.isUnloading || (!this.deckB.hls && !this.deckB.audio.getAttribute('src'));
+    return false;
+  }
+
+  private attachTrackToDeck(deck: Deck, url: string): void {
+    deck.isUnloading = false;
+    this.destroyHlsInstance(deck);
 
     if (this.isHlsUrl(url) && Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
-        backBufferLength: 90,
-        maxBufferLength: 30,
-        maxMaxBufferLength: 60,
+        backBufferLength: 10,
+        maxBufferLength: 20,
+        maxMaxBufferLength: 30,
+      });
+
+      let networkRetries = 0;
+      let mediaRetries = 0;
+
+      hls.on(Hls.Events.FRAG_LOADED, () => {
+        networkRetries = 0;
+        mediaRetries = 0;
       });
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (deck.hls !== hls || deck.isUnloading) return;
         if (data.fatal) {
           switch (data.type) {
             case Hls.ErrorTypes.NETWORK_ERROR:
-              console.warn(`[AudioEngine] Recovering from HLS network error on Deck ${deck.id}...`);
-              hls.startLoad();
+              if (networkRetries < 2) {
+                networkRetries++;
+                console.warn(`[AudioEngine] Recovering from HLS network error (${networkRetries}/2) on Deck ${deck.id}...`);
+                hls.startLoad();
+              } else {
+                this.destroyHlsInstance(deck);
+                deck.audio.dispatchEvent(new Event('error'));
+              }
               break;
             case Hls.ErrorTypes.MEDIA_ERROR:
-              console.warn(`[AudioEngine] Recovering from HLS media error on Deck ${deck.id}...`);
-              hls.recoverMediaError();
+              if (mediaRetries < 1) {
+                mediaRetries++;
+                console.warn(`[AudioEngine] Recovering from HLS media error on Deck ${deck.id}...`);
+                hls.recoverMediaError();
+              } else {
+                this.destroyHlsInstance(deck);
+                deck.audio.dispatchEvent(new Event('error'));
+              }
               break;
             default:
-              try {
-                hls.destroy();
-              } catch {}
-              deck.hls = null;
+              this.destroyHlsInstance(deck);
               deck.audio.dispatchEvent(new Event('error'));
               break;
           }
@@ -150,15 +218,16 @@ export class AudioEngine {
   }
 
   private stopAndUnloadDeck(deck: Deck): void {
-    if (deck.hls) {
-      try {
-        deck.hls.destroy();
-      } catch {}
-      deck.hls = null;
-    }
-    deck.audio.pause();
+    deck.isUnloading = true;
+    this.destroyHlsInstance(deck);
+    try {
+      deck.audio.pause();
+    } catch {}
     deck.audio.removeAttribute('src');
     deck.audio.load();
+    queueMicrotask(() => {
+      deck.isUnloading = false;
+    });
   }
 
   private configureAudioElement(el: HTMLAudioElement): void {
@@ -266,14 +335,18 @@ export class AudioEngine {
       return filter;
     });
 
-    // 5. Initialize Deck A
-    this.deckA.source = ctx.createMediaElementSource(this.deckA.audio);
+    // 5. Initialize Deck A (guard against duplicate MediaElementAudioSourceNode creation)
+    if (!this.deckA.source) {
+      this.deckA.source = ctx.createMediaElementSource(this.deckA.audio);
+    }
     this.deckA.gain = ctx.createGain();
     this.deckA.gain.gain.value = 1.0;
     this.deckA.source.connect(this.deckA.gain);
 
     // 6. Initialize Deck B
-    this.deckB.source = ctx.createMediaElementSource(this.deckB.audio);
+    if (!this.deckB.source) {
+      this.deckB.source = ctx.createMediaElementSource(this.deckB.audio);
+    }
     this.deckB.gain = ctx.createGain();
     this.deckB.gain.gain.value = 0.0;
     this.deckB.source.connect(this.deckB.gain);
@@ -301,35 +374,71 @@ export class AudioEngine {
   }
 
   async loadTrack(url: string): Promise<void> {
+    this.cancelIdleSuspend();
+    this.clearCrossfadeTimer();
     await this.initialize();
+    const ctx = this.ensureContext();
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+
     const active = this.activeDeckId === 'A' ? this.deckA : this.deckB;
     const inactive = this.activeDeckId === 'A' ? this.deckB : this.deckA;
 
     // Reset gain ramps
-    if (this.ctx && active.gain && inactive.gain) {
-      active.gain.gain.cancelScheduledValues(this.ctx.currentTime);
-      active.gain.gain.setValueAtTime(1.0, this.ctx.currentTime);
-      inactive.gain.gain.cancelScheduledValues(this.ctx.currentTime);
-      inactive.gain.gain.setValueAtTime(0.0, this.ctx.currentTime);
+    if (active.gain && inactive.gain) {
+      active.gain.gain.cancelScheduledValues(ctx.currentTime);
+      active.gain.gain.setValueAtTime(1.0, ctx.currentTime);
+      inactive.gain.gain.cancelScheduledValues(ctx.currentTime);
+      inactive.gain.gain.setValueAtTime(0.0, ctx.currentTime);
     }
 
-    // Stop and cleanly unload inactive deck
+    // Stop and cleanly unload inactive deck, and pause active before swap
     this.stopAndUnloadDeck(inactive);
+    try {
+      active.audio.pause();
+    } catch {}
 
     // Attach to active deck (whether HLS SoundCloud or direct YouTube/local)
     this.attachTrackToDeck(active, url);
   }
 
   async play(): Promise<void> {
+    this.cancelIdleSuspend();
     await this.initialize();
     const ctx = this.ensureContext();
     if (ctx.state === 'suspended') await ctx.resume();
+
+    // Ensure active deck gain is never stuck at 0 when no crossfade is active
+    const active = this.activeDeckId === 'A' ? this.deckA : this.deckB;
+    if (!this.crossfadeCleanupTimer && active.gain && active.gain.gain.value < 0.99) {
+      active.gain.gain.cancelScheduledValues(ctx.currentTime);
+      active.gain.gain.setValueAtTime(1.0, ctx.currentTime);
+    }
+
     await this.activeAudioElement.play();
   }
 
   pause(): void {
+    if (this.crossfadeCleanupTimer) {
+      this.clearCrossfadeTimer();
+      const active = this.activeDeckId === 'A' ? this.deckA : this.deckB;
+      const inactive = this.activeDeckId === 'A' ? this.deckB : this.deckA;
+      this.stopAndUnloadDeck(inactive);
+      if (this.ctx) {
+        if (active.gain) {
+          active.gain.gain.cancelScheduledValues(this.ctx.currentTime);
+          active.gain.gain.setValueAtTime(1.0, this.ctx.currentTime);
+        }
+        if (inactive.gain) {
+          inactive.gain.gain.cancelScheduledValues(this.ctx.currentTime);
+          inactive.gain.gain.setValueAtTime(0.0, this.ctx.currentTime);
+        }
+      }
+    }
     this.deckA.audio.pause();
     this.deckB.audio.pause();
+    this.scheduleIdleSuspend();
   }
 
   async togglePlay(): Promise<void> {
@@ -381,9 +490,15 @@ export class AudioEngine {
    * Smoothly crossfades from current active deck to the incoming deck over durationSec.
    */
   async crossfadeTo(nextTrackUrl: string, durationSec: number): Promise<void> {
+    this.cancelIdleSuspend();
+    this.clearCrossfadeTimer();
+    const token = this.activeCrossfadeToken;
+
     await this.initialize();
     const ctx = this.ensureContext();
     if (ctx.state === 'suspended') await ctx.resume();
+
+    if (token !== this.activeCrossfadeToken) return;
 
     const isCurrentA = this.activeDeckId === 'A';
     const outgoing = isCurrentA ? this.deckA : this.deckB;
@@ -401,9 +516,17 @@ export class AudioEngine {
     incoming.audio.currentTime = 0;
     try {
       await incoming.audio.play();
-    } catch (err) {
-      console.warn('[AudioEngine] Incoming deck failed to play in crossfade:', err);
+    } catch (err: any) {
+      if (token !== this.activeCrossfadeToken) return;
+      this.stopAndUnloadDeck(incoming);
+      if (incoming.gain) {
+        incoming.gain.gain.cancelScheduledValues(ctx.currentTime);
+        incoming.gain.gain.setValueAtTime(0.0, ctx.currentTime);
+      }
+      throw err;
     }
+
+    if (token !== this.activeCrossfadeToken) return;
 
     // 2. Perform smooth linear gain crossfade
     const now = ctx.currentTime;
@@ -414,6 +537,8 @@ export class AudioEngine {
     }
 
     if (incoming.gain) {
+      incoming.gain.gain.cancelScheduledValues(now);
+      incoming.gain.gain.setValueAtTime(0.0001, now);
       incoming.gain.gain.linearRampToValueAtTime(1.0, now + duration);
     }
 
@@ -421,7 +546,9 @@ export class AudioEngine {
     this.activeDeckId = isCurrentA ? 'B' : 'A';
 
     // 4. Cleanup outgoing deck after transition completes
-    setTimeout(() => {
+    this.crossfadeCleanupTimer = setTimeout(() => {
+      this.crossfadeCleanupTimer = null;
+      if (token !== this.activeCrossfadeToken) return;
       this.stopAndUnloadDeck(outgoing);
       if (this.ctx && outgoing.gain) {
         outgoing.gain.gain.cancelScheduledValues(this.ctx.currentTime);
@@ -547,12 +674,14 @@ export class AudioEngine {
     });
   }
 
-  // Analyser data for visualizations
+  // Analyser data for visualizations (reuses pre-allocated buffer to avoid GC pressure)
   getFrequencyData(): Uint8Array {
     if (!this.analyserNode) return new Uint8Array(0);
-    const data = new Uint8Array(this.analyserNode.frequencyBinCount);
-    this.analyserNode.getByteFrequencyData(data);
-    return data;
+    if (!this.visualizerFreqData || this.visualizerFreqData.length !== this.analyserNode.frequencyBinCount) {
+      this.visualizerFreqData = new Uint8Array(this.analyserNode.frequencyBinCount);
+    }
+    this.analyserNode.getByteFrequencyData(this.visualizerFreqData);
+    return this.visualizerFreqData;
   }
 
   getTimeDomainData(): Uint8Array {
@@ -566,12 +695,15 @@ export class AudioEngine {
     return !this.activeAudioElement.paused && !this.activeAudioElement.ended && this.activeAudioElement.readyState > 1;
   }
 
-  // Multi-band audio energy analysis for dynamic living ambient background
+  // Multi-band audio energy analysis for dynamic living ambient background (zero-allocation)
   getAudioEnergy(): { bass: number; mid: number; high: number; overall: number } {
     if (!this.analyserNode || this.activeAudioElement.paused) {
       return { bass: 0, mid: 0, high: 0, overall: 0 };
     }
-    const data = new Uint8Array(16);
+    if (!this.energyFreqData) {
+      this.energyFreqData = new Uint8Array(16);
+    }
+    const data = this.energyFreqData;
     this.analyserNode.getByteFrequencyData(data);
 
     // Sub-bass & kick (bins 0, 1: 0-680Hz)
@@ -739,6 +871,8 @@ export class AudioEngine {
   }
 
   destroy(): void {
+    this.cancelIdleSuspend();
+    this.clearCrossfadeTimer();
     this.stopAndUnloadDeck(this.deckA);
     this.stopAndUnloadDeck(this.deckB);
     if (this.ctx && this.ctx.state !== 'closed') {
@@ -753,6 +887,7 @@ export class AudioEngine {
     this.masterGainNode = null;
     this.analyserNode = null;
     this.visualizerFreqData = null;
+    this.energyFreqData = null;
     this.limiterNode = null;
     this.ctx = null;
   }

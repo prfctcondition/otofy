@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   Play,
   Pause,
@@ -252,7 +253,7 @@ const TrackRow = React.memo<TrackRowProps>(({
       onClick={(e) => onRowClick(e, track, index)}
       onDoubleClick={() => onDoubleClick(track)}
       onContextMenu={(e) => onOpenContextMenu(e, track)}
-      className={`group grid grid-cols-[36px_minmax(0,1fr)_120px] md:grid-cols-[36px_minmax(0,1fr)_minmax(120px,220px)_120px] lg:grid-cols-[36px_minmax(0,4fr)_minmax(140px,2.5fr)_140px_130px] items-center gap-3 px-3 py-2 rounded-xl text-xs transition-colors duration-100 relative border select-none ${
+      className={`group grid grid-cols-[36px_minmax(0,1fr)_120px] md:grid-cols-[36px_minmax(0,1fr)_minmax(120px,220px)_120px] lg:grid-cols-[36px_minmax(0,4fr)_minmax(140px,2.5fr)_140px_130px] items-center gap-3 px-3 h-[58px] rounded-xl text-xs transition-colors duration-100 relative border select-none ${
         isReorderable ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
       } ${
         isDragged ? 'opacity-40 scale-[0.99] border-dashed border-[#142347]/40 bg-[#142347]/5 dark:border-white/40 dark:bg-white/5' : ''
@@ -568,6 +569,10 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
   const isReorderable = Boolean((isUserPlaylist(activePlaylist) || activePlaylist?.id === 'view-my-wave') && tracklistSortBy === 'custom' && !isLoading);
 
   const tableRef = useRef<HTMLDivElement>(null);
+  const listContainerRef = useRef<HTMLDivElement>(null);
+  const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
+  const [scrollMargin, setScrollMargin] = useState<number>(0);
+
   const isDraggingRef = useRef<boolean>(false);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [draggedTrackIds, setDraggedTrackIds] = useState<Set<string>>(new Set());
@@ -600,7 +605,49 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
   selectedTrackIdsRef.current = selectedTrackIds;
 
   const [lastSelectedId, setLastSelectedId] = useState<string | null>(null);
+  const lastSelectedIdRef = useRef<string | null>(null);
+  lastSelectedIdRef.current = lastSelectedId;
   const [conflictTrack, setConflictTrack] = useState<Track | null>(null);
+
+  const selectedPlaylistIdRef = useRef(selectedPlaylistId);
+  selectedPlaylistIdRef.current = selectedPlaylistId;
+  const isReorderableRef = useRef(isReorderable);
+  isReorderableRef.current = isReorderable;
+  const onTrackSelectRef = useRef(onTrackSelect);
+  onTrackSelectRef.current = onTrackSelect;
+
+  useLayoutEffect(() => {
+    const scrollEl =
+      (tableRef.current?.closest('.overflow-y-auto') as HTMLElement | null) ||
+      (document.querySelector('.overflow-y-auto') as HTMLElement | null);
+    setScrollElement(scrollEl);
+
+    const updateMargin = () => {
+      const listEl = listContainerRef.current;
+      if (!scrollEl || !listEl) return;
+      const scrollRect = scrollEl.getBoundingClientRect();
+      const listRect = listEl.getBoundingClientRect();
+      const nextMargin = Math.max(0, Math.round(listRect.top - scrollRect.top + scrollEl.scrollTop));
+      setScrollMargin((prev) => (prev === nextMargin ? prev : nextMargin));
+    };
+
+    updateMargin();
+
+    if (!scrollEl || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(updateMargin);
+    const headerSibling = tableRef.current?.previousElementSibling as HTMLElement | null;
+    if (headerSibling) ro.observe(headerSibling);
+    if (tableRef.current) ro.observe(tableRef.current);
+    return () => ro.disconnect();
+  }, [tracks.length, isLoading, isArtist, isAlbum, selectedPlaylistId]);
+
+  const rowVirtualizer = useVirtualizer({
+    count: !isLoading ? tracks.length : 0,
+    getScrollElement: () => scrollElement,
+    estimateSize: () => 62,
+    overscan: 10,
+    scrollMargin,
+  });
 
   const getScrollContainer = useCallback((): HTMLElement | null => {
     return (
@@ -920,7 +967,7 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
             !effectivePlaylistId.startsWith('mix-'));
 
         if (canDeleteFromPl && effectivePlaylistId) {
-          const selected = Array.from(selectedTrackIdsRef.current);
+          const selected = Array.from(selectedTrackIdsRef.current) as string[];
           if (selected.length > 0) {
             e.preventDefault();
             e.stopPropagation();
@@ -961,7 +1008,7 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
     clearSelection();
   };
 
-  const handleRowMouseDown = (e: React.MouseEvent, track: Track, index: number) => {
+  const handleRowMouseDown = useCallback((e: React.MouseEvent, track: Track, index: number) => {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement | null;
     if (
@@ -973,7 +1020,7 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
       return;
     }
 
-    if (!isReorderable) return;
+    if (!isReorderableRef.current) return;
 
     dragPendingRef.current = {
       startX: e.clientX,
@@ -982,9 +1029,9 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
       index,
       didDrag: false,
     };
-  };
+  }, []);
 
-  const handleRowClick = (e: React.MouseEvent, track: Track, index: number) => {
+  const handleRowClick = useCallback((e: React.MouseEvent, track: Track, index: number) => {
     if (justDraggedRef.current) return;
 
     if (e.metaKey || e.ctrlKey) {
@@ -999,15 +1046,16 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
         return next;
       });
       setLastSelectedId(track.id);
-    } else if (e.shiftKey && lastSelectedId) {
+    } else if (e.shiftKey && lastSelectedIdRef.current) {
       // Range selection
-      const lastIndex = tracks.findIndex((t) => t.id === lastSelectedId);
+      const currentTracks = tracksRef.current;
+      const lastIndex = currentTracks.findIndex((t) => t.id === lastSelectedIdRef.current);
       if (lastIndex !== -1) {
         const start = Math.min(lastIndex, index);
         const end = Math.max(lastIndex, index);
-        const next = new Set(selectedTrackIds);
+        const next = new Set(selectedTrackIdsRef.current);
         for (let i = start; i <= end; i++) {
-          next.add(tracks[i].id);
+          next.add(currentTracks[i].id);
         }
         setSelectedTrackIds(next);
       } else {
@@ -1019,13 +1067,13 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
       setSelectedTrackIds(new Set([track.id]));
       setLastSelectedId(track.id);
     }
-  };
+  }, []);
 
-  const handleDoubleClick = (track: Track) => {
-    onTrackSelect(track, tracks);
-  };
+  const handleDoubleClick = useCallback((track: Track) => {
+    onTrackSelectRef.current(track, tracksRef.current);
+  }, []);
 
-  const handleOpenContextMenu = (e: React.MouseEvent, track: Track) => {
+  const handleOpenContextMenu = useCallback((e: React.MouseEvent, track: Track) => {
     e.preventDefault();
     e.stopPropagation();
     let x = e.clientX;
@@ -1038,17 +1086,19 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
       y = rect.bottom + 6;
     }
 
-    if (selectedTrackIds.has(track.id) && selectedTrackIds.size > 1) {
+    const sel = selectedTrackIdsRef.current;
+    const plId = selectedPlaylistIdRef.current;
+    if (sel.has(track.id) && sel.size > 1) {
       // Multi-track context menu
-      const selected = tracks.filter((t) => selectedTrackIds.has(t.id));
-      useContextMenuStore.getState().openTrackMenu(track, x, y, selectedPlaylistId, selected);
+      const selected = tracksRef.current.filter((t) => sel.has(t.id));
+      useContextMenuStore.getState().openTrackMenu(track, x, y, plId, selected);
     } else {
       // Single track context menu
       setSelectedTrackIds(new Set([track.id]));
       setLastSelectedId(track.id);
-      useContextMenuStore.getState().openTrackMenu(track, x, y, selectedPlaylistId, [track]);
+      useContextMenuStore.getState().openTrackMenu(track, x, y, plId, [track]);
     }
-  };
+  }, []);
 
   return (
     <div
@@ -1077,7 +1127,7 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
         </div>
       </div>
 
-      <div className="space-y-1 mt-1.5">
+      <div ref={listContainerRef} className="mt-1.5">
         {isLoading ? (
           <div className="py-20 px-4 flex flex-col items-center justify-center text-center animate-in fade-in duration-200">
             <div className="w-12 h-12 rounded-2xl bg-black/[0.05] dark:bg-white/10 border border-black/10 dark:border-white/15 flex items-center justify-center text-[#142347] dark:text-white mb-3 shadow-xs">
@@ -1097,34 +1147,58 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
             </p>
           </div>
         ) : (
-          tracks.map((track, index) => (
-            <TrackRow
-              key={track.id}
-              track={track}
-              index={index}
-              isCurrent={track.id === activeTrackId}
-              isSelected={selectedTrackIds.has(track.id)}
-              isPlaying={isPlaying}
-              isBuffering={isBuffering}
-              hideTrackNumber={hideTrackNumber}
-              isArtistView={isArtist}
-              isAlbumView={isAlbum}
-              tracklistSortBy={tracklistSortBy}
-              isReorderable={isReorderable}
-              isDragged={draggedTrackIds.has(track.id)}
-              isDragOver={dragOverTrackId === track.id}
-              dropPosition={dragOverTrackId === track.id ? dropPosition : null}
-              onRowMouseDown={handleRowMouseDown}
-              onRowClick={handleRowClick}
-              onDoubleClick={handleDoubleClick}
-              onPlayToggle={onPlayToggle}
-              onToggleLike={onToggleLike}
-              onSelectArtist={onSelectArtist}
-              onSelectAlbum={onSelectAlbum}
-              onOpenContextMenu={handleOpenContextMenu}
-              onOpenConflictModal={setConflictTrack}
-            />
-          ))
+          <div
+            style={{
+              height: `${rowVirtualizer.getTotalSize()}px`,
+              width: '100%',
+              position: 'relative',
+            }}
+          >
+            {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+              const track = tracks[virtualRow.index];
+              if (!track) return null;
+              const isCurrent = track.id === activeTrackId;
+              return (
+                <div
+                  key={track.id}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    height: `${virtualRow.size}px`,
+                    transform: `translate3d(0, ${virtualRow.start - rowVirtualizer.options.scrollMargin}px, 0)`,
+                  }}
+                >
+                  <TrackRow
+                    track={track}
+                    index={virtualRow.index}
+                    isCurrent={isCurrent}
+                    isSelected={selectedTrackIds.has(track.id)}
+                    isPlaying={isCurrent ? isPlaying : false}
+                    isBuffering={isCurrent ? isBuffering : false}
+                    hideTrackNumber={hideTrackNumber}
+                    isArtistView={isArtist}
+                    isAlbumView={isAlbum}
+                    tracklistSortBy={tracklistSortBy}
+                    isReorderable={isReorderable}
+                    isDragged={draggedTrackIds.has(track.id)}
+                    isDragOver={dragOverTrackId === track.id}
+                    dropPosition={dragOverTrackId === track.id ? dropPosition : null}
+                    onRowMouseDown={handleRowMouseDown}
+                    onRowClick={handleRowClick}
+                    onDoubleClick={handleDoubleClick}
+                    onPlayToggle={onPlayToggle}
+                    onToggleLike={onToggleLike}
+                    onSelectArtist={onSelectArtist}
+                    onSelectAlbum={onSelectAlbum}
+                    onOpenContextMenu={handleOpenContextMenu}
+                    onOpenConflictModal={setConflictTrack}
+                  />
+                </div>
+              );
+            })}
+          </div>
         )}
 
         {hasMoreTracks && (
@@ -1137,12 +1211,12 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
               {isLoadingMoreTracks ? (
                 <>
                   <Loader2 size={14} className="animate-spin" />
-                  <span>{t?.common?.loading || 'Loading remaining tracks...'}</span>
+                  <span>Loading remaining tracks...</span>
                 </>
               ) : (
                 <>
                   <ChevronDown size={14} strokeWidth={2.5} />
-                  <span>{t?.common?.showMore || 'Show more tracks'}</span>
+                  <span>Show more tracks</span>
                 </>
               )}
             </button>

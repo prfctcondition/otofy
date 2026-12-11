@@ -3,6 +3,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import { Mic2, X, Music, Search, Sparkles, RefreshCw, Check, RotateCcw } from 'lucide-react';
 import { usePlayerStore } from '../store/playerStore';
 import { useToastStore } from '../store/toastStore';
+import { useLyricsSync, useLyricsAutoScroll } from '../hooks/useLyricsSync';
 import {
   getTrackLyrics,
   parseLrc,
@@ -19,18 +20,77 @@ interface LyricsModalProps {
   onClose: () => void;
 }
 
+interface ModalLyricRowProps {
+  line: LrcLine;
+  isActive: boolean;
+  isPast: boolean;
+  isPlaying: boolean;
+  hasWordSync: boolean;
+  themeMode: 'dark' | 'light';
+  activeLineRef: React.RefObject<HTMLDivElement | null>;
+  onSeek: (time: number) => void;
+}
+
+const ModalLyricRow = React.memo<ModalLyricRowProps>(
+  ({ line, isActive, isPast, isPlaying, hasWordSync, themeMode, activeLineRef, onSeek }) => (
+    <div
+      ref={isActive ? activeLineRef : undefined}
+      onClick={() => onSeek(line.time)}
+      style={{ contentVisibility: 'auto', containIntrinsicSize: '0 48px' }}
+      className={`cursor-pointer transition-[background-color,border-color,opacity] duration-200 rounded-xl px-4 py-2 text-base font-bold ${
+        isActive
+          ? 'bg-black/[0.08] dark:bg-white/[0.14] border-l-4 border-[#142347] dark:border-white text-[#142347] dark:text-white shadow-xs'
+          : isPast
+          ? 'text-[#64748B] dark:text-white/60 hover:text-[#142347] dark:hover:text-white hover:bg-slate-100/60 dark:hover:bg-white/[0.06]'
+          : 'text-[#94A3B8] dark:text-white/40 hover:text-[#142347] dark:hover:text-white hover:bg-slate-100/60 dark:hover:bg-white/[0.06]'
+      }`}
+    >
+      <LiquidWordLine
+        line={line}
+        isActive={isActive}
+        isPlaying={isPlaying}
+        themeMode={themeMode}
+        hasWordSync={hasWordSync}
+      />
+    </div>
+  )
+);
+
+ModalLyricRow.displayName = 'ModalLyricRow';
+
 export const LyricsModal: React.FC<LyricsModalProps> = ({ isOpen, onClose }) => {
   const activeTrack = usePlayerStore((s) => s.activeTrack);
-  const currentTime = usePlayerStore((s) => s.currentTime);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
   const seek = usePlayerStore((s) => s.seek);
 
   const [lyricsData, setLyricsData] = useState<LyricsResult | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [customSearch, setCustomSearch] = useState<string>('');
-  const [activeLineIndex, setActiveLineIndex] = useState<number>(-1);
 
   const activeLineRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const activeLineIndex = useLyricsSync({
+    enabled: Boolean(isOpen && lyricsData?.parsedLines && lyricsData.parsedLines.length > 0),
+    lines: lyricsData?.parsedLines,
+    isPlaying,
+    trackKey: activeTrack?.id,
+  });
+
+  const { resumeAutoScroll } = useLyricsAutoScroll({
+    containerRef: scrollContainerRef,
+    activeLineRef,
+    activeLineIndex,
+    enabled: Boolean(isOpen && lyricsData?.parsedLines && lyricsData.parsedLines.length > 0),
+  });
+
+  const handleLyricLineClick = React.useCallback(
+    (time: number) => {
+      resumeAutoScroll();
+      seek(time);
+    },
+    [resumeAutoScroll, seek]
+  );
 
   // Fetch lyrics when active track changes or modal opens
   useEffect(() => {
@@ -39,7 +99,6 @@ export const LyricsModal: React.FC<LyricsModalProps> = ({ isOpen, onClose }) => 
     let isMounted = true;
     setIsLoading(true);
     setLyricsData(null);
-    setActiveLineIndex(-1);
 
     getTrackLyrics(
       activeTrack.title,
@@ -57,43 +116,6 @@ export const LyricsModal: React.FC<LyricsModalProps> = ({ isOpen, onClose }) => 
       isMounted = false;
     };
   }, [isOpen, activeTrack?.id]);
-
-  // Compute active lyric line based on currentTime
-  useEffect(() => {
-    if (!lyricsData?.parsedLines || lyricsData.parsedLines.length === 0) return;
-
-    const lines = lyricsData.parsedLines;
-    let currentIdx = -1;
-
-    for (let i = 0; i < lines.length; i++) {
-      if (currentTime >= lines[i].time) {
-        currentIdx = i;
-      } else {
-        break;
-      }
-    }
-
-    if (currentIdx !== activeLineIndex) {
-      setActiveLineIndex(currentIdx);
-    }
-  }, [currentTime, lyricsData, activeLineIndex]);
-
-  // Smooth scroll to active line (muted when hidden/blurred), isolated strictly to lyrics container
-  useEffect(() => {
-    if (document.hidden || !document.hasFocus()) return;
-    const container = scrollContainerRef.current;
-    const activeEl = activeLineRef.current;
-    if (container && activeEl) {
-      const containerRect = container.getBoundingClientRect();
-      const lineRect = activeEl.getBoundingClientRect();
-      const relativeTop = lineRect.top - containerRect.top + container.scrollTop;
-      const targetScrollTop = relativeTop - (container.clientHeight / 2) + (activeEl.clientHeight / 2);
-      container.scrollTo({
-        top: Math.max(0, targetScrollTop),
-        behavior: 'smooth',
-      });
-    }
-  }, [activeLineIndex]);
 
   const handleManualSearch = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -241,29 +263,18 @@ export const LyricsModal: React.FC<LyricsModalProps> = ({ isOpen, onClose }) => 
             <div className="space-y-4 py-8">
               {lyricsData.parsedLines.map((line: LrcLine, idx: number) => {
                 const isActive = idx === activeLineIndex;
-                const isPast = idx < activeLineIndex;
-
                 return (
-                  <div
+                  <ModalLyricRow
                     key={idx}
-                    ref={isActive ? activeLineRef : null}
-                    onClick={() => seek(line.time)}
-                    style={{ contentVisibility: 'auto', containIntrinsicSize: '0 48px' }}
-                    className={`cursor-pointer transition-[background-color,border-color,opacity] duration-200 rounded-xl px-4 py-2 text-base font-bold ${
-                      isActive
-                        ? 'bg-black/[0.08] dark:bg-white/[0.14] border-l-4 border-[#142347] dark:border-white text-[#142347] dark:text-white shadow-xs'
-                        : isPast
-                        ? 'text-[#64748B] dark:text-white/60 hover:text-[#142347] dark:hover:text-white hover:bg-slate-100/60 dark:hover:bg-white/[0.06]'
-                        : 'text-[#94A3B8] dark:text-white/40 hover:text-[#142347] dark:hover:text-white hover:bg-slate-100/60 dark:hover:bg-white/[0.06]'
-                    }`}
-                  >
-                    <LiquidWordLine
-                      line={line}
-                      isActive={isActive}
-                      themeMode={typeof document !== 'undefined' && document.documentElement.classList.contains('dark') ? 'dark' : 'light'}
-                      hasWordSync={Boolean(lyricsData?.hasWordSync)}
-                    />
-                  </div>
+                    line={line}
+                    isActive={isActive}
+                    isPast={idx < activeLineIndex}
+                    isPlaying={isActive ? isPlaying : false}
+                    hasWordSync={Boolean(lyricsData?.hasWordSync)}
+                    themeMode={typeof document !== 'undefined' && document.documentElement.classList.contains('dark') ? 'dark' : 'light'}
+                    activeLineRef={activeLineRef}
+                    onSeek={handleLyricLineClick}
+                  />
                 );
               })}
             </div>

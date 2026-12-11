@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { CoverImage } from './CoverImage';
 import {
   Check,
   Search,
@@ -623,13 +624,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                       <div className="w-5 h-5 rounded-full overflow-hidden bg-black/10 dark:bg-white/20 shrink-0 relative flex items-center justify-center">
                         <User size={11} className="text-slate-500 dark:text-white/70" />
                         {avatar && !hasFailed && (
-                          <img
+                          <CoverImage
                             src={avatar}
                             alt={artistName}
-                            referrerPolicy="no-referrer"
+                            tier="thumb"
                             className="absolute inset-0 w-full h-full object-cover rounded-full"
-                            loading="lazy"
-                            onError={() => markAvatarFailed(avatar)}
                           />
                         )}
                       </div>
@@ -750,13 +749,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                           }
                         />
                         {avatar && !hasFailed && (
-                          <img
+                          <CoverImage
                             src={avatar}
                             alt={artist.name}
-                            referrerPolicy="no-referrer"
+                            tier="thumb"
                             className="absolute inset-0 w-full h-full object-cover rounded-full"
-                            loading="lazy"
-                            onError={() => markAvatarFailed(avatar)}
                           />
                         )}
                         {isSelected && (

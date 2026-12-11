@@ -2,7 +2,14 @@ import db from './database';
 import type { DbTrack, DbPlaylist, DbPlaylistTrack } from './database';
 import type { Track, Playlist } from '../types';
 
-import { splitArtists, normalizeLocalizedArtistName, areTracksDuplicate, type MinimalTrackInfo } from '../utils/trackUtils';
+import {
+  splitArtists,
+  normalizeLocalizedArtistName,
+  areTracksDuplicate,
+  cleanArtistAndTitle,
+  extractCanonicalTrackId,
+  type MinimalTrackInfo,
+} from '../utils/trackUtils';
 
 function dbTrackToTrack(dt: DbTrack): Track {
   const cleanedArtists = splitArtists(dt.artist, dt.artists);
@@ -62,6 +69,39 @@ function dbPlaylistToPlaylist(dp: DbPlaylist): Playlist {
     isSynced: dp.isSynced ?? isCloud,
     syncSource: dp.syncSource || (dp.id.startsWith('pl-yt-') ? 'youtube' : dp.id.startsWith('pl-sc-') ? 'soundcloud' : undefined),
     removedTrackIds: dp.removedTrackIds || [],
+  };
+}
+
+function trackToDbTrack(track: Track): DbTrack {
+  return {
+    id: track.id,
+    number: track.number,
+    title: track.title,
+    artist: track.artist,
+    artists: track.artists,
+    album: track.album,
+    duration: track.duration,
+    durationSec: track.durationSec,
+    dateAdded: track.dateAdded,
+    source: track.source,
+    sourceLabel: track.sourceLabel,
+    iconName: track.iconName,
+    gradientFrom: track.gradientFrom,
+    gradientTo: track.gradientTo,
+    artworkUrl: track.artworkUrl || track.thumbnail,
+    thumbnail: track.thumbnail || track.artworkUrl,
+    streamUrl: track.streamUrl,
+    isLiked: track.isLiked ?? false,
+    sourceId: track.sourceId,
+    playbackCount: (track as any).playbackCount ?? 0,
+    unresolved: track.unresolved,
+    needsMatch: track.needsMatch,
+    alternatives: track.alternatives,
+    originalSpotifyPreview: track.originalSpotifyPreview,
+    artistBrowseId: track.artistBrowseId,
+    artistBrowseIds: track.artistBrowseIds,
+    albumBrowseId: track.albumBrowseId,
+    views: track.views,
   };
 }
 
@@ -163,10 +203,11 @@ export const repo = {
         try {
           await db.playlistTracks.bulkDelete(duplicatePtIds);
           const remaining = await db.playlistTracks.where('playlistId').equals(playlistId).sortBy('position');
-          for (let i = 0; i < remaining.length; i++) {
-            if (remaining[i].position !== i && remaining[i].id !== undefined) {
-              await db.playlistTracks.update(remaining[i].id!, { position: i });
-            }
+          const changedRows = remaining
+            .map((row, idx) => (row.position !== idx && row.id !== undefined ? { ...row, position: idx } : null))
+            .filter((row): row is NonNullable<typeof row> => row !== null);
+          if (changedRows.length > 0) {
+            await db.playlistTracks.bulkPut(changedRows);
           }
           await db.playlists.update(playlistId, { songCount: uniqueTracks.length });
         } catch (e) {
@@ -202,72 +243,12 @@ export const repo = {
   },
 
   async putTrack(track: Track): Promise<void> {
-    const dt: DbTrack = {
-      id: track.id,
-      number: track.number,
-      title: track.title,
-      artist: track.artist,
-      artists: track.artists,
-      album: track.album,
-      duration: track.duration,
-      durationSec: track.durationSec,
-      dateAdded: track.dateAdded,
-      source: track.source,
-      sourceLabel: track.sourceLabel,
-      iconName: track.iconName,
-      gradientFrom: track.gradientFrom,
-      gradientTo: track.gradientTo,
-      artworkUrl: track.artworkUrl || track.thumbnail,
-      thumbnail: track.thumbnail || track.artworkUrl,
-      streamUrl: track.streamUrl,
-      isLiked: track.isLiked ?? false,
-      sourceId: track.sourceId,
-      playbackCount: (track as any).playbackCount ?? 0,
-      unresolved: track.unresolved,
-      needsMatch: track.needsMatch,
-      alternatives: track.alternatives,
-      originalSpotifyPreview: track.originalSpotifyPreview,
-      artistBrowseId: track.artistBrowseId,
-      artistBrowseIds: track.artistBrowseIds,
-      albumBrowseId: track.albumBrowseId,
-      views: track.views,
-    };
-    await db.tracks.put(dt);
+    await db.tracks.put(trackToDbTrack(track));
   },
 
   async putTracks(tracks: Track[]): Promise<void> {
     if (!tracks || tracks.length === 0) return;
-    const dbTracks: DbTrack[] = tracks.map((track) => ({
-      id: track.id,
-      number: track.number,
-      title: track.title,
-      artist: track.artist,
-      artists: track.artists,
-      album: track.album,
-      duration: track.duration,
-      durationSec: track.durationSec,
-      dateAdded: track.dateAdded,
-      source: track.source,
-      sourceLabel: track.sourceLabel,
-      iconName: track.iconName,
-      gradientFrom: track.gradientFrom,
-      gradientTo: track.gradientTo,
-      artworkUrl: track.artworkUrl || track.thumbnail,
-      thumbnail: track.thumbnail || track.artworkUrl,
-      streamUrl: track.streamUrl,
-      isLiked: track.isLiked ?? false,
-      sourceId: track.sourceId,
-      playbackCount: (track as any).playbackCount ?? 0,
-      unresolved: track.unresolved,
-      needsMatch: track.needsMatch,
-      alternatives: track.alternatives,
-      originalSpotifyPreview: track.originalSpotifyPreview,
-      artistBrowseId: track.artistBrowseId,
-      artistBrowseIds: track.artistBrowseIds,
-      albumBrowseId: track.albumBrowseId,
-      views: track.views,
-    }));
-    await db.tracks.bulkPut(dbTracks);
+    await db.tracks.bulkPut(tracks.map(trackToDbTrack));
   },
 
   async resolveTrack(oldTrackId: string, chosenAlternative: import('../types').TrackAlternative): Promise<Track | null> {
@@ -434,6 +415,132 @@ export const repo = {
     });
 
     return toAdd.length;
+  },
+
+  /**
+   * Atomically persist tracks and link them to a playlist in a single Dexie transaction.
+   * Deduplicates against existing playlist entries, appends positions after current max,
+   * and updates playlist songCount and duration once.
+   */
+  async importPlaylistTracksBatch(playlistId: string, tracks: Track[]): Promise<void> {
+    if (!tracks || tracks.length === 0) return;
+
+    const norm = (s: string) => (s || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    const getMetaKey = (t: MinimalTrackInfo): string | null => {
+      const { title, artist } = cleanArtistAndTitle(t.title || '', t.artist || '');
+      const nt = norm(title);
+      const na = norm(artist);
+      return nt.length >= 2 && na.length >= 2 ? `${nt}\0${na}` : null;
+    };
+
+    await db.transaction('rw', db.tracks, db.playlistTracks, db.playlists, async () => {
+      await db.tracks.bulkPut(tracks.map(trackToDbTrack));
+
+      const existingPts = await db.playlistTracks
+        .where('playlistId')
+        .equals(playlistId)
+        .toArray();
+
+      const existingTrackIds = existingPts.map((pt) => pt.trackId);
+      const existingDbTracks = existingTrackIds.length > 0
+        ? await db.tracks.where('id').anyOf(existingTrackIds).toArray()
+        : [];
+
+      const seenIds = new Set<string>(existingTrackIds);
+      const seenSourceIds = new Set<string>();
+      const seenCanonicalIds = new Set<string>();
+      const seenMetaDurations = new Map<string, number[]>();
+
+      const recordSeen = (t: MinimalTrackInfo) => {
+        if (t.id) seenIds.add(t.id);
+        if (t.sourceId) seenSourceIds.add(t.sourceId);
+        const cid = extractCanonicalTrackId(t.sourceId || t.id);
+        if (cid) seenCanonicalIds.add(cid);
+        const mk = getMetaKey(t);
+        if (mk) {
+          const list = seenMetaDurations.get(mk) || [];
+          list.push(typeof t.durationSec === 'number' && t.durationSec > 0 ? t.durationSec : -1);
+          seenMetaDurations.set(mk, list);
+        }
+      };
+
+      const isDuplicate = (t: MinimalTrackInfo): boolean => {
+        if (t.id && seenIds.has(t.id)) return true;
+        if (t.sourceId && seenSourceIds.has(t.sourceId)) return true;
+        const cid = extractCanonicalTrackId(t.sourceId || t.id);
+        if (cid && seenCanonicalIds.has(cid)) return true;
+        const mk = getMetaKey(t);
+        if (mk) {
+          const durations = seenMetaDurations.get(mk);
+          if (durations && durations.length > 0) {
+            const dur = typeof t.durationSec === 'number' && t.durationSec > 0 ? t.durationSec : -1;
+            if (dur < 0) return true;
+            if (durations.some((d) => d < 0 || Math.abs(d - dur) <= 6)) {
+              return true;
+            }
+          }
+        }
+        return false;
+      };
+
+      for (const et of existingDbTracks) {
+        recordSeen(et);
+      }
+
+      let nextPosition = 0;
+      for (const pt of existingPts) {
+        if (typeof pt.position === 'number' && pt.position >= nextPosition) {
+          nextPosition = pt.position + 1;
+        }
+      }
+
+      const now = Date.now();
+      const toAdd: DbPlaylistTrack[] = [];
+      const addedTracks: Track[] = [];
+
+      for (const track of tracks) {
+        if (isDuplicate(track)) continue;
+        recordSeen(track);
+        toAdd.push({
+          playlistId,
+          trackId: track.id,
+          position: nextPosition++,
+          addedAt: now,
+        });
+        addedTracks.push(track);
+      }
+
+      if (toAdd.length > 0) {
+        await db.playlistTracks.bulkAdd(toAdd);
+      }
+
+      const songCount = existingPts.length + toAdd.length;
+      let totalSec = 0;
+      for (const et of existingDbTracks) {
+        if (typeof et.durationSec === 'number' && et.durationSec > 0) {
+          totalSec += et.durationSec;
+        }
+      }
+      for (const at of addedTracks) {
+        if (typeof at.durationSec === 'number' && at.durationSec > 0) {
+          totalSec += at.durationSec;
+        }
+      }
+
+      const totalMins = Math.round(totalSec / 60);
+      const duration =
+        totalSec > 0
+          ? totalMins >= 60
+            ? `${Math.floor(totalMins / 60)}h ${totalMins % 60}m`
+            : `${totalMins}m`
+          : `${songCount} tracks`;
+
+      await db.playlists.update(playlistId, {
+        songCount,
+        duration,
+        updatedAt: now,
+      });
+    });
   },
 
   async reorderPlaylistTracks(playlistId: string, orderedTrackIds: string[]): Promise<void> {
