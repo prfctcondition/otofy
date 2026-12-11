@@ -26,6 +26,9 @@ export interface TranslationSchema {
     history: string;
     historySubtitle: string;
     dailyMix: string;
+    trending: string;
+    exploreAll: string;
+    weeklyMixSubtitle: string;
   };
   library: {
     title: string;
@@ -148,11 +151,22 @@ export interface TranslationSchema {
     filterPlaceholder: string;
     backToHome: string;
     backToAll: string;
+    backToMoodsAndGenres: string;
+    directorySubtitle: string;
+    allScenes: string;
+    playWave: string;
+    waveToastTitle: string;
     playAll: string;
     shuffle: string;
     saveToLibrary: string;
     saved: string;
     genreTracks: string;
+    curatedPlaylists: string;
+    filterAll: string;
+    moreInCategory: string;
+    emptyPlaylist: string;
+    tracksShort: string;
+    sourceBadgeHybrid: string;
     curatingTracks: string;
     noTracksFound: string;
     playingToast: string;
@@ -225,11 +239,37 @@ export interface TranslationSchema {
   };
   moods: {
     title: string;
+    subtitle: string;
     allMoods: string;
     searchPlaceholder: string;
     back: string;
     stationStarted: string;
     noTracksFound: string;
+    filterAll: string;
+    moodsAndMoments: string;
+    moodsAndMomentsDesc: string;
+    classicGenres: string;
+    classicGenresDesc: string;
+    subgenresHeading: string;
+    moodsAndClassicHeading: string;
+    scenesCount: string;
+    categoriesCount: string;
+    playItem: string;
+    noFilterResults: string;
+    resetFilters: string;
+    errorTitle: string;
+  };
+  searchOverlay: {
+    tracks: string;
+    playlists: string;
+    playlistLabel: string;
+    sourceAll: string;
+    filterClean: string;
+    filterRaw: string;
+    filterModeTooltip: string;
+    resolvingLink: string;
+    searchingTracks: string;
+    searchingPlaylists: string;
   };
   suggested: {
     title: string;
@@ -324,6 +364,12 @@ export interface TranslationSchema {
       clearing: string;
       cacheClearedToast: string;
       cacheClearedToastDesc: string;
+      artworkCacheTitle: string;
+      artworkCacheDesc: string;
+      clearCovers: string;
+      coversClearedToast: string;
+      coversClearedToastDesc: string;
+      coversClearError: string;
       downloadsLocation: string;
       downloadsLocationDesc: string;
       openInExplorer: string;
@@ -334,6 +380,8 @@ export interface TranslationSchema {
       sectionTitle: string;
       hardwareAcceleration: string;
       hardwareAccelerationDesc: string;
+      pauseAnimationsOnBlur: string;
+      pauseAnimationsOnBlurDesc: string;
     };
     updates: {
       sectionTitle: string;

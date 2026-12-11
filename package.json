@@ -1,7 +1,7 @@
 {
   "name": "otofy",
   "private": true,
-  "version": "1.2.12",
+  "version": "1.2.13",
   "type": "module",
   "main": "dist-electron/main.js",
   "scripts": {

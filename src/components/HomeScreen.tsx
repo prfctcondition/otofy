@@ -22,6 +22,7 @@ import {
 } from '../data/homeData';
 import {
   getSubgenreById,
+  getLocalizedSubgenre,
   HOME_FEATURED_GENRES,
   setPendingSubgenreId,
   type SubgenreDef,
@@ -55,7 +56,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onShowAll,
 }) => {
   const { t, language } = useTranslation();
-  const isRu = language === 'ru';
 
   const favoriteArtists = useSettingsStore((s) => s.favoriteArtists) || [];
   const favoriteArtistAvatars = useSettingsStore((s) => s.favoriteArtistAvatars);
@@ -81,15 +81,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   const trendingScenes = useMemo(
     () =>
-      TRENDING_SUBGENRE_IDS.map((id) => getSubgenreById(id)).filter(
-        (sub): sub is SubgenreDef => Boolean(sub)
-      ),
-    []
+      TRENDING_SUBGENRE_IDS.map((id) => getSubgenreById(id))
+        .filter((sub): sub is SubgenreDef => Boolean(sub))
+        .map((sub) => getLocalizedSubgenre(sub, language)),
+    [language]
   );
 
   const compactGenres = useMemo(
-    () => HOME_FEATURED_GENRES.filter((item) => !TRENDING_IDS.has(item.id)).slice(0, 12),
-    []
+    () =>
+      HOME_FEATURED_GENRES.filter((item) => !TRENDING_IDS.has(item.id))
+        .slice(0, 12)
+        .map((tile) => ({
+          ...tile,
+          category: getLocalizedSubgenre(tile.id, language).category,
+        })),
+    [language]
   );
 
   const getQuickAccessTitle = (item: QuickAccessItem) => {
@@ -101,13 +107,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   const getQuickAccessSubtitle = (item: QuickAccessItem) => {
     if (item.id === 'qa-liked') {
-      return `${likedCount} ${t.library?.tracksCount || 'tracks'}`;
+      return `${likedCount} ${t.library.tracksCount}`;
     }
     if (item.id === 'qa-discover') {
-      return isRu ? 'Микс недели' : 'Weekly Mix';
+      return t.home.weeklyMixSubtitle;
     }
     if (item.id === 'qa-history') {
-      return t.home.historySubtitle || (isRu ? 'Последние 50 треков' : 'Last 50 played');
+      return t.home.historySubtitle;
     }
     return item.subtitle || '';
   };
@@ -145,7 +151,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       }
     } catch (e) {
       console.warn('[HomeScreen] Failed to open My Wave tracks:', e);
-      toastError(isRu ? 'Ошибка' : 'Error', 'Failed to load My Wave');
+      toastError(t.moods.errorTitle, 'Failed to load My Wave');
     } finally {
       setIsWaveLoading(false);
     }
@@ -170,7 +176,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       }
     } catch (e) {
       console.warn('[HomeScreen] My wave failed:', e);
-      toastError(isRu ? 'Ошибка' : 'Error', 'Failed to load My Wave');
+      toastError(t.moods.errorTitle, 'Failed to load My Wave');
     } finally {
       setIsWaveLoading(false);
     }
@@ -193,9 +199,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const handlePlaySubgenre = async (subgenre: SubgenreDef, e: React.MouseEvent) => {
     e.stopPropagation();
     setLoadingSceneId(subgenre.id);
-    const stationTitle = t.moods?.stationStarted || (isRu ? 'Станция запущена' : 'Station Started');
-    const errorTitle = isRu ? 'Ошибка' : 'Error';
-    const noTracksPrefix = t.moods?.noTracksFound || (isRu ? 'Не удалось найти треки для' : 'No tracks found for');
+    const stationTitle = t.moods.stationStarted;
+    const errorTitle = t.moods.errorTitle;
+    const noTracksPrefix = t.moods.noTracksFound;
 
     try {
       const electronApi = window.electronAPI as any;
@@ -253,13 +259,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const renderQuickAccessIcon = (item: QuickAccessItem) => {
     switch (item.icon) {
       case 'heart':
-        return <Heart size={20} className="text-white fill-white" />;
+        return <Heart size={20} className="text-white fill-white dark:text-black dark:fill-black" />;
       case 'sparkles':
-        return <Sparkles size={20} className="text-fuchsia-200" />;
+        return <Sparkles size={20} className="text-white dark:text-black" />;
       case 'history':
-        return <History size={20} className="text-slate-200" />;
+        return <History size={20} className="text-white dark:text-black" />;
       default:
-        return <Music size={20} className="text-white/90" />;
+        return <Music size={20} className="text-white dark:text-black" />;
     }
   };
 
@@ -275,15 +281,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             onClick={handleOpenWaveView}
             className="relative min-h-[192px] overflow-hidden rounded-3xl bg-white/95 hover:bg-white dark:bg-gradient-to-br dark:from-[#121214] dark:via-[#0A0A0C] dark:to-[#050507] dark:hover:from-[#161619] dark:hover:via-[#0D0D10] dark:hover:to-[#070709] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/15 p-6 @[1100px]:p-8 shadow-[0_8px_28px_rgba(15,23,42,0.06),inset_0_1px_1.5px_rgba(255,255,255,0.95)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.65)] flex flex-col @[760px]:flex-row items-start @[760px]:items-center @[760px]:justify-between gap-4 @[760px]:gap-6 group transition-colors duration-200 cursor-pointer"
           >
-            {/* Layered CSS radial highlights (light theme only; dark theme stays strict OLED monochrome) */}
-            <div
-              className="pointer-events-none absolute inset-0 opacity-95 dark:hidden"
-              style={{
-                backgroundImage:
-                  'radial-gradient(circle at 8% 20%, rgba(51, 125, 255, 0.16), transparent 44%), radial-gradient(circle at 88% 85%, rgba(168, 85, 247, 0.14), transparent 42%)',
-              }}
-            />
-
             <div className="relative z-10 flex items-start @[560px]:items-center gap-4 @[760px]:gap-5 min-w-0 w-full @[760px]:w-auto @[760px]:flex-1">
               <div className="relative w-14 h-14 @[560px]:w-16 @[560px]:h-16 @[1100px]:w-20 @[1100px]:h-20 shrink-0 rounded-2xl bg-[#142347] text-white dark:bg-white dark:text-black flex items-center justify-center shadow-lg dark:shadow-[0_6px_24px_rgba(255,255,255,0.14)] overflow-hidden transition-transform duration-200 group-hover:scale-[1.03]">
                 <Waves size={34} />
@@ -417,12 +414,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   onClick={() => onSelectCollection(item, item.playlistId)}
                   className="group relative h-16 rounded-2xl bg-white/95 hover:bg-white dark:bg-[#0D0D0F] dark:hover:bg-[#151518] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/15 shadow-[0_2px_10px_rgba(15,23,42,0.04)] hover:shadow-md flex items-center overflow-hidden cursor-pointer transition-colors duration-150"
                 >
-                  <div
-                    className="w-16 h-16 shrink-0 flex items-center justify-center relative overflow-hidden"
-                    style={{
-                      background: `linear-gradient(135deg, ${item.gradientFrom}, ${item.gradientTo})`,
-                    }}
-                  >
+                  <div className="w-16 h-16 shrink-0 flex items-center justify-center relative overflow-hidden bg-[#142347] text-white dark:bg-white dark:text-black">
                     <div className="relative z-10">{renderQuickAccessIcon(item)}</div>
                   </div>
 
@@ -461,8 +453,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                           }
                         }}
                         className="absolute inset-0 w-8 h-8 rounded-full bg-[#142347] text-white hover:bg-[#101b38] dark:bg-white dark:text-black dark:hover:bg-white/90 flex items-center justify-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:scale-105 active:scale-95 transition-all duration-150 cursor-pointer shadow-sm"
-                        title={`Play ${title}`}
-                        aria-label={`Play ${title}`}
+                        title={t.moods.playItem.replace('{title}', title)}
+                        aria-label={t.moods.playItem.replace('{title}', title)}
                       >
                         <Play size={13} className="fill-white text-white dark:fill-black dark:text-black translate-x-0.5" />
                       </button>
@@ -479,7 +471,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <div className="flex items-center justify-between mb-2.5">
             <div className="flex items-center gap-2">
               <h2 className="text-base @[760px]:text-lg font-bold tracking-tight text-[#142347] dark:text-white">
-                Trending
+                {t.home.trending}
               </h2>
             </div>
             <button
@@ -487,7 +479,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               onClick={onShowAll}
               className="inline-flex items-center gap-1 text-xs font-bold text-[#64748B] dark:text-white/75 hover:text-[#142347] dark:hover:text-white px-2.5 py-1 rounded-full hover:bg-white/80 dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
             >
-              <span>{isRu ? 'Все сцены' : 'Explore all'}</span>
+              <span>{t.home.exploreAll}</span>
               <ArrowRight size={13} />
             </button>
           </div>
@@ -500,10 +492,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 description={scene.tagline}
                 tags={scene.tags}
                 accentColor={scene.accentColor}
+                accentMode="theme"
                 isLoading={loadingSceneId === scene.id}
                 onClick={() => handleOpenSubgenreById(scene.id)}
                 onPlay={(e) => handlePlaySubgenre(scene, e)}
-                playTitle={`${isRu ? 'Включить' : 'Play'} ${scene.name}`}
+                playTitle={t.moods.playItem.replace('{title}', scene.name)}
               />
             ))}
           </div>
@@ -535,10 +528,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 onClick={() => handleOpenSubgenreById(tile.id)}
                 className="group relative h-12 rounded-xl bg-white/95 hover:bg-white dark:bg-[#0D0D0F] dark:hover:bg-[#151518] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/15 transition-colors duration-150 cursor-pointer flex items-center px-3 gap-2.5 overflow-hidden shadow-[0_2px_8px_rgba(15,23,42,0.03)] hover:shadow-sm text-left"
               >
-                <div
-                  className="w-1.5 h-6 rounded-full shrink-0 transition-transform duration-150 group-hover:scale-y-110"
-                  style={{ backgroundColor: tile.accentColor }}
-                />
+                <div className="w-1.5 h-6 rounded-full shrink-0 bg-[#142347]/20 group-hover:bg-[#142347] dark:bg-white/20 dark:group-hover:bg-white transition-all duration-150 group-hover:scale-y-110" />
                 <div className="flex-1 min-w-0">
                   <div className="text-xs @[560px]:text-[13px] font-bold text-[#142347] dark:text-white/95 group-hover:text-black dark:group-hover:text-white truncate leading-tight">
                     {tile.name}

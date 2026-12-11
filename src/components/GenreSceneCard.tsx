@@ -6,6 +6,7 @@ export interface GenreSceneCardProps {
   description: string;
   tags: string[];
   accentColor: string;
+  accentMode?: 'genre' | 'theme';
   isLoading?: boolean;
   onClick: () => void;
   onPlay?: (e: React.MouseEvent) => void;
@@ -22,6 +23,7 @@ export const GenreSceneCard: React.FC<GenreSceneCardProps> = ({
   description,
   tags,
   accentColor,
+  accentMode = 'genre',
   isLoading = false,
   onClick,
   onPlay,
@@ -44,8 +46,10 @@ export const GenreSceneCard: React.FC<GenreSceneCardProps> = ({
       className={`group relative h-full min-h-[124px] flex flex-col p-3.5 rounded-2xl bg-white/95 hover:bg-white dark:bg-[#0D0D0F] dark:hover:bg-[#151518] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/15 shadow-[0_2px_10px_rgba(15,23,42,0.04)] hover:shadow-md transition-colors duration-150 cursor-pointer overflow-hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#142347]/40 dark:focus-visible:ring-white/40 ${className}`}
     >
       <div
-        className="absolute left-0 top-3 bottom-3 w-1 rounded-r-full"
-        style={{ backgroundColor: accentColor }}
+        className={`absolute left-0 top-3 bottom-3 w-1 rounded-r-full ${
+          accentMode === 'theme' ? 'bg-[#142347] dark:bg-white' : ''
+        }`}
+        style={accentMode === 'theme' ? undefined : { backgroundColor: accentColor }}
       />
 
       <div className="pl-2 flex items-start justify-between gap-2">

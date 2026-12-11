@@ -143,11 +143,14 @@ export const SettingsScreen: React.FC = () => {
       }
       setCoverCacheStats({ diskBytes: 0, diskFiles: 0 });
       useToastStore.getState().success(
-        'Artwork Cache Cleared',
-        'Local cover art thumbnails and full artwork cache have been cleared.'
+        t.settings?.storage?.coversClearedToast || 'Artwork Cache Cleared',
+        t.settings?.storage?.coversClearedToastDesc || 'Local cover art thumbnails and full artwork cache have been cleared.'
       );
     } catch (err: any) {
-      useToastStore.getState().error('Error', err?.message || 'Failed to clear artwork cache.');
+      useToastStore.getState().error(
+        t.moods?.errorTitle || 'Error',
+        err?.message || t.settings?.storage?.coversClearError || 'Failed to clear artwork cache.'
+      );
     } finally {
       setIsClearingCoverCache(false);
     }
@@ -889,10 +892,13 @@ export const SettingsScreen: React.FC = () => {
               <div className="flex items-center justify-between gap-4 pt-4">
                 <div>
                   <span className="text-sm font-semibold block">
-                    Artwork cache (otofy-art)
+                    {t.settings?.storage?.artworkCacheTitle || 'Artwork cache (otofy-art)'}
                   </span>
                   <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
-                    Locally resized album, artist, and playlist artwork ({coverCacheStats?.diskFiles ?? 0} cached files).
+                    {(
+                      t.settings?.storage?.artworkCacheDesc ||
+                      'Locally resized album, artist, and playlist artwork ({count} cached files).'
+                    ).replace('{count}', String(coverCacheStats?.diskFiles ?? 0))}
                   </p>
                 </div>
                 <div className="flex items-center gap-3">
@@ -906,7 +912,11 @@ export const SettingsScreen: React.FC = () => {
                     className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-red-50 dark:bg-rose-500/10 text-red-600 dark:text-rose-400 hover:bg-red-100 dark:hover:bg-rose-500/20 transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-50"
                   >
                     <Trash2 size={13} />
-                    <span>{isClearingCoverCache ? 'Clearing...' : 'Clear covers'}</span>
+                    <span>
+                      {isClearingCoverCache
+                        ? (t.settings?.storage?.clearing || 'Clearing...')
+                        : (t.settings?.storage?.clearCovers || 'Clear covers')}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -1021,10 +1031,10 @@ export const SettingsScreen: React.FC = () => {
             <div className="flex items-center justify-between gap-4 pt-4">
               <div className="max-w-xl">
                 <span className="text-sm font-semibold block">
-                  {(t.settings?.performance as any)?.pauseAnimationsOnBlur || 'Pause animations when unfocused'}
+                  {t.settings?.performance?.pauseAnimationsOnBlur || 'Pause animations when unfocused'}
                 </span>
                 <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
-                  {(t.settings?.performance as any)?.pauseAnimationsOnBlurDesc || 'Automatically pause 60 FPS animations and visual effects when Otofy loses window focus (Alt+Tab) to save CPU and GPU. Turn this off to keep animations running on a second monitor.'}
+                  {t.settings?.performance?.pauseAnimationsOnBlurDesc || 'Automatically pause 60 FPS animations and visual effects when Otofy loses window focus (Alt+Tab) to save CPU and GPU. Turn this off to keep animations running on a second monitor.'}
                 </p>
               </div>
               <button

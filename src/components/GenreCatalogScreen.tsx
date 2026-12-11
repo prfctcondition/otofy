@@ -22,6 +22,8 @@ import { apiGetGenreTracks } from '../services/musicApiService';
 import {
   SUBGENRE_CATEGORIES,
   getSubgenreById,
+  getLocalizedSubgenre,
+  getLocalizedSubgenreCategories,
   type SubgenreDef,
 } from '../data/subgenresCatalog';
 
@@ -54,6 +56,23 @@ function setCachedSubgenre(id: string, data: CachedSubgenreData): void {
       subgenreContentCache.delete(oldestKey);
     }
   }
+}
+
+function matchesSubgenreQuery(subgenre: SubgenreDef, q: string): boolean {
+  return (
+    subgenre.name.toLowerCase().includes(q) ||
+    subgenre.category.toLowerCase().includes(q) ||
+    subgenre.tagline.toLowerCase().includes(q) ||
+    subgenre.description.toLowerCase().includes(q) ||
+    subgenre.tags.some((tag) => tag.toLowerCase().includes(q))
+  );
+}
+
+function formatTracksShort(template: string | undefined, count: number): string {
+  if (!template) return `${count} tracks`;
+  return template.includes('{count}')
+    ? template.replace('{count}', String(count))
+    : `${count} ${template}`;
 }
 
 function shuffleArray<T>(items: T[]): T[] {
@@ -227,26 +246,34 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
     }
   };
 
+  const localizedGroups = useMemo(
+    () => getLocalizedSubgenreCategories(language),
+    [language]
+  );
+
+  const localizedSelectedSubgenre = useMemo(
+    () => (selectedSubgenre ? getLocalizedSubgenre(selectedSubgenre, language) : null),
+    [selectedSubgenre, language]
+  );
+
   const filteredGroups = useMemo(() => {
     const q = searchFilter.toLowerCase().trim();
-    return SUBGENRE_CATEGORIES.filter(
-      (group) => selectedCategoryId === 'all' || group.id === selectedCategoryId
-    )
+    return localizedGroups
+      .filter((group) => selectedCategoryId === 'all' || group.id === selectedCategoryId)
       .map((group) => ({
         ...group,
         items: q
-          ? group.items.filter(
-              (item) =>
-                item.name.toLowerCase().includes(q) ||
-                item.category.toLowerCase().includes(q) ||
-                item.tagline.toLowerCase().includes(q) ||
-                item.description.toLowerCase().includes(q) ||
-                item.tags.some((tag) => tag.toLowerCase().includes(q))
-            )
+          ? group.items.filter((item) => {
+              const base = getSubgenreById(item.id);
+              return (
+                matchesSubgenreQuery(item, q) ||
+                (base ? matchesSubgenreQuery(base, q) : false)
+              );
+            })
           : group.items,
       }))
       .filter((group) => group.items.length > 0);
-  }, [searchFilter, selectedCategoryId]);
+  }, [localizedGroups, searchFilter, selectedCategoryId]);
 
   const displayedTracks = useMemo(() => {
     if (sourceFilter === 'ALL') return genreTracks;
@@ -265,28 +292,31 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
 
   const relatedSubgenres = useMemo(() => {
     if (!selectedSubgenre) return [];
-    const group = SUBGENRE_CATEGORIES.find((g) => g.title === selectedSubgenre.category);
-    if (!group) return [];
+    const baseGroup = SUBGENRE_CATEGORIES.find((g) =>
+      g.items.some((item) => item.id === selectedSubgenre.id)
+    );
+    if (!baseGroup) return [];
+    const group = localizedGroups.find((g) => g.id === baseGroup.id) || baseGroup;
     return group.items.filter((item) => item.id !== selectedSubgenre.id);
-  }, [selectedSubgenre]);
+  }, [selectedSubgenre, localizedGroups]);
 
   const handlePlayWave = () => {
     const pool = displayedTracks.length > 0 ? displayedTracks : genreTracks;
-    if (pool.length === 0 || !selectedSubgenre) return;
+    if (pool.length === 0 || !localizedSelectedSubgenre) return;
     const shuffled = shuffleArray<Track>(pool);
     playTrack(shuffled[0], shuffled);
     toastStore.info(
-      `${selectedSubgenre.name} Wave`,
+      (t.catalog.waveToastTitle || '{genre} Wave').replace('{genre}', localizedSelectedSubgenre.name),
       t.catalog.queuedToast.replace('{count}', String(shuffled.length))
     );
   };
 
   const handlePlayAll = () => {
     const pool = displayedTracks.length > 0 ? displayedTracks : genreTracks;
-    if (pool.length === 0 || !selectedSubgenre) return;
+    if (pool.length === 0 || !localizedSelectedSubgenre) return;
     playTrack(pool[0], pool);
     toastStore.info(
-      t.catalog.playingToast.replace('{genre}', selectedSubgenre.name),
+      t.catalog.playingToast.replace('{genre}', localizedSelectedSubgenre.name),
       t.catalog.queuedToast.replace('{count}', String(pool.length))
     );
   };
@@ -304,7 +334,7 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
         );
       } else {
         toastStore.error(
-          language === 'ru' ? 'Ошибка' : 'Error',
+          t.moods.errorTitle || 'Error',
           t.catalog.noTracksFound
         );
       }
@@ -314,13 +344,17 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
   };
 
   const handleSaveToLibrary = async () => {
-    if (!selectedSubgenre || genreTracks.length === 0) return;
+    if (!localizedSelectedSubgenre || genreTracks.length === 0) return;
     try {
-      await libraryStore.createPlaylistFromTracks(`${selectedSubgenre.name} Wave`, genreTracks);
+      const wavePlaylistName = (t.catalog.waveToastTitle || '{genre} Wave').replace(
+        '{genre}',
+        localizedSelectedSubgenre.name
+      );
+      await libraryStore.createPlaylistFromTracks(wavePlaylistName, genreTracks);
       setIsSaved(true);
       toastStore.success(
         t.catalog.savedToastTitle,
-        t.catalog.savedToastBody.replace('{genre}', selectedSubgenre.name)
+        t.catalog.savedToastBody.replace('{genre}', localizedSelectedSubgenre.name)
       );
     } catch (err) {
       console.warn('[GenreCatalog] Save playlist error:', err);
@@ -370,7 +404,7 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
       const tracks = await loadPlaylistTracks(playlist);
       if (tracks.length === 0) {
         toastStore.error(
-          language === 'ru' ? 'Пустой плейлист' : 'Empty playlist',
+          t.catalog.emptyPlaylist || 'Empty playlist',
           playlist.title
         );
         return;
@@ -397,7 +431,7 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
       const tracks = await loadPlaylistTracks(playlist);
       if (tracks.length > 0) {
         playTrack(tracks[0], tracks);
-        toastStore.success(playlist.title, `${tracks.length} ${language === 'ru' ? 'треков' : 'tracks'}`);
+        toastStore.success(playlist.title, formatTracksShort(t.catalog.tracksShort, tracks.length));
       }
     } catch (err) {
       console.warn('[GenreCatalog] Failed to play playlist:', err);
@@ -406,11 +440,9 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
     }
   };
 
-  const isRu = language === 'ru';
-
   return (
     <div className="flex-1 h-full overflow-y-auto flex flex-col p-5 sm:p-7 relative z-10">
-      {!selectedSubgenre ? (
+      {!localizedSelectedSubgenre ? (
         /* Directory View */
         <div className="flex flex-col gap-6 max-w-7xl mx-auto w-full pb-20">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -428,9 +460,7 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
                 </h1>
               </div>
               <p className="text-xs sm:text-sm font-medium text-[#64748B] dark:text-white/75">
-                {isRu
-                  ? '45 сцен и поджанров с живыми миксами и плейлистами YouTube Music + SoundCloud'
-                  : '45 scenes & subgenres with live YouTube Music + SoundCloud tracks and playlists'}
+                {t.catalog.directorySubtitle || '45 scenes & subgenres with live YouTube Music + SoundCloud tracks and playlists'}
               </p>
             </div>
 
@@ -459,9 +489,9 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
                   : 'bg-white/70 dark:bg-white/[0.07] text-[#475569] dark:text-white/75 hover:bg-white dark:hover:bg-white/[0.12] border border-black/10 dark:border-white/10'
               }`}
             >
-              {isRu ? 'Все сцены' : 'All Scenes'}
+              {t.catalog.allScenes || 'All Scenes'}
             </button>
-            {SUBGENRE_CATEGORIES.map((group) => (
+            {localizedGroups.map((group) => (
               <button
                 key={group.id}
                 onClick={() => setSelectedCategoryId(group.id)}
@@ -576,40 +606,40 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
               className="flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-white/80 dark:bg-white/[0.08] hover:bg-white dark:hover:bg-white/[0.14] border border-black/10 dark:border-white/10 text-xs font-bold text-[#142347] dark:text-white transition-colors shadow-xs cursor-pointer"
             >
               <ArrowLeft size={14} />
-              {initialGenreId ? (isRu ? 'Назад к жанрам' : 'Back to Moods & Genres') : t.catalog.backToAll}
+              {initialGenreId ? (t.catalog.backToMoodsAndGenres || 'Back to Moods & Genres') : t.catalog.backToAll}
             </button>
           </div>
 
           {/* Hero Banner (no backdrop-blur for smooth GPU rendering) */}
           <div
-            className={`relative rounded-3xl overflow-hidden p-6 sm:p-8 bg-gradient-to-br ${selectedSubgenre.cardGradient} text-white shadow-xl`}
+            className={`relative rounded-3xl overflow-hidden p-6 sm:p-8 bg-gradient-to-br ${localizedSelectedSubgenre.cardGradient} text-white shadow-xl`}
             style={{
-              backgroundImage: `linear-gradient(135deg, ${selectedSubgenre.accentColor} 0%, #11131C 100%)`,
+              backgroundImage: `linear-gradient(135deg, ${localizedSelectedSubgenre.accentColor} 0%, #11131C 100%)`,
             }}
           >
             <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
               <div className="max-w-2xl">
                 <div className="flex items-center gap-2 mb-2.5">
                   <span className="text-[11px] font-bold uppercase tracking-widest text-white/95 bg-black/30 px-3 py-1 rounded-full border border-white/15">
-                    {selectedSubgenre.category}
+                    {localizedSelectedSubgenre.category}
                   </span>
                   <span className="text-[11px] font-bold uppercase tracking-wider text-white/90 bg-white/15 px-2.5 py-1 rounded-full">
-                    YouTube Music + SoundCloud
+                    {t.catalog.sourceBadgeHybrid || 'YouTube Music + SoundCloud'}
                   </span>
                 </div>
 
                 <h1 className="text-3xl sm:text-4xl font-black tracking-tight">
-                  {selectedSubgenre.name}
+                  {localizedSelectedSubgenre.name}
                 </h1>
                 <p className="mt-1.5 text-sm sm:text-base font-semibold text-white/95">
-                  {selectedSubgenre.tagline}
+                  {localizedSelectedSubgenre.tagline}
                 </p>
                 <p className="mt-2 text-xs sm:text-sm text-white/80 leading-relaxed max-w-xl">
-                  {selectedSubgenre.description}
+                  {localizedSelectedSubgenre.description}
                 </p>
 
                 <div className="flex flex-wrap gap-1.5 mt-4">
-                  {selectedSubgenre.tags.map((tag) => (
+                  {localizedSelectedSubgenre.tags.map((tag) => (
                     <span
                       key={tag}
                       className="text-xs font-semibold px-2.5 py-1 rounded-full bg-black/25 text-white border border-white/20"
@@ -628,7 +658,7 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
                   className="flex items-center gap-2 px-5 py-2.5 rounded-full bg-white text-black hover:bg-white/90 font-extrabold transition-transform active:scale-95 shadow-lg disabled:opacity-50 text-sm cursor-pointer"
                 >
                   <Waves size={17} />
-                  {isRu ? 'Запустить волну' : 'Play Wave'}
+                  {t.catalog.playWave || 'Play Wave'}
                 </button>
 
                 <button
@@ -667,8 +697,8 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
             <section className="flex flex-col gap-3">
               <div className="flex items-center justify-between px-1">
                 <h2 className="text-base font-bold text-[#142347] dark:text-white flex items-center gap-2">
-                  <ListMusic size={18} style={{ color: selectedSubgenre.accentColor }} />
-                  {isRu ? 'Подборки и плейлисты' : 'Curated Playlists'} ({genrePlaylists.length})
+                  <ListMusic size={18} style={{ color: localizedSelectedSubgenre.accentColor }} />
+                  {t.catalog.curatedPlaylists || 'Curated Playlists'} ({genrePlaylists.length})
                 </h2>
               </div>
 
@@ -702,7 +732,7 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
                                 icon="disc"
                                 size="100%"
                                 rounded="rounded-xl"
-                                gradientFrom={selectedSubgenre.accentColor}
+                                gradientFrom={localizedSelectedSubgenre.accentColor}
                                 gradientTo="#11131C"
                                 specularBorder={false}
                               />
@@ -739,7 +769,7 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
                         <p className="text-[11px] text-[#64748B] dark:text-white/65 truncate mt-0.5">
                           {pl.creator}
                           {typeof pl.songCount === 'number' && pl.songCount > 0
-                            ? ` • ${pl.songCount} ${isRu ? 'тр.' : 'tracks'}`
+                            ? ` • ${formatTracksShort(t.catalog.tracksShort, pl.songCount)}`
                             : ''}
                         </p>
                       </div>
@@ -761,7 +791,7 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
                 {(['ALL', 'YT', 'SC'] as const).map((filterKey) => {
                   const label =
                     filterKey === 'ALL'
-                      ? `${isRu ? 'Все' : 'All'} (${sourceCounts.all})`
+                      ? `${t.catalog.filterAll || 'All'} (${sourceCounts.all})`
                       : filterKey === 'YT'
                         ? `YouTube (${sourceCounts.yt})`
                         : `SoundCloud (${sourceCounts.sc})`;
@@ -784,7 +814,7 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
 
             {isLoading ? (
               <div className="flex flex-col items-center justify-center py-20 gap-3 text-[#64748B] dark:text-white/80">
-                <Loader2 size={32} className="animate-spin" style={{ color: selectedSubgenre.accentColor }} />
+                <Loader2 size={32} className="animate-spin" style={{ color: localizedSelectedSubgenre.accentColor }} />
                 <p className="text-sm font-medium">{t.catalog.curatingTracks}</p>
               </div>
             ) : displayedTracks.length === 0 ? (
@@ -825,7 +855,7 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
                           imageUrl={track.artworkUrl}
                           source={track.source}
                           sourceId={track.sourceId}
-                          gradientFrom={selectedSubgenre.accentColor}
+                          gradientFrom={localizedSelectedSubgenre.accentColor}
                           gradientTo="#09090B"
                           size={40}
                           rounded="rounded-lg"
@@ -870,7 +900,10 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
           {relatedSubgenres.length > 0 && (
             <section className="flex flex-col gap-2.5 pt-2">
               <h3 className="text-xs font-bold uppercase tracking-wider text-[#64748B] dark:text-white/55">
-                {isRu ? `Ещё в категории «${selectedSubgenre.category}»` : `More in ${selectedSubgenre.category}`}
+                {(t.catalog.moreInCategory || 'More in {category}').replace(
+                  '{category}',
+                  localizedSelectedSubgenre.category
+                )}
               </h3>
               <div className="flex flex-wrap gap-2">
                 {relatedSubgenres.map((rel) => (

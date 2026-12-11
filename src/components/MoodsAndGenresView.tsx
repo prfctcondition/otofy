@@ -11,9 +11,9 @@ import { useToastStore } from '../store/toastStore';
 import { useTranslation } from '../i18n';
 import { apiGetGenreTracks } from '../services/musicApiService';
 import {
-  SUBGENRE_CATEGORIES,
   consumePendingSubgenreId,
   getSubgenreById,
+  getLocalizedSubgenreCategories,
   getNativeCategoryMeta,
   type SubgenreDef,
   type NativeCategoryMeta,
@@ -69,50 +69,6 @@ const SECTIONS_EN: MoodsAndGenresSection[] = [
   },
 ];
 
-const SECTIONS_RU: MoodsAndGenresSection[] = [
-  {
-    title: 'Настроения и события',
-    items: [
-      { id: 'ru-mm-chill', title: 'Отдых', params: '', browseId: '', stripeColor: '#337dff' },
-      { id: 'ru-mm-commute', title: 'В дороге', params: '', browseId: '', stripeColor: '#ffc200' },
-      { id: 'ru-mm-energize', title: 'Заряд энергии', params: '', browseId: '', stripeColor: '#ffc200' },
-      { id: 'ru-mm-feel-good', title: 'Хорошее настроение', params: '', browseId: '', stripeColor: '#00a513' },
-      { id: 'ru-mm-focus', title: 'Концентрация', params: '', browseId: '', stripeColor: '#6366f1' },
-      { id: 'ru-mm-gaming', title: 'Gaming', params: '', browseId: '', stripeColor: '#8b5cf6' },
-      { id: 'ru-mm-party', title: 'Вечеринка', params: '', browseId: '', stripeColor: '#b47bff' },
-      { id: 'ru-mm-romance', title: 'Романтика', params: '', browseId: '', stripeColor: '#e24b00' },
-      { id: 'ru-mm-sad', title: 'Грустная', params: '', browseId: '', stripeColor: '#64748b' },
-      { id: 'ru-mm-sleep', title: 'Сон', params: '', browseId: '', stripeColor: '#b47bff' },
-      { id: 'ru-mm-workout', title: 'Тренировка', params: '', browseId: '', stripeColor: '#ff8500' },
-    ],
-  },
-  {
-    title: 'Жанры',
-    items: [
-      { id: 'ru-g-african', title: 'Африканская', params: '', browseId: '', stripeColor: '#00a513' },
-      { id: 'ru-g-arabic', title: 'Арабская', params: '', browseId: '', stripeColor: '#e24b00' },
-      { id: 'ru-g-blues', title: 'Блюз', params: '', browseId: '', stripeColor: '#337dff' },
-      { id: 'ru-g-bollywood', title: 'Болливуд', params: '', browseId: '', stripeColor: '#b47bff' },
-      { id: 'ru-g-classical', title: 'Классика', params: '', browseId: '', stripeColor: '#7c3aed' },
-      { id: 'ru-g-country', title: 'Кантри и американа', params: '', browseId: '', stripeColor: '#337dff' },
-      { id: 'ru-g-dance', title: 'Танцы и электроника', params: '', browseId: '', stripeColor: '#337dff' },
-      { id: 'ru-g-decades', title: 'Десятилетия', params: '', browseId: '', stripeColor: '#00a513' },
-      { id: 'ru-g-folk', title: 'Фолк и акустика', params: '', browseId: '', stripeColor: '#00a513' },
-      { id: 'ru-g-hip-hop', title: 'Хип-хоп', params: '', browseId: '', stripeColor: '#ff8500' },
-      { id: 'ru-g-indie', title: 'Инди и альтернатива', params: '', browseId: '', stripeColor: '#0d9488' },
-      { id: 'ru-g-jazz', title: 'Джаз', params: '', browseId: '', stripeColor: '#337dff' },
-      { id: 'ru-g-kpop', title: 'K-Pop', params: '', browseId: '', stripeColor: '#b47bff' },
-      { id: 'ru-g-latin', title: 'Латиноамериканская музыка', params: '', browseId: '', stripeColor: '#ffc200' },
-      { id: 'ru-g-metal', title: 'Метал', params: '', browseId: '', stripeColor: '#991b1b' },
-      { id: 'ru-g-pop', title: 'Поп', params: '', browseId: '', stripeColor: '#ff70c5' },
-      { id: 'ru-g-rnb', title: 'R&B и соул', params: '', browseId: '', stripeColor: '#b47bff' },
-      { id: 'ru-g-reggae', title: 'Регги и карибская музыка', params: '', browseId: '', stripeColor: '#ffc200' },
-      { id: 'ru-g-rock', title: 'Рок', params: '', browseId: '', stripeColor: '#e24b00' },
-      { id: 'ru-g-soundtracks', title: 'Саундтреки и мюзиклы', params: '', browseId: '', stripeColor: '#337dff' },
-    ],
-  },
-];
-
 type CategoryFilterId =
   | 'all'
   | 'bass-dubstep'
@@ -124,6 +80,7 @@ type CategoryFilterId =
   | 'classic-genres';
 
 interface EnrichedNativeItem extends MoodOrGenreItem {
+  displayTitle: string;
   meta: NativeCategoryMeta;
 }
 
@@ -136,7 +93,24 @@ interface NormalizedNativeSection {
 }
 
 const FOR_YOU_TITLE_RE = /^(for you|для вас)$/i;
-const MOODS_TITLE_RE = /mood|moment|настроен|событ|момент/i;
+const MOODS_TITLE_RE = /mood|moment|настроен|событ|момент|ánimo|estado|humeur|stimmung|clima|気分|心情/i;
+
+function formatCountLabel(template: string | undefined, count: number, fallbackWord: string): string {
+  if (!template) return `${count} ${fallbackWord}`;
+  return template.includes('{count}')
+    ? template.replace('{count}', String(count))
+    : `${count} ${template}`;
+}
+
+function matchesSubgenreQuery(subgenre: SubgenreDef, q: string): boolean {
+  return (
+    subgenre.name.toLowerCase().includes(q) ||
+    subgenre.category.toLowerCase().includes(q) ||
+    subgenre.tagline.toLowerCase().includes(q) ||
+    subgenre.description.toLowerCase().includes(q) ||
+    subgenre.tags.some((tag) => tag.toLowerCase().includes(q))
+  );
+}
 
 export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }) => {
   const { t, language } = useTranslation();
@@ -149,7 +123,6 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
 
   const playTrack = usePlayerStore((s) => s.playTrack);
   const toastStore = useToastStore();
-  const isRu = language === 'ru';
 
   useEffect(() => {
     const pendingId = consumePendingSubgenreId();
@@ -181,11 +154,7 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
 
   const normalizedNativeSections: NormalizedNativeSection[] = useMemo(() => {
     const rawSections =
-      liveSections && liveSections.length > 0
-        ? liveSections
-        : isRu
-          ? SECTIONS_RU
-          : SECTIONS_EN;
+      liveSections && liveSections.length > 0 ? liveSections : SECTIONS_EN;
 
     const moodsItems: EnrichedNativeItem[] = [];
     const genresItems: EnrichedNativeItem[] = [];
@@ -206,9 +175,11 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
         const key = item.title.trim().toLowerCase();
         if (!key || seenSet.has(key)) continue;
         seenSet.add(key);
+        const meta = getNativeCategoryMeta(item.title, language, item.stripeColor);
         targetItems.push({
           ...item,
-          meta: getNativeCategoryMeta(item.title, isRu, item.stripeColor),
+          displayTitle: meta.title || item.title,
+          meta,
         });
       }
     }
@@ -218,10 +189,10 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
     if (moodsItems.length > 0) {
       result.push({
         id: 'moods-moments',
-        title: isRu ? 'Настроения и моменты' : 'Moods & Moments',
-        subtitle: isRu
-          ? 'Станции по настроению, фокусу, тренировкам и времени суток'
-          : 'Vibe-driven stations for focus, workouts, commutes, and late nights',
+        title: t.moods.moodsAndMoments || 'Moods & Moments',
+        subtitle:
+          t.moods.moodsAndMomentsDesc ||
+          'Vibe-driven stations for focus, workouts, commutes, and late nights',
         accentColor: '#3B82F6',
         items: moodsItems,
       });
@@ -230,62 +201,65 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
     if (genresItems.length > 0) {
       result.push({
         id: 'classic-genres',
-        title: isRu ? 'Классические жанры' : 'Classic Genres',
-        subtitle: isRu
-          ? 'Ключевые музыкальные направления и глобальные сцены YouTube Music'
-          : 'Essential musical traditions, global sounds, and timeless YouTube Music genres',
+        title: t.moods.classicGenres || 'Classic Genres',
+        subtitle:
+          t.moods.classicGenresDesc ||
+          'Essential musical traditions, global sounds, and timeless YouTube Music genres',
         accentColor: '#10B981',
         items: genresItems,
       });
     }
 
     return result;
-  }, [liveSections, isRu]);
+  }, [liveSections, language, t]);
+
+  const localizedSubgenreGroups = useMemo(
+    () => getLocalizedSubgenreCategories(language),
+    [language]
+  );
 
   const filterPills: Array<{ id: CategoryFilterId; label: string; accentColor?: string }> = useMemo(
     () => [
-      { id: 'all', label: isRu ? 'Все' : 'All' },
-      { id: 'bass-dubstep', label: 'Bass & Dubstep', accentColor: '#7C3AED' },
-      { id: 'hard-rave', label: 'Hard & Rave', accentColor: '#EF4444' },
-      { id: 'electronic-internet', label: 'Electronic & Internet', accentColor: '#EC4899' },
-      { id: 'rock-metal-alt', label: 'Rock & Metal', accentColor: '#64748B' },
-      { id: 'hiphop-rap', label: 'Hip-Hop & Rap', accentColor: '#EA580C' },
+      { id: 'all', label: t.moods.filterAll || t.moods.allMoods || 'All' },
+      ...localizedSubgenreGroups.map((group) => ({
+        id: group.id as CategoryFilterId,
+        label: group.title,
+        accentColor: group.accentColor,
+      })),
       {
         id: 'moods-moments',
-        label: isRu ? 'Настроения и моменты' : 'Moods & Moments',
+        label: t.moods.moodsAndMoments || 'Moods & Moments',
         accentColor: '#3B82F6',
       },
       {
         id: 'classic-genres',
-        label: isRu ? 'Классические жанры' : 'Classic Genres',
+        label: t.moods.classicGenres || 'Classic Genres',
         accentColor: '#10B981',
       },
     ],
-    [isRu]
+    [t, localizedSubgenreGroups]
   );
 
   const filteredSubgenreGroups = useMemo(() => {
     if (selectedFilter === 'moods-moments' || selectedFilter === 'classic-genres') return [];
     const q = searchFilter.toLowerCase().trim();
 
-    return SUBGENRE_CATEGORIES.filter(
-      (group) => selectedFilter === 'all' || group.id === selectedFilter
-    )
+    return localizedSubgenreGroups
+      .filter((group) => selectedFilter === 'all' || group.id === selectedFilter)
       .map((group) => ({
         ...group,
         items: q
-          ? group.items.filter(
-              (item) =>
-                item.name.toLowerCase().includes(q) ||
-                item.category.toLowerCase().includes(q) ||
-                item.tagline.toLowerCase().includes(q) ||
-                item.description.toLowerCase().includes(q) ||
-                item.tags.some((tag) => tag.toLowerCase().includes(q))
-            )
+          ? group.items.filter((item) => {
+              const base = getSubgenreById(item.id);
+              return (
+                matchesSubgenreQuery(item, q) ||
+                (base ? matchesSubgenreQuery(base, q) : false)
+              );
+            })
           : group.items,
       }))
       .filter((group) => group.items.length > 0);
-  }, [selectedFilter, searchFilter]);
+  }, [localizedSubgenreGroups, selectedFilter, searchFilter]);
 
   const filteredNativeSections = useMemo(() => {
     if (
@@ -306,6 +280,7 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
           ? sec.items.filter(
               (item) =>
                 item.title.toLowerCase().includes(q) ||
+                item.displayTitle.toLowerCase().includes(q) ||
                 sec.title.toLowerCase().includes(q) ||
                 item.meta.description.toLowerCase().includes(q) ||
                 item.meta.tags.some((tag) => tag.toLowerCase().includes(q))
@@ -315,22 +290,23 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
       .filter((sec) => sec.items.length > 0);
   }, [normalizedNativeSections, selectedFilter, searchFilter]);
 
-  const handlePlayCategory = async (item: MoodOrGenreItem) => {
+  const handlePlayCategory = async (item: EnrichedNativeItem) => {
     setLoadingItemId(item.id);
-    const stationTitle = t.moods?.stationStarted || (isRu ? 'Станция запущена' : 'Station Started');
-    const errorTitle = isRu ? 'Ошибка' : 'Error';
-    const noTracksPrefix = t.moods?.noTracksFound || (isRu ? 'Не удалось найти треки для' : 'No tracks found for');
+    const displayTitle = item.displayTitle || item.title;
+    const stationTitle = t.moods.stationStarted || 'Station Started';
+    const errorTitle = t.moods.errorTitle || 'Error';
+    const noTracksPrefix = t.moods.noTracksFound || 'No tracks found for';
 
     try {
       const tracks = await apiGetGenreTracks(item.title);
       if (tracks && tracks.length > 0) {
-        toastStore.success(stationTitle, `${item.title} (${tracks.length})`);
+        toastStore.success(stationTitle, `${displayTitle} (${tracks.length})`);
         playTrack(tracks[0], tracks);
       } else {
-        toastStore.error(errorTitle, `${noTracksPrefix} «${item.title}»`);
+        toastStore.error(errorTitle, `${noTracksPrefix} «${displayTitle}»`);
       }
     } catch {
-      toastStore.error(errorTitle, `${noTracksPrefix} «${item.title}»`);
+      toastStore.error(errorTitle, `${noTracksPrefix} «${displayTitle}»`);
     } finally {
       setLoadingItemId(null);
     }
@@ -339,9 +315,9 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
   const handleQuickPlaySubgenre = async (subgenre: SubgenreDef, e: React.MouseEvent) => {
     e.stopPropagation();
     setLoadingSubgenreId(subgenre.id);
-    const stationTitle = t.moods?.stationStarted || (isRu ? 'Станция запущена' : 'Station Started');
-    const errorTitle = isRu ? 'Ошибка' : 'Error';
-    const noTracksPrefix = t.moods?.noTracksFound || (isRu ? 'Не удалось найти треки для' : 'No tracks found for');
+    const stationTitle = t.moods.stationStarted || 'Station Started';
+    const errorTitle = t.moods.errorTitle || 'Error';
+    const noTracksPrefix = t.moods.noTracksFound || 'No tracks found for';
 
     try {
       const electronApi = window.electronAPI as any;
@@ -427,9 +403,7 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
                 {t.moods?.title || 'Moods & Genres'}
               </h1>
               <p className="text-xs text-slate-500 dark:text-white/60 mt-0.5">
-                {isRu
-                  ? 'Сцены, поджанры и подборки настроений YouTube Music + SoundCloud'
-                  : 'Subgenres, scenes & mood stations powered by YouTube Music + SoundCloud'}
+                {t.moods?.subtitle || 'Subgenres, scenes & mood stations powered by YouTube Music + SoundCloud'}
               </p>
             </div>
           </div>
@@ -477,7 +451,7 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
         <div className="relative z-10 flex flex-col items-center justify-center py-20 text-center text-slate-500 dark:text-white/65 gap-3">
           <Disc3 size={36} className="opacity-50" />
           <p className="text-sm font-medium">
-            {isRu ? 'Ничего не найдено по этому фильтру' : 'No moods, genres, or subgenres matched your filter'}
+            {t.moods?.noFilterResults || 'No moods, genres, or subgenres matched your filter'}
           </p>
           <button
             onClick={() => {
@@ -486,7 +460,7 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
             }}
             className="px-4 py-1.5 rounded-full text-xs font-bold bg-[#142347] text-white dark:bg-white dark:text-black cursor-pointer"
           >
-            {isRu ? 'Сбросить фильтр' : 'Reset filters'}
+            {t.moods?.resetFilters || 'Reset filters'}
           </button>
         </div>
       ) : (
@@ -498,12 +472,15 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
                 <div className="flex items-center gap-2">
                   <Sparkles size={18} className="text-indigo-500 dark:text-indigo-400" />
                   <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-[#142347] dark:text-white">
-                    {isRu ? 'Поджанры и сцены' : 'Subgenres & Scenes'}
+                    {t.moods?.subgenresHeading || 'Subgenres & Scenes'}
                   </h2>
                 </div>
                 <span className="text-xs font-semibold text-slate-500 dark:text-white/55">
-                  {filteredSubgenreGroups.reduce((acc, g) => acc + g.items.length, 0)}{' '}
-                  {isRu ? 'сцен' : 'scenes'}
+                  {formatCountLabel(
+                    t.moods?.scenesCount,
+                    filteredSubgenreGroups.reduce((acc, g) => acc + g.items.length, 0),
+                    'scenes'
+                  )}
                 </span>
               </div>
 
@@ -535,7 +512,7 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
                         isLoading={loadingSubgenreId === subgenre.id}
                         onClick={() => setActiveSubgenreId(subgenre.id)}
                         onPlay={(e) => handleQuickPlaySubgenre(subgenre, e)}
-                        playTitle={`${isRu ? 'Включить' : 'Play'} ${subgenre.name}`}
+                        playTitle={(t.moods?.playItem || 'Play {title}').replace('{title}', subgenre.name)}
                       />
                     ))}
                   </div>
@@ -551,12 +528,15 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
                 <div className="flex items-center gap-2">
                   <Disc3 size={18} className="text-emerald-500 dark:text-emerald-400" />
                   <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-[#142347] dark:text-white">
-                    {isRu ? 'Настроения и классические жанры' : 'Moods & Classic Genres'}
+                    {t.moods?.moodsAndClassicHeading || 'Moods & Classic Genres'}
                   </h2>
                 </div>
                 <span className="text-xs font-semibold text-slate-500 dark:text-white/55">
-                  {filteredNativeSections.reduce((acc, s) => acc + s.items.length, 0)}{' '}
-                  {isRu ? 'категорий' : 'categories'}
+                  {formatCountLabel(
+                    t.moods?.categoriesCount,
+                    filteredNativeSections.reduce((acc, s) => acc + s.items.length, 0),
+                    'categories'
+                  )}
                 </span>
               </div>
 
@@ -581,7 +561,7 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
                     {sec.items.map((item) => (
                       <GenreSceneCard
                         key={item.id}
-                        title={item.title}
+                        title={item.displayTitle}
                         description={item.meta.description}
                         tags={item.meta.tags.slice(0, 3)}
                         accentColor={item.meta.accentColor}
@@ -591,7 +571,7 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
                           e.stopPropagation();
                           handlePlayCategory(item);
                         }}
-                        playTitle={`${isRu ? 'Включить' : 'Play'} ${item.title}`}
+                        playTitle={(t.moods?.playItem || 'Play {title}').replace('{title}', item.displayTitle)}
                       />
                     ))}
                   </div>

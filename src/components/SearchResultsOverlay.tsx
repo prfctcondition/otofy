@@ -5,6 +5,7 @@ import { useSearchStore } from '../store/searchStore';
 import { usePlayerStore } from '../store/playerStore';
 import { useLibraryStore } from '../store/libraryStore';
 import { ArtistLinks } from './ArtistLinks';
+import { useTranslation } from '../i18n';
 import type { SearchResult, SearchPlaylistResult, Track } from '../types';
 
 interface SearchResultsOverlayProps {
@@ -18,6 +19,7 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
   onClose,
   onOpenArtist,
 }) => {
+  const { t } = useTranslation();
   const {
     query,
     results,
@@ -85,7 +87,7 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
       >
         <div className="pointer-events-auto inline-flex items-center gap-2.5 px-4 py-2.5 rounded-full bg-white dark:bg-[#0C0C10] border border-black/10 dark:border-white/15 shadow-[0_12px_32px_rgba(0,0,0,0.22)] text-xs font-bold text-[#142347] dark:text-white animate-in fade-in zoom-in-95 duration-150">
           <Loader2 size={15} className="animate-spin text-[#142347] dark:text-white shrink-0" />
-          <span>Resolving link...</span>
+          <span>{t.searchOverlay.resolvingLink}</span>
         </div>
       </div>
     );
@@ -267,7 +269,7 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
                   : 'text-[#64748B] dark:text-white/70 hover:text-[#142347] dark:hover:text-white'
               }`}
             >
-              Tracks
+              {t.searchOverlay.tracks}
             </button>
             <button
               onClick={() => setContentType('playlists')}
@@ -277,7 +279,7 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
                   : 'text-[#64748B] dark:text-white/70 hover:text-[#142347] dark:hover:text-white'
               }`}
             >
-              Playlists
+              {t.searchOverlay.playlists}
             </button>
           </div>
 
@@ -285,7 +287,7 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
           <div className="inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/10 border border-black/[0.05] dark:border-white/10 text-[10px] font-bold">
             {(
               [
-                { id: 'ALL', label: 'ALL' },
+                { id: 'ALL', label: t.searchOverlay.sourceAll },
                 { id: 'YT', label: 'YT' },
                 { id: 'SC', label: 'SC' },
               ] as const
@@ -307,12 +309,12 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
           {/* Clean / Raw Filter Mode */}
           <div
             className="inline-flex items-center p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/10 border border-black/[0.05] dark:border-white/10 text-[10px] font-bold"
-            title="Clean: prioritizes official releases & hides reuploads • Raw: unfiltered YT/SC results including slowed+reverb, nightcore & remixes"
+            title={t.searchOverlay.filterModeTooltip}
           >
             {(
               [
-                { id: 'clean', label: 'CLEAN' },
-                { id: 'raw', label: 'RAW' },
+                { id: 'clean', label: t.searchOverlay.filterClean },
+                { id: 'raw', label: t.searchOverlay.filterRaw },
               ] as const
             ).map((mode) => (
               <button
@@ -333,10 +335,10 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
         <span className="inline-flex items-center gap-1.5 text-[#142347] dark:text-white font-bold">
           {isSearching && hasEntities && <Loader2 size={12} className="animate-spin opacity-75" />}
           {resolvedType === 'playlist' && playlistCard
-            ? `Playlist (${playlistCard.songCount || results.length})`
+            ? `${t.searchOverlay.playlistLabel} (${playlistCard.songCount || results.length})`
             : contentType === 'tracks'
-            ? `Tracks (${results.length})`
-            : `Playlists (${playlistResults.length})`}
+            ? `${t.searchOverlay.tracks} (${results.length})`
+            : `${t.searchOverlay.playlists} (${playlistResults.length})`}
         </span>
       </div>
 
@@ -346,7 +348,7 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
           <div className="flex items-center gap-2 px-2 py-1 text-xs font-bold uppercase tracking-wider text-[#142347] dark:text-white">
             <Loader2 size={14} className="animate-spin shrink-0" />
             <span>
-              {contentType === 'playlists' ? 'Searching Playlists...' : 'Searching YouTube Music & SoundCloud...'}
+              {contentType === 'playlists' ? t.searchOverlay.searchingPlaylists : t.searchOverlay.searchingTracks}
             </span>
           </div>
           {[0, 1, 2, 3].map((idx) => (
@@ -401,7 +403,7 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
                   {playlistCard.title}
                 </span>
                 <span className="flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#142347] dark:bg-white text-white dark:text-black shrink-0">
-                  <ListMusic size={10} /> Playlist
+                  <ListMusic size={10} /> {t.searchOverlay.playlistLabel}
                 </span>
               </div>
               <span className="text-xs text-[#334155] dark:text-white/80 font-semibold truncate mt-0.5">

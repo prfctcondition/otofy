@@ -1,3 +1,6 @@
+import { getCatalogLocaleBundle } from './catalogTranslations/index';
+import type { SupportedLanguage } from '../store/settingsStore';
+
 export interface SubgenreFeaturedTile {
   id: string;
   name: string;
@@ -570,6 +573,76 @@ export function getSubgenreById(id: string): SubgenreDef | undefined {
   return ALL_SUBGENRES.find((item) => item.id === id);
 }
 
+export function getLocalizedSubgenre(
+  idOrDef: string | SubgenreDef,
+  language: SupportedLanguage
+): SubgenreDef {
+  const def = typeof idOrDef === 'string' ? getSubgenreById(idOrDef) : idOrDef;
+  if (!def) {
+    const fallbackId = typeof idOrDef === 'string' ? idOrDef : 'unknown';
+    return {
+      id: fallbackId,
+      name: fallbackId,
+      category: '',
+      tagline: '',
+      description: '',
+      accentColor: '#6366F1',
+      cardGradient: 'from-slate-600 via-zinc-800 to-black',
+      searchQueries: [fallbackId],
+      tags: [],
+    };
+  }
+  if (language === 'en') {
+    return def;
+  }
+  const bundle = getCatalogLocaleBundle(language);
+  const tr = bundle?.subgenres[def.id];
+  if (!tr) {
+    return def;
+  }
+  return {
+    ...def,
+    category: tr.category || def.category,
+    tagline: tr.tagline || def.tagline,
+    description: tr.description || def.description,
+    tags: Array.isArray(tr.tags) && tr.tags.length > 0 ? tr.tags : def.tags,
+  };
+}
+
+export function getLocalizedSubgenreGroup(
+  groupIdOrDef: string | SubgenreCategoryGroup,
+  language: SupportedLanguage
+): SubgenreCategoryGroup {
+  const group =
+    typeof groupIdOrDef === 'string'
+      ? SUBGENRE_CATEGORIES.find((g) => g.id === groupIdOrDef)
+      : groupIdOrDef;
+  if (!group) {
+    const fallbackId = typeof groupIdOrDef === 'string' ? groupIdOrDef : 'unknown';
+    return {
+      id: fallbackId,
+      title: fallbackId,
+      subtitle: '',
+      accentColor: '#6366F1',
+      items: [],
+    };
+  }
+  const bundle = language === 'en' ? undefined : getCatalogLocaleBundle(language);
+  const tr = bundle?.groups[group.id];
+  return {
+    ...group,
+    title: tr?.title || group.title,
+    subtitle: tr?.subtitle || group.subtitle,
+    items: group.items.map((item) => getLocalizedSubgenre(item, language)),
+  };
+}
+
+export function getLocalizedSubgenreCategories(
+  language: SupportedLanguage
+): SubgenreCategoryGroup[] {
+  return SUBGENRE_CATEGORIES.map((group) => getLocalizedSubgenreGroup(group, language));
+}
+
 const FEATURED_SUBGENRE_IDS = [
   'dubstep',
   'drum-and-bass',
@@ -613,6 +686,7 @@ export function consumePendingSubgenreId(): string | null {
 }
 
 export interface NativeCategoryMeta {
+  title?: string;
   description: string;
   tags: string[];
   accentColor: string;
@@ -1072,37 +1146,94 @@ function pickFallbackAccent(title: string, fallbackColor?: string): string {
 
 export function getNativeCategoryMeta(
   title: string,
-  isRu: boolean,
+  languageOrIsRu: SupportedLanguage | boolean,
   fallbackColor?: string
 ): NativeCategoryMeta {
+  const language: SupportedLanguage =
+    typeof languageOrIsRu === 'boolean' ? (languageOrIsRu ? 'ru' : 'en') : languageOrIsRu;
+
   const normalized = title
     .trim()
     .toLowerCase()
     .replace(/&amp;/g, '&')
     .replace(/\s+/g, ' ');
 
-  const canonicalKey = NATIVE_CATEGORY_ALIASES[normalized];
+  const bundle = language === 'en' ? undefined : getCatalogLocaleBundle(language);
+
+  let canonicalKey =
+    NATIVE_CATEGORY_ALIASES[normalized] ||
+    (NATIVE_CATEGORY_ENTRIES[normalized] ? normalized : undefined);
+
+  if (!canonicalKey && bundle?.nativeCategories) {
+    for (const [key, nat] of Object.entries(bundle.nativeCategories)) {
+      if (nat.title && nat.title.trim().toLowerCase() === normalized) {
+        canonicalKey = key;
+        break;
+      }
+    }
+  }
+
   const entry = canonicalKey ? NATIVE_CATEGORY_ENTRIES[canonicalKey] : undefined;
+  const accentColor = entry ? entry.accentColor : pickFallbackAccent(title, fallbackColor);
+
+  if (language !== 'en') {
+    const nat = canonicalKey ? bundle?.nativeCategories[canonicalKey] : undefined;
+    if (nat) {
+      return {
+        title: nat.title || title,
+        description: nat.description,
+        tags: nat.tags,
+        accentColor,
+      };
+    }
+
+    if (entry) {
+      if (language === 'ru') {
+        return {
+          title,
+          description: entry.ru.description,
+          tags: entry.ru.tags,
+          accentColor: entry.accentColor,
+        };
+      }
+      return {
+        title,
+        description: entry.en.description,
+        tags: entry.en.tags,
+        accentColor: entry.accentColor,
+      };
+    }
+
+    if (bundle) {
+      return {
+        title,
+        description: bundle.nativeFallbackDescription.replace('{title}', title),
+        tags: bundle.nativeFallbackTags,
+        accentColor,
+      };
+    }
+
+    if (language === 'ru') {
+      return {
+        title,
+        description: `Кураторские подборки, миксы и бесконечная радиостанция YouTube Music в категории «${title}».`,
+        tags: ['YouTube Music', 'Подборка', 'Радио'],
+        accentColor,
+      };
+    }
+  }
 
   if (entry) {
-    const localized = isRu ? entry.ru : entry.en;
     return {
-      description: localized.description,
-      tags: localized.tags,
+      title,
+      description: entry.en.description,
+      tags: entry.en.tags,
       accentColor: entry.accentColor,
     };
   }
 
-  const accentColor = pickFallbackAccent(title, fallbackColor);
-  if (isRu) {
-    return {
-      description: `Кураторские подборки, миксы и бесконечная радиостанция YouTube Music в категории «${title}».`,
-      tags: ['YouTube Music', 'Подборка', 'Радио'],
-      accentColor,
-    };
-  }
-
   return {
+    title,
     description: `Curated mixes, playlists, and endless YouTube Music radio for ${title}.`,
     tags: ['YouTube Music', 'Curated', 'Radio'],
     accentColor,
