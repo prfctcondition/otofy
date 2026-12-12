@@ -480,10 +480,10 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
           </div>
 
           {/* Category Filter Pills */}
-          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <button
               onClick={() => setSelectedCategoryId('all')}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-bold shrink-0 transition-colors cursor-pointer ${
+              className={`px-3 py-1.5 rounded-full text-xs font-bold shrink-0 transition-colors cursor-pointer ${
                 selectedCategoryId === 'all'
                   ? 'bg-[#142347] text-white dark:bg-white dark:text-black'
                   : 'bg-white/70 dark:bg-white/[0.07] text-[#475569] dark:text-white/75 hover:bg-white dark:hover:bg-white/[0.12] border border-black/10 dark:border-white/10'
@@ -495,7 +495,7 @@ export const GenreCatalogScreen: React.FC<GenreCatalogScreenProps> = ({
               <button
                 key={group.id}
                 onClick={() => setSelectedCategoryId(group.id)}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-bold shrink-0 transition-colors cursor-pointer flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-full text-xs font-bold shrink-0 transition-colors cursor-pointer flex items-center gap-1.5 ${
                   selectedCategoryId === group.id
                     ? 'bg-[#142347] text-white dark:bg-white dark:text-black'
                     : 'bg-white/70 dark:bg-white/[0.07] text-[#475569] dark:text-white/75 hover:bg-white dark:hover:bg-white/[0.12] border border-black/10 dark:border-white/10'

@@ -386,7 +386,7 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
   return (
     <div
       id="moods-and-genres-view"
-      className="flex-1 overflow-y-auto px-6 py-6 pb-24 relative select-none bg-transparent text-[#142347] dark:text-white"
+      className="@container flex-1 overflow-y-auto px-6 py-6 pb-24 relative select-none bg-transparent text-[#142347] dark:text-white"
     >
       <div className="relative z-10 flex flex-col gap-4 mb-7">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -421,14 +421,14 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
         </div>
 
         {/* Category Filter Pills */}
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+        <div className="flex flex-wrap items-center gap-1.5 @[640px]:gap-2">
           {filterPills.map((pill) => {
             const isActive = selectedFilter === pill.id;
             return (
               <button
                 key={pill.id}
                 onClick={() => setSelectedFilter(pill.id)}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-bold shrink-0 transition-colors cursor-pointer flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-full text-xs font-bold shrink-0 transition-colors cursor-pointer flex items-center gap-1.5 ${
                   isActive
                     ? 'bg-[#142347] text-white dark:bg-white dark:text-black shadow-xs'
                     : 'bg-white/75 hover:bg-white dark:bg-white/[0.07] dark:hover:bg-white/[0.13] text-slate-700 dark:text-white/80 border border-black/10 dark:border-white/10'

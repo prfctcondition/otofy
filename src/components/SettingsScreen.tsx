@@ -122,7 +122,12 @@ export const SettingsScreen: React.FC = () => {
       if (window.electronAPI?.clearCache) {
         await window.electronAPI.clearCache();
       }
-      setCacheSize('0 MB');
+      if (window.electronAPI?.getCacheSize) {
+        const res = await window.electronAPI.getCacheSize().catch(() => null);
+        setCacheSize(res?.formatted || '0 MB');
+      } else {
+        setCacheSize('0 MB');
+      }
       useToastStore.getState().success(
         t.settings?.storage?.cacheClearedToast || 'Cache Cleared',
         t.settings?.storage?.cacheClearedToastDesc || 'Temporary files and network cache have been removed.'
@@ -864,10 +869,10 @@ export const SettingsScreen: React.FC = () => {
             <div className="flex items-center justify-between gap-4 pt-1">
               <div>
                 <span className="text-sm font-semibold block">
-                  {t.settings?.storage?.localCache || 'Local cache'}
+                  {t.settings?.storage?.localCache || 'App & engine cache'}
                 </span>
                 <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
-                  {t.settings?.storage?.localCacheDesc || 'Temporary audio streams, artwork previews, and cached metadata.'}
+                  {t.settings?.storage?.localCacheDesc || 'Chromium HTTP, GPU & script cache and temporary stream buffers.'}
                 </p>
               </div>
               <div className="flex items-center gap-3">
@@ -892,12 +897,12 @@ export const SettingsScreen: React.FC = () => {
               <div className="flex items-center justify-between gap-4 pt-4">
                 <div>
                   <span className="text-sm font-semibold block">
-                    {t.settings?.storage?.artworkCacheTitle || 'Artwork cache (otofy-art)'}
+                    {t.settings?.storage?.artworkCacheTitle || 'Artwork cache'}
                   </span>
                   <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
                     {(
                       t.settings?.storage?.artworkCacheDesc ||
-                      'Locally resized album, artist, and playlist artwork ({count} cached files).'
+                      'Locally cached album, artist, and playlist covers for instant offline loading ({count} cached files).'
                     ).replace('{count}', String(coverCacheStats?.diskFiles ?? 0))}
                   </p>
                 </div>

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, globalShortcut, session, Tray, Menu, nativeImage, dialog, shell, protocol, net } from 'electron';
+import { app, BrowserWindow, ipcMain, session, Tray, Menu, nativeImage, dialog, shell, protocol, net, powerSaveBlocker } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import dns from 'dns';
@@ -37,6 +37,273 @@ if (process.platform === 'win32') {
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
+let powerSaveBlockerId: number | null = null;
+
+interface TaskbarPlaybackState {
+  hasTrack: boolean;
+  isPlaying: boolean;
+  isLiked: boolean;
+  title?: string;
+  artist?: string;
+}
+
+let lastTaskbarState: TaskbarPlaybackState = {
+  hasTrack: false,
+  isPlaying: false,
+  isLiked: false,
+};
+
+function updatePowerSaveBlocker(isPlaying: boolean): void {
+  try {
+    if (isPlaying) {
+      if (powerSaveBlockerId === null || !powerSaveBlocker.isStarted(powerSaveBlockerId)) {
+        powerSaveBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+      }
+    } else if (powerSaveBlockerId !== null) {
+      if (powerSaveBlocker.isStarted(powerSaveBlockerId)) {
+        powerSaveBlocker.stop(powerSaveBlockerId);
+      }
+      powerSaveBlockerId = null;
+    }
+  } catch (err) {
+    console.warn('[PowerSaveBlocker] Update failed:', err);
+  }
+}
+
+// Anti-aliased 32x32 white-on-transparent bitmap icons for Windows Taskbar ThumbarButtons
+function createTaskbarIcon(
+  drawPixel: (x: number, y: number) => number
+): Electron.NativeImage {
+  const size = 32;
+  const buf = Buffer.alloc(size * size * 4, 0);
+  // 2x2 subpixel supersampling for crisp edges at any DPI
+  for (let py = 0; py < size; py++) {
+    for (let px = 0; px < size; px++) {
+      let coverage = 0;
+      for (let sy = 0; sy < 2; sy++) {
+        for (let sx = 0; sx < 2; sx++) {
+          const ux = (px + (sx + 0.5) / 2) / size;
+          const uy = (py + (sy + 0.5) / 2) / size;
+          coverage += Math.max(0, Math.min(1, drawPixel(ux, uy)));
+        }
+      }
+      coverage /= 4;
+      if (coverage > 0.01) {
+        const idx = (py * size + px) * 4;
+        const a = Math.round(coverage * 255);
+        // Premultiplied BGRA byte order expected by nativeImage.createFromBitmap on Windows/Skia
+        buf[idx] = a;
+        buf[idx + 1] = a;
+        buf[idx + 2] = a;
+        buf[idx + 3] = a;
+      }
+    }
+  }
+  return nativeImage.createFromBitmap(buf, { width: size, height: size });
+}
+
+function pointInTriangle(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number
+): boolean {
+  const v0x = cx - ax;
+  const v0y = cy - ay;
+  const v1x = bx - ax;
+  const v1y = by - ay;
+  const v2x = px - ax;
+  const v2y = py - ay;
+
+  const dot00 = v0x * v0x + v0y * v0y;
+  const dot01 = v0x * v1x + v0y * v1y;
+  const dot02 = v0x * v2x + v0y * v2y;
+  const dot11 = v1x * v1x + v1y * v1y;
+  const dot12 = v1x * v2x + v1y * v2y;
+
+  const invDenom = 1 / (dot00 * dot11 - dot01 * dot01);
+  const u = (dot11 * dot02 - dot01 * dot12) * invDenom;
+  const v = (dot00 * dot12 - dot01 * dot02) * invDenom;
+  return u >= 0 && v >= 0 && u + v <= 1;
+}
+
+function heartSignedDistance(ux: number, uy: number): number {
+  // Exact 2D heart SDF (Inigo Quilez), mapped cleanly into [0..1]x[0..1]
+  const scale = 0.52;
+  const px = Math.abs(ux - 0.5) / scale;
+  const py = (0.78 - uy) / scale;
+  if (px + py > 1.0) {
+    const dx = px - 0.25;
+    const dy = py - 0.75;
+    return (Math.sqrt(dx * dx + dy * dy) - Math.SQRT2 / 4.0) * scale;
+  }
+  const d1x = px;
+  const d1y = py - 1.0;
+  const m = 0.5 * Math.max(px + py, 0.0);
+  const d2x = px - m;
+  const d2y = py - m;
+  const d = Math.sqrt(Math.min(d1x * d1x + d1y * d1y, d2x * d2x + d2y * d2y));
+  const s = px - py >= 0 ? 1 : -1;
+  return d * s * scale;
+}
+
+let cachedTaskbarIcons: {
+  likeOutline: Electron.NativeImage;
+  likeFilled: Electron.NativeImage;
+  prev: Electron.NativeImage;
+  play: Electron.NativeImage;
+  pause: Electron.NativeImage;
+  next: Electron.NativeImage;
+} | null = null;
+
+function getTaskbarIcons() {
+  if (cachedTaskbarIcons) return cachedTaskbarIcons;
+  cachedTaskbarIcons = {
+    likeOutline: createTaskbarIcon((x, y) => {
+      const d = heartSignedDistance(x, y);
+      const distToStroke = Math.abs(d + 0.025) - 0.028;
+      return 1 - Math.max(0, Math.min(1, (distToStroke + 0.015) / 0.03));
+    }),
+    likeFilled: createTaskbarIcon((x, y) => {
+      const d = heartSignedDistance(x, y);
+      return 1 - Math.max(0, Math.min(1, (d + 0.015) / 0.03));
+    }),
+    prev: createTaskbarIcon((x, y) => {
+      const inBar = x >= 0.22 && x <= 0.31 && y >= 0.24 && y <= 0.76;
+      const inTri = pointInTriangle(x, y, 0.34, 0.5, 0.76, 0.24, 0.76, 0.76);
+      return inBar || inTri ? 1 : 0;
+    }),
+    play: createTaskbarIcon((x, y) =>
+      pointInTriangle(x, y, 0.31, 0.21, 0.31, 0.79, 0.78, 0.5) ? 1 : 0
+    ),
+    pause: createTaskbarIcon((x, y) => {
+      const leftBar = x >= 0.27 && x <= 0.43 && y >= 0.22 && y <= 0.78;
+      const rightBar = x >= 0.57 && x <= 0.73 && y >= 0.22 && y <= 0.78;
+      return leftBar || rightBar ? 1 : 0;
+    }),
+    next: createTaskbarIcon((x, y) => {
+      const inTri = pointInTriangle(x, y, 0.24, 0.24, 0.24, 0.76, 0.66, 0.5);
+      const inBar = x >= 0.69 && x <= 0.78 && y >= 0.24 && y <= 0.76;
+      return inBar || inTri ? 1 : 0;
+    }),
+  };
+  return cachedTaskbarIcons;
+}
+
+type TaskbarAction = 'toggle-like' | 'prev' | 'play-pause' | 'next';
+
+let windowReadyForTaskbar = false;
+let thumbarButtonsApplied = false;
+let thumbarNeedsReapply = true;
+let thumbarRetryTimer: NodeJS.Timeout | null = null;
+let thumbarRetryAttempt = 0;
+let activeThumbarButtons: Electron.ThumbarButton[] = [];
+let lastTaskbarDispatch: { action: TaskbarAction; source: 'click' | 'wm_command'; at: number } | null = null;
+
+function clearThumbarRetry(): void {
+  if (thumbarRetryTimer) {
+    clearTimeout(thumbarRetryTimer);
+    thumbarRetryTimer = null;
+  }
+}
+
+function sendTaskbarAction(
+  action: TaskbarAction,
+  source: 'click' | 'wm_command' = 'click'
+): void {
+  const now = Date.now();
+  if (
+    lastTaskbarDispatch &&
+    lastTaskbarDispatch.source !== source &&
+    lastTaskbarDispatch.action === action &&
+    now - lastTaskbarDispatch.at < 80
+  ) {
+    return;
+  }
+  lastTaskbarDispatch = { action, source, at: now };
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('taskbar:action', action);
+  }
+}
+
+function applyTaskbarState(state: TaskbarPlaybackState): void {
+  lastTaskbarState = state;
+  updatePowerSaveBlocker(state.isPlaying);
+
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+
+  const titleText =
+    state.hasTrack && state.title
+      ? state.artist
+        ? `${state.artist} - ${state.title}`
+        : state.title
+      : 'Otofy';
+  try {
+    mainWindow.setTitle(titleText);
+  } catch {}
+
+  if (process.platform !== 'win32') return;
+  if (!windowReadyForTaskbar) {
+    thumbarNeedsReapply = true;
+    return;
+  }
+
+  try {
+    const icons = getTaskbarIcons();
+    // Electron C++ GetThumbarButtonFlags rejects 'enabled' string and defaults empty flags to THBF_ENABLED
+    const buttonFlags: string[] = state.hasTrack ? [] : ['disabled'];
+    activeThumbarButtons = [
+      {
+        tooltip: state.isLiked ? 'Remove from Liked Songs' : 'Save to Liked Songs',
+        icon: state.isLiked ? icons.likeFilled : icons.likeOutline,
+        flags: buttonFlags,
+        click: () => sendTaskbarAction('toggle-like', 'click'),
+      },
+      {
+        tooltip: 'Previous Track',
+        icon: icons.prev,
+        flags: buttonFlags,
+        click: () => sendTaskbarAction('prev', 'click'),
+      },
+      {
+        tooltip: state.isPlaying ? 'Pause' : 'Play',
+        icon: state.isPlaying ? icons.pause : icons.play,
+        flags: buttonFlags,
+        click: () => sendTaskbarAction('play-pause', 'click'),
+      },
+      {
+        tooltip: 'Next Track',
+        icon: icons.next,
+        flags: buttonFlags,
+        click: () => sendTaskbarAction('next', 'click'),
+      },
+    ];
+    const ok = mainWindow.setThumbarButtons(activeThumbarButtons);
+    if (ok) {
+      thumbarButtonsApplied = true;
+      thumbarNeedsReapply = false;
+      thumbarRetryAttempt = 0;
+      clearThumbarRetry();
+    } else if (thumbarRetryAttempt < 5) {
+      const delayMs = 200 * Math.pow(2, thumbarRetryAttempt);
+      thumbarRetryAttempt += 1;
+      clearThumbarRetry();
+      thumbarRetryTimer = setTimeout(() => {
+        thumbarRetryTimer = null;
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          applyTaskbarState(lastTaskbarState);
+        }
+      }, delayMs);
+    }
+  } catch (err) {
+    console.warn('[Taskbar] Failed to update thumbar buttons:', err);
+  }
+}
 
 // App persistent configuration (hardware acceleration, close to tray, downloads)
 const configPath = path.join(app.getPath('userData'), 'otofy-config.json');
@@ -166,21 +433,18 @@ function createTray() {
         label: 'Play / Pause',
         click: () => {
           mainWindow?.webContents.send('player:toggle-play');
-          mainWindow?.webContents.send('media-key', 'play-pause');
         },
       },
       {
         label: 'Next Track',
         click: () => {
           mainWindow?.webContents.send('player:next');
-          mainWindow?.webContents.send('media-key', 'next');
         },
       },
       {
         label: 'Previous Track',
         click: () => {
           mainWindow?.webContents.send('player:prev');
-          mainWindow?.webContents.send('media-key', 'prev');
         },
       },
       { type: 'separator' },
@@ -235,20 +499,57 @@ function createWindow() {
     mainWindow?.webContents.send('window:state-change', false);
   });
 
+  mainWindow.once('ready-to-show', () => {
+    windowReadyForTaskbar = true;
+    applyTaskbarState(lastTaskbarState);
+  });
+
   mainWindow.on('show', () => {
     mainWindow?.webContents.send('window:visibility-change', true);
+    windowReadyForTaskbar = true;
+    thumbarNeedsReapply = true;
+    applyTaskbarState(lastTaskbarState);
   });
 
   mainWindow.on('restore', () => {
     mainWindow?.webContents.send('window:visibility-change', true);
+    windowReadyForTaskbar = true;
+    applyTaskbarState(lastTaskbarState);
   });
 
   mainWindow.on('hide', () => {
     mainWindow?.webContents.send('window:visibility-change', false);
+    thumbarNeedsReapply = true;
   });
 
   mainWindow.on('minimize', () => {
     mainWindow?.webContents.send('window:visibility-change', false);
+    if (!thumbarButtonsApplied || thumbarNeedsReapply) {
+      applyTaskbarState(lastTaskbarState);
+    }
+  });
+
+  if (process.platform === 'win32') {
+    const WM_COMMAND = 0x0111;
+    const THBN_CLICKED = 0x1800;
+    const thumbarActions: TaskbarAction[] = ['toggle-like', 'prev', 'play-pause', 'next'];
+    mainWindow.hookWindowMessage(WM_COMMAND, (wParam) => {
+      if (!lastTaskbarState.hasTrack) return;
+      const raw = wParam.readUInt32LE(0);
+      const hiWord = (raw >>> 16) & 0xffff;
+      if (hiWord !== THBN_CLICKED) return;
+      const loWord = raw & 0xffff;
+      // Electron TaskbarHost assigns button IDs starting at kButtonIdBase = 40001
+      const idx = loWord >= 40001 && loWord <= 40004 ? loWord - 40001 : loWord;
+      const action = thumbarActions[idx];
+      if (action) {
+        sendTaskbarAction(action, 'wm_command');
+      }
+    });
+  }
+
+  mainWindow.on('page-title-updated', (event) => {
+    event.preventDefault();
   });
 
   mainWindow.on('focus', () => {
@@ -264,6 +565,12 @@ function createWindow() {
   } else {
     mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
   }
+
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (windowReadyForTaskbar) {
+      applyTaskbarState(lastTaskbarState);
+    }
+  });
 
   mainWindow.on('close', (event) => {
     if (!isQuitting && closeToTray) {
@@ -287,6 +594,11 @@ function createWindow() {
   }
 
   mainWindow.on('closed', () => {
+    clearThumbarRetry();
+    windowReadyForTaskbar = false;
+    thumbarButtonsApplied = false;
+    thumbarNeedsReapply = true;
+    activeThumbarButtons = [];
     downloadQueue.setSender(null);
     mainWindow = null;
   });
@@ -325,6 +637,26 @@ ipcMain.handle(
     throw new Error(`Unsupported music source: ${source}`);
   }
 );
+
+ipcMain.handle(
+  'music:invalidate-stream',
+  (_event, { trackId, source }: { trackId: string; source: string }) => {
+    const normalizedSource = source?.toUpperCase();
+    if (normalizedSource === 'SC' || source?.toLowerCase() === 'soundcloud') {
+      return scResolver.invalidateStreamCache(trackId);
+    }
+    if (normalizedSource === 'YT' || source?.toLowerCase() === 'youtube') {
+      return ytResolver.invalidateStreamCache(trackId);
+    }
+    return false;
+  }
+);
+
+ipcMain.on('taskbar:update-state', (_event, state: TaskbarPlaybackState) => {
+  if (state && typeof state === 'object') {
+    applyTaskbarState(state);
+  }
+});
 
 import innertubeService from './services/innertubeService.js';
 
@@ -1060,13 +1392,15 @@ async function getDirectorySizeAsync(dirPath: string): Promise<number> {
 ipcMain.handle('app:get-cache-size', async () => {
   try {
     const userData = app.getPath('userData');
-    const cacheDir = path.join(userData, 'Cache');
-    const codeCacheDir = path.join(userData, 'Code Cache');
-    const [cBytes, ccBytes] = await Promise.all([
-      getDirectorySizeAsync(cacheDir),
-      getDirectorySizeAsync(codeCacheDir),
-    ]);
-    const totalBytes = cBytes + ccBytes;
+    const engineCacheDirs = [
+      path.join(userData, 'Cache'),
+      path.join(userData, 'Code Cache'),
+      path.join(userData, 'GPUCache'),
+      path.join(userData, 'DawnGraphiteCache'),
+      path.join(userData, 'DawnWebGPUCache'),
+    ];
+    const sizes = await Promise.all(engineCacheDirs.map((dir) => getDirectorySizeAsync(dir)));
+    const totalBytes = sizes.reduce((sum, n) => sum + n, 0);
     const mb = (totalBytes / (1024 * 1024)).toFixed(1);
     return { bytes: totalBytes, formatted: `${mb} MB` };
   } catch {
@@ -1077,6 +1411,7 @@ ipcMain.handle('app:get-cache-size', async () => {
 ipcMain.handle('app:clear-cache', async () => {
   try {
     await session.defaultSession.clearCache();
+    await session.defaultSession.clearCodeCaches({});
     await session.defaultSession.clearStorageData({
       storages: ['cachestorage', 'shadercache', 'serviceworkers'],
     });
@@ -1506,7 +1841,7 @@ app.whenReady().then(() => {
         headers: {
           'Content-Type': cached.contentType,
           'Content-Length': String(cached.buffer.byteLength),
-          'Cache-Control': 'public, max-age=31536000, immutable',
+          'Cache-Control': 'private, max-age=300',
         },
       });
     } catch {
@@ -1560,9 +1895,9 @@ app.on('before-quit', () => {
 });
 
 app.on('will-quit', () => {
+  updatePowerSaveBlocker(false);
   obsOverlayService.stop();
   discordRpc.destroy();
-  globalShortcut.unregisterAll();
 });
 
 app.on('window-all-closed', () => {

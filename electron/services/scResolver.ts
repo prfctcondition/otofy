@@ -1,9 +1,14 @@
 import { cleanArtistAndTitle } from './trackParser.js';
 import { LRUCache } from './lruCache.js';
 
+const SC_STREAM_CACHE_MAX_TTL_MS = 10 * 60 * 1000; // 10 minutes max
+const SC_CLIENT_ID_TIMEOUT_MS = 5000;
+const SC_API_TIMEOUT_MS = 8000;
+const SC_MAX_SCRIPT_SCAN = 6;
+
 const scStreamCache = new LRUCache<SCResolveResult>({
   maxEntries: 200,
-  defaultTtlMs: 15 * 60 * 1000,
+  defaultTtlMs: SC_STREAM_CACHE_MAX_TTL_MS,
 });
 
 export interface SCResolveResult {
@@ -35,9 +40,106 @@ export interface SCSearchResult {
 
 let cachedClientId: string | null = null;
 let clientIdExpiresAt = 0;
+let clientIdInFlight: Promise<string> | null = null;
 
 // Fallback client ID in case live extraction fails
 const FALLBACK_CLIENT_ID = 'V7f0p2q7JD4voO1Esqg6bwwtNYcYAtLC';
+
+function resetClientId(): void {
+  cachedClientId = null;
+  clientIdExpiresAt = 0;
+  clientIdInFlight = null;
+}
+
+function cleanScTrackId(trackId: string): string {
+  const raw = (trackId || '').trim();
+  if (!raw) return '';
+  if (/^\d+$/.test(raw)) return raw;
+
+  const urnMatch = raw.match(/soundcloud:tracks:(\d+)/i);
+  if (urnMatch?.[1]) return urnMatch[1];
+
+  const apiTrackMatch = raw.match(/api(?:-v2)?\.soundcloud\.com\/tracks\/(\d+)/i);
+  if (apiTrackMatch?.[1]) return apiTrackMatch[1];
+
+  const prefixedMatch =
+    raw.match(/(?:^|[-_:])sc[-_:](\d+)$/i) ||
+    raw.match(/^(?:subgenre|dm|artist|album)-.+?-(\d+)$/i);
+  if (prefixedMatch?.[1]) return prefixedMatch[1];
+
+  if (/^(?:sc-|dm-sc-|subgenre-|artist-sc-|album-sc-)/i.test(raw)) {
+    const trailingDigits = raw.match(/(\d+)$/);
+    if (trailingDigits?.[1]) return trailingDigits[1];
+  }
+
+  return raw;
+}
+
+function getScUrlExpireTtl(url: string): number {
+  const computeRemaining = (rawExp: string | null): number | null => {
+    if (!rawExp || !/^\d+$/.test(rawExp)) return null;
+    const num = parseInt(rawExp, 10);
+    const expMs = num > 1e12 ? num : num * 1000;
+    // Leave a 60s safety margin before actual CDN link expiration
+    const remaining = expMs - Date.now() - 60_000;
+    if (remaining <= 0) return 0;
+    return Math.min(SC_STREAM_CACHE_MAX_TTL_MS, remaining);
+  };
+
+  try {
+    const parsed = new URL(url);
+    const rawExp =
+      parsed.searchParams.get('Expires') ??
+      parsed.searchParams.get('expires') ??
+      parsed.searchParams.get('exp');
+    const ttl = computeRemaining(rawExp);
+    if (ttl !== null) return ttl;
+  } catch {
+    const m = url.match(/[?&](?:Expires|expires|exp)=(\d+)/);
+    const ttl = computeRemaining(m?.[1] ?? null);
+    if (ttl !== null) return ttl;
+  }
+
+  return SC_STREAM_CACHE_MAX_TTL_MS;
+}
+
+function isValidPlayableUrl(url: unknown): url is string {
+  return (
+    typeof url === 'string' &&
+    url.trim().length > 0 &&
+    !url.includes('/cbcs/') &&
+    !url.includes('/ctrs/') &&
+    !url.includes('/preview/') &&
+    !url.includes('preview-media')
+  );
+}
+
+function cacheResolvedStream(key: string, resolved: SCResolveResult): void {
+  if (!key || !isValidPlayableUrl(resolved.url)) return;
+  const ttl = getScUrlExpireTtl(resolved.url);
+  if (ttl > 0) {
+    scStreamCache.set(key, resolved, ttl);
+  }
+}
+
+export function invalidateStreamCache(trackId: string): boolean {
+  const raw = (trackId || '').trim();
+  const cleanId = cleanScTrackId(raw);
+  const keys = new Set<string>();
+  for (const id of [raw, cleanId]) {
+    if (!id) continue;
+    keys.add(id);
+    keys.add(`${id}:progressive`);
+    keys.add(`${id}:hls`);
+  }
+  let removed = false;
+  for (const key of keys) {
+    if (scStreamCache.delete(key)) {
+      removed = true;
+    }
+  }
+  return removed;
+}
 
 export function formatDuration(seconds: number): string {
   if (!seconds || isNaN(seconds) || seconds <= 0) return '0:00';
@@ -52,55 +154,72 @@ export async function getClientId(): Promise<string> {
     return cachedClientId;
   }
 
-  try {
-    const htmlRes = await fetch('https://soundcloud.com', {
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-      },
-    });
+  if (clientIdInFlight) {
+    return clientIdInFlight;
+  }
 
-    if (htmlRes.ok) {
-      const html = await htmlRes.text();
-      const scriptUrls: string[] = [];
-      const scriptRegex = /<script[^>]+src="([^">]+\.js)"[^>]*>/gi;
-      let match: RegExpExecArray | null;
+  const extractionPromise = (async () => {
+    try {
+      const htmlRes = await fetch('https://soundcloud.com', {
+        signal: AbortSignal.timeout(SC_CLIENT_ID_TIMEOUT_MS),
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        },
+      });
 
-      while ((match = scriptRegex.exec(html)) !== null) {
-        if (match[1].includes('sndcdn.com/assets/')) {
-          scriptUrls.push(match[1]);
-        }
-      }
+      if (htmlRes.ok) {
+        const html = await htmlRes.text();
+        const scriptUrls: string[] = [];
+        const scriptRegex = /<script[^>]+src="([^">]+\.js)"[^>]*>/gi;
+        let match: RegExpExecArray | null;
 
-      // Check scripts backwards as vendor/client scripts are typically near the bottom
-      for (let i = scriptUrls.length - 1; i >= 0; i--) {
-        const scriptUrl = scriptUrls[i];
-        try {
-          const scriptRes = await fetch(scriptUrl);
-          if (!scriptRes.ok) continue;
-          const scriptText = await scriptRes.text();
-          const idMatch =
-            scriptText.match(/client_id[:=]["']([a-zA-Z0-9]{32})["']/) ||
-            scriptText.match(/client_id=([a-zA-Z0-9]{32})/);
-          if (idMatch && idMatch[1]) {
-            cachedClientId = idMatch[1];
-            clientIdExpiresAt = now + 3600 * 1000; // 1-hour TTL
-            return cachedClientId;
+        while ((match = scriptRegex.exec(html)) !== null) {
+          if (match[1].includes('sndcdn.com/assets/')) {
+            scriptUrls.push(match[1]);
           }
-        } catch {
-          // Continue scanning next script
+        }
+
+        // Check up to 6 scripts backwards as vendor/client scripts are typically near the bottom
+        const candidateScripts = scriptUrls.slice(-SC_MAX_SCRIPT_SCAN);
+        for (let i = candidateScripts.length - 1; i >= 0; i--) {
+          const scriptUrl = candidateScripts[i];
+          try {
+            const scriptRes = await fetch(scriptUrl, {
+              signal: AbortSignal.timeout(SC_CLIENT_ID_TIMEOUT_MS),
+            });
+            if (!scriptRes.ok) continue;
+            const scriptText = await scriptRes.text();
+            const idMatch =
+              scriptText.match(/client_id[:=]["']([a-zA-Z0-9]{32})["']/) ||
+              scriptText.match(/client_id=([a-zA-Z0-9]{32})/);
+            if (idMatch && idMatch[1]) {
+              cachedClientId = idMatch[1];
+              clientIdExpiresAt = Date.now() + 3600 * 1000; // 1-hour TTL
+              return cachedClientId;
+            }
+          } catch {
+            // Continue scanning next script
+          }
         }
       }
+    } catch (err) {
+      console.warn('Could not extract SoundCloud client_id from soundcloud.com:', err);
     }
-  } catch (err) {
-    console.warn('Could not extract SoundCloud client_id from soundcloud.com:', err);
-  }
 
-  if (cachedClientId) {
-    return cachedClientId;
-  }
+    if (cachedClientId) {
+      return cachedClientId;
+    }
 
-  return FALLBACK_CLIENT_ID;
+    return FALLBACK_CLIENT_ID;
+  })().finally(() => {
+    if (clientIdInFlight === extractionPromise) {
+      clientIdInFlight = null;
+    }
+  });
+
+  clientIdInFlight = extractionPromise;
+  return extractionPromise;
 }
 
 export async function fetchSC(urlPath: string, params: Record<string, string | number> = {}): Promise<Response> {
@@ -114,12 +233,18 @@ export async function fetchSC(urlPath: string, params: Record<string, string | n
     return `${urlPath}${sep}${sp.toString()}`;
   };
 
-  let res = await fetch(buildUrl(clientId));
-  if (!res.ok && (res.status === 401 || res.status === 403 || res.status === 500)) {
-    cachedClientId = null;
-    clientIdExpiresAt = 0;
+  let res = await fetch(buildUrl(clientId), {
+    signal: AbortSignal.timeout(SC_API_TIMEOUT_MS),
+  });
+  if (!res.ok && (res.status === 401 || res.status === 403 || res.status === 410 || res.status === 500)) {
+    resetClientId();
     clientId = await getClientId();
-    res = await fetch(buildUrl(clientId));
+    res = await fetch(buildUrl(clientId), {
+      signal: AbortSignal.timeout(SC_API_TIMEOUT_MS),
+    });
+    if (!res.ok && (res.status === 401 || res.status === 403 || res.status === 410)) {
+      resetClientId();
+    }
   }
   return res;
 }
@@ -129,22 +254,75 @@ export async function resolve(
   skipSnippetFallback = false,
   forceRefresh = false
 ): Promise<SCResolveResult> {
+  const cleanId = cleanScTrackId(trackId);
+  if (!cleanId) {
+    throw new Error(`Invalid SoundCloud trackId: ${trackId}`);
+  }
+
   if (forceRefresh) {
-    scStreamCache.delete(trackId);
-    cachedClientId = null;
-    clientIdExpiresAt = 0;
+    invalidateStreamCache(trackId);
+    resetClientId();
   } else {
-    const cached = scStreamCache.get(trackId);
-    if (cached) return cached;
+    const cached = scStreamCache.get(cleanId);
+    if (cached && isValidPlayableUrl(cached.url) && getScUrlExpireTtl(cached.url) > 0) {
+      return cached;
+    }
+    if (cached) {
+      invalidateStreamCache(cleanId);
+    }
   }
 
-  const trackRes = await fetchSC(`https://api-v2.soundcloud.com/tracks/${encodeURIComponent(trackId)}`);
+  let targetId = cleanId;
+  let trackData: any = null;
 
-  if (!trackRes.ok) {
-    throw new Error(`SoundCloud track API failed: ${trackRes.statusText}`);
+  // Support SoundCloud web URLs or permalink paths via /resolve
+  if (/^https?:\/\/(?:www\.|m\.)?soundcloud\.com\//i.test(targetId)) {
+    const resolvedObj = await resolveUrl(targetId);
+    if (resolvedObj && resolvedObj.id) {
+      trackData = resolvedObj;
+      targetId = String(resolvedObj.id);
+    }
+  } else if (!/^\d+$/.test(targetId) && targetId.includes('/')) {
+    const resolvedObj = await resolveUrl(`https://soundcloud.com/${targetId.replace(/^\/+/, '')}`);
+    if (resolvedObj && resolvedObj.id) {
+      trackData = resolvedObj;
+      targetId = String(resolvedObj.id);
+    }
   }
 
-  const trackData: any = await trackRes.json();
+  if (targetId !== cleanId && !forceRefresh) {
+    const cachedTarget = scStreamCache.get(targetId);
+    if (cachedTarget && isValidPlayableUrl(cachedTarget.url) && getScUrlExpireTtl(cachedTarget.url) > 0) {
+      cacheResolvedStream(cleanId, cachedTarget);
+      return cachedTarget;
+    }
+  }
+
+  if ((!trackData || !Array.isArray(trackData?.media?.transcodings) || trackData.media.transcodings.length === 0) && /^\d+$/.test(targetId)) {
+    const trackRes = await fetchSC(`https://api-v2.soundcloud.com/tracks/${encodeURIComponent(targetId)}`);
+
+    if (!trackRes.ok) {
+      if (trackRes.status === 401 || trackRes.status === 403 || trackRes.status === 410) {
+        invalidateStreamCache(cleanId);
+        if (targetId !== cleanId) invalidateStreamCache(targetId);
+        resetClientId();
+      }
+      throw new Error(`SoundCloud track API failed: ${trackRes.status} ${trackRes.statusText}`);
+    }
+
+    trackData = await trackRes.json();
+  }
+
+  if (!trackData && !/^\d+$/.test(targetId)) {
+    const searchQuery = targetId.replace(/[-_]+/g, ' ').trim();
+    const fallbackRes = !skipSnippetFallback && searchQuery ? await resolveBySearch(searchQuery) : null;
+    if (fallbackRes && isValidPlayableUrl(fallbackRes.url)) {
+      cacheResolvedStream(cleanId, fallbackRes);
+      return fallbackRes;
+    }
+    invalidateStreamCache(cleanId);
+    throw new Error(`No accessible SoundCloud track found for: ${trackId}`);
+  }
 
   // Check if track is a SoundCloud Go+ 30s preview snippet
   const isSnippet =
@@ -157,11 +335,12 @@ export async function resolve(
       const q = `${trackData.title || ''} ${trackData.user?.username || ''}`.trim();
       if (q) {
         const hits = await search(q);
-        const fullCandidates = hits.filter((h) => h.durationSec > 45 && h.id !== String(trackId));
+        const fullCandidates = hits.filter((h) => h.durationSec > 45 && h.id !== String(targetId));
         for (const candidate of fullCandidates.slice(0, 5)) {
           try {
             const fullRes = await resolve(candidate.sourceId, true);
-            if (fullRes && fullRes.duration > 35) {
+            if (fullRes && isValidPlayableUrl(fullRes.url) && fullRes.duration > 35) {
+              cacheResolvedStream(cleanId, fullRes);
               return fullRes;
             }
           } catch {
@@ -177,7 +356,9 @@ export async function resolve(
   const transcodings: any[] = trackData?.media?.transcodings || [];
 
   if (!transcodings.length) {
-    throw new Error(`No transcodings found for SoundCloud track: ${trackId}`);
+    invalidateStreamCache(cleanId);
+    if (targetId !== cleanId) invalidateStreamCache(targetId);
+    throw new Error(`No transcodings found for SoundCloud track: ${targetId}`);
   }
 
   // Sort transcodings: progressive first if available, then high-bitrate AAC HLS (aac_160k), then standard HLS
@@ -199,13 +380,17 @@ export async function resolve(
     if (!transcoding.url) continue;
     try {
       const streamRes = await fetchSC(transcoding.url);
-      if (!streamRes.ok) continue;
+      if (!streamRes.ok) {
+        if (streamRes.status === 401 || streamRes.status === 403 || streamRes.status === 410) {
+          invalidateStreamCache(cleanId);
+          if (targetId !== cleanId) invalidateStreamCache(targetId);
+          resetClientId();
+        }
+        continue;
+      }
 
       const streamData: any = await streamRes.json();
-      if (!streamData?.url) continue;
-      if (streamData.url.includes('/cbcs/') || streamData.url.includes('/ctrs/')) continue;
-      // Never stream preview audio files
-      if (streamData.url.includes('/preview/') || streamData.url.includes('preview-media')) continue;
+      if (!isValidPlayableUrl(streamData?.url)) continue;
 
       const format =
         transcoding.preset?.includes('opus') || transcoding.format?.mime_type?.includes('opus')
@@ -215,18 +400,33 @@ export async function resolve(
       const durationSec = Math.round((trackData.duration || transcoding.duration || 0) / 1000);
 
       const resolved: SCResolveResult = {
-        url: streamData.url,
+        url: streamData.url.trim(),
         format,
         duration: durationSec,
       };
-      scStreamCache.set(trackId, resolved);
+      cacheResolvedStream(cleanId, resolved);
+      if (targetId !== cleanId) {
+        cacheResolvedStream(targetId, resolved);
+      }
       return resolved;
     } catch {
       continue;
     }
   }
 
-  throw new Error(`No accessible stream URL found for SoundCloud track: ${trackId}`);
+  // Last-resort recovery via search if all transcodings failed/blocked and fallback is allowed
+  if (!skipSnippetFallback && trackData?.title) {
+    const searchFallback = await resolveBySearch(trackData.title, trackData.user?.username);
+    if (searchFallback && isValidPlayableUrl(searchFallback.url)) {
+      cacheResolvedStream(cleanId, searchFallback);
+      return searchFallback;
+    }
+  }
+
+  invalidateStreamCache(cleanId);
+  if (targetId !== cleanId) invalidateStreamCache(targetId);
+  resetClientId();
+  throw new Error(`No accessible stream URL found for SoundCloud track: ${targetId}`);
 }
 
 export async function search(query: string): Promise<SCSearchResult[]> {
@@ -917,7 +1117,7 @@ export async function getGenreTracks(genre: string): Promise<SCSearchResult[]> {
 }
 
 export async function getRelatedTracks(trackId: string): Promise<SCSearchResult[]> {
-  const cleanId = trackId.replace(/^(?:sc-|dm-sc-)/, '');
+  const cleanId = cleanScTrackId(trackId);
   try {
     const response = await fetchSC(`https://api-v2.soundcloud.com/tracks/${encodeURIComponent(cleanId)}/related`, {
       limit: 25,
@@ -1014,7 +1214,8 @@ export async function getTracksPopularity(
   const result: Record<string, number> = {};
   await Promise.allSettled(
     tracks.map(async (t) => {
-      const sId = t.sourceId || t.id;
+      const rawId = t.sourceId || t.id;
+      const sId = cleanScTrackId(rawId);
       if (!sId) return;
       try {
         const res = await fetchSC(`https://api-v2.soundcloud.com/tracks/${encodeURIComponent(sId)}`);
@@ -1031,4 +1232,19 @@ export async function getTracksPopularity(
   return result;
 }
 
-export default { resolve, resolveBySearch, search, searchPlaylists, getArtistDetails, getAlbum, getGenreTracks, getRelatedTracks, getClientId, formatDuration, fetchSC, resolveUrl, getTracksPopularity };
+export default {
+  resolve,
+  resolveBySearch,
+  search,
+  searchPlaylists,
+  getArtistDetails,
+  getAlbum,
+  getGenreTracks,
+  getRelatedTracks,
+  getClientId,
+  formatDuration,
+  fetchSC,
+  resolveUrl,
+  getTracksPopularity,
+  invalidateStreamCache,
+};

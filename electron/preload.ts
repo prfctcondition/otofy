@@ -3,6 +3,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 contextBridge.exposeInMainWorld('electronAPI', {
   resolveStream: (trackId: string, source: string, title?: string, artist?: string, excludeIds?: string[], durationSec?: number, forceRefresh?: boolean) =>
     ipcRenderer.invoke('music:resolve-stream', { trackId, source, title, artist, excludeIds, durationSec, forceRefresh }),
+  invalidateStreamCache: (trackId: string, source: string) =>
+    ipcRenderer.invoke('music:invalidate-stream', { trackId, source }),
   searchMusic: (query: string, source?: 'YT' | 'SC' | 'ALL', filterMode?: 'clean' | 'raw') =>
     ipcRenderer.invoke('music:search', { query, source, filterMode }),
   updateDiscordPresence: (payload: any) =>
@@ -157,6 +159,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.removeListener('player:next', nextHandler);
       ipcRenderer.removeListener('player:prev', prevHandler);
     };
+  },
+  updateTaskbarState: (state: {
+    hasTrack: boolean;
+    isPlaying: boolean;
+    isLiked: boolean;
+    title?: string;
+    artist?: string;
+  }) => {
+    ipcRenderer.send('taskbar:update-state', state);
+  },
+  onTaskbarAction: (
+    callback: (action: 'toggle-like' | 'prev' | 'play-pause' | 'next') => void
+  ) => {
+    const handler = (_event: unknown, action: 'toggle-like' | 'prev' | 'play-pause' | 'next') =>
+      callback(action);
+    ipcRenderer.on('taskbar:action', handler);
+    return () => ipcRenderer.removeListener('taskbar:action', handler);
   },
   getUserProfile: () => ipcRenderer.invoke('app:get-user-profile'),
   quitApp: () => ipcRenderer.invoke('app:quit'),

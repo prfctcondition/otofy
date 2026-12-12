@@ -30,22 +30,109 @@ interface StreamCacheEntry {
 }
 
 const STREAM_CACHE_MAX_TTL_MS = 45 * 60 * 1000; // 45 minutes max
+const FETCH_TIMEOUT_MS = 8000;
+const VERIFY_TIMEOUT_MS = 4000;
+const EXTRACT_STEP_TIMEOUT_MS = 8000;
+const EXTRACT_BUDGET_MS = 18000;
+const RESOLVE_BUDGET_MS = 22000;
+const MAX_ALT_EXTRACTIONS = 3;
+
 const streamCache = new LRUCache<StreamCacheEntry>({
   maxEntries: 200,
   defaultTtlMs: STREAM_CACHE_MAX_TTL_MS,
 });
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message = 'Operation timed out'): Promise<T> {
+  if (timeoutMs <= 0) {
+    return Promise.reject(new Error(message));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(message));
+    }, timeoutMs);
+
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+const timedElectronFetch: typeof fetch = async (input, init) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const externalSignal = init?.signal;
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  try {
+    return await electronFetch(input, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+};
+
+function isValidStreamUrl(url: unknown): url is string {
+  return typeof url === 'string' && url.trim().length > 0;
+}
+
 function getUrlExpireTtl(url: string): number {
   const m = url.match(/[?&]expire=(\d+)/);
   if (m && m[1]) {
     const expMs = parseInt(m[1], 10) * 1000;
-    const remaining = expMs - Date.now() - 120_000;
+    const rawRemaining = expMs - Date.now();
+    if (rawRemaining <= 15_000) {
+      return 0;
+    }
+    const remaining = rawRemaining - 120_000;
     if (remaining > 0) {
       return Math.min(STREAM_CACHE_MAX_TTL_MS, remaining);
     }
-    return 60_000;
+    return Math.min(60_000, rawRemaining - 10_000);
   }
   return STREAM_CACHE_MAX_TTL_MS;
+}
+
+function cacheResolvedStream(videoId: string, stream: ResolveResult): void {
+  if (!videoId || !isValidStreamUrl(stream.url)) return;
+  const ttl = getUrlExpireTtl(stream.url);
+  if (ttl > 0) {
+    streamCache.set(
+      videoId,
+      {
+        ...stream,
+        url: stream.url.trim(),
+        expiresAt: Date.now() + ttl,
+      },
+      ttl
+    );
+  }
+}
+
+export function invalidateStreamCache(videoId: string): boolean {
+  const cleanId = (videoId || '').trim();
+  if (!cleanId) return false;
+  return streamCache.delete(cleanId);
 }
 
 let visionClientPromise: Promise<Innertube> | null = null;
@@ -69,10 +156,14 @@ export function resetClients(): void {
 
 export async function getVisionClient(): Promise<Innertube> {
   if (!visionClientPromise) {
-    visionClientPromise = Innertube.create({
-      client_type: ClientType.VISIONOS,
-      fetch: electronFetch,
-    }).catch((err) => {
+    visionClientPromise = withTimeout(
+      Innertube.create({
+        client_type: ClientType.VISIONOS,
+        fetch: timedElectronFetch,
+      }),
+      FETCH_TIMEOUT_MS,
+      'VisionOS client init timed out'
+    ).catch((err) => {
       visionClientPromise = null;
       throw err;
     });
@@ -82,10 +173,14 @@ export async function getVisionClient(): Promise<Innertube> {
 
 export async function getVrClient(): Promise<Innertube> {
   if (!vrClientPromise) {
-    vrClientPromise = Innertube.create({
-      client_type: ClientType.ANDROID_VR,
-      fetch: electronFetch,
-    }).catch((err) => {
+    vrClientPromise = withTimeout(
+      Innertube.create({
+        client_type: ClientType.ANDROID_VR,
+        fetch: timedElectronFetch,
+      }),
+      FETCH_TIMEOUT_MS,
+      'Android VR client init timed out'
+    ).catch((err) => {
       vrClientPromise = null;
       throw err;
     });
@@ -95,10 +190,14 @@ export async function getVrClient(): Promise<Innertube> {
 
 export async function getIosClient(): Promise<Innertube> {
   if (!iosClientPromise) {
-    iosClientPromise = Innertube.create({
-      client_type: ClientType.IOS,
-      fetch: electronFetch,
-    }).catch((err) => {
+    iosClientPromise = withTimeout(
+      Innertube.create({
+        client_type: ClientType.IOS,
+        fetch: timedElectronFetch,
+      }),
+      FETCH_TIMEOUT_MS,
+      'iOS client init timed out'
+    ).catch((err) => {
       iosClientPromise = null;
       throw err;
     });
@@ -108,10 +207,14 @@ export async function getIosClient(): Promise<Innertube> {
 
 export async function getTvClient(): Promise<Innertube> {
   if (!tvClientPromise) {
-    tvClientPromise = Innertube.create({
-      client_type: ClientType.TV,
-      fetch: electronFetch,
-    }).catch((err) => {
+    tvClientPromise = withTimeout(
+      Innertube.create({
+        client_type: ClientType.TV,
+        fetch: timedElectronFetch,
+      }),
+      FETCH_TIMEOUT_MS,
+      'TV client init timed out'
+    ).catch((err) => {
       tvClientPromise = null;
       throw err;
     });
@@ -144,12 +247,12 @@ export function formatDuration(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-async function verifyStreamUrl(url: string): Promise<boolean> {
-  if (!url) return false;
+async function verifyStreamUrl(url: string, timeoutMs = VERIFY_TIMEOUT_MS): Promise<boolean> {
+  if (!isValidStreamUrl(url)) return false;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), Math.max(500, timeoutMs));
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 4000);
-    const res = await fetch(url, {
+    const res = await fetch(url.trim(), {
       method: 'GET',
       signal: controller.signal,
       headers: {
@@ -159,10 +262,12 @@ async function verifyStreamUrl(url: string): Promise<boolean> {
         Referer: 'https://www.youtube.com/',
       },
     });
-    clearTimeout(timeout);
+    res.body?.cancel().catch(() => {});
     return res.status === 200 || res.status === 206;
   } catch {
     return false;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -243,9 +348,70 @@ export function isStrictAlternativeMatch(
   return true;
 }
 
+async function tryInnertubeClient(
+  label: string,
+  getClient: () => Promise<Innertube>,
+  vId: string,
+  budgetMs: number,
+  checkStatus: (status?: string, reason?: string) => void,
+  retryParseError = false
+): Promise<ResolveResult | null> {
+  const stepDeadline = Date.now() + budgetMs;
+  try {
+    const remainingForInfo = () => Math.max(500, stepDeadline - Date.now());
+    const yt = await withTimeout(getClient(), remainingForInfo(), `${label} client timed out`);
+    let info: any;
+    try {
+      info = await withTimeout(yt.getBasicInfo(vId), remainingForInfo(), `${label} getBasicInfo timed out`);
+    } catch (parseErr: any) {
+      if (
+        retryParseError &&
+        stepDeadline - Date.now() > 1500 &&
+        (parseErr?.message?.includes('not found') || parseErr?.message?.includes('PlayerErrorCommand'))
+      ) {
+        info = await withTimeout(yt.getBasicInfo(vId), remainingForInfo(), `${label} retry timed out`);
+      } else {
+        throw parseErr;
+      }
+    }
+
+    checkStatus(info.playability_status?.status, info.playability_status?.reason);
+    if (!info.playability_status || info.playability_status.status === 'OK') {
+      const audioFormat = info.chooseFormat({ type: 'audio', quality: 'best' });
+      if (audioFormat && isValidStreamUrl(audioFormat.url)) {
+        const remainingVerify = stepDeadline - Date.now();
+        if (remainingVerify <= 300) return null;
+        const isReachable = await verifyStreamUrl(
+          audioFormat.url,
+          Math.min(VERIFY_TIMEOUT_MS, remainingVerify)
+        );
+        if (isReachable) {
+          const durSec =
+            Math.round(Number(audioFormat.approx_duration_ms || 0) / 1000) ||
+            Math.round(info.basic_info?.duration || 0);
+          return {
+            url: audioFormat.url.trim(),
+            format: audioFormat.mime_type?.includes('opus') ? 'opus' : 'm4a',
+            duration: durSec,
+          };
+        }
+      }
+    } else if (label === 'VisionOS') {
+      console.warn(
+        `[YTResolver] Video ${vId} playability status: ${info.playability_status.status} (${info.playability_status.reason || ''})`
+      );
+    }
+  } catch (err: any) {
+    console.warn(`[YTResolver] ${label} failed for ${vId}:`, err?.message || err);
+  }
+  return null;
+}
+
 export async function extractFromVideoId(
-  vId: string
+  vId: string,
+  deadlineMs?: number
 ): Promise<ExtractionResponse> {
+  const effectiveDeadline = deadlineMs ?? Date.now() + EXTRACT_BUDGET_MS;
   let isBotChallenge = false;
 
   const checkStatus = (status?: string, reason?: string) => {
@@ -254,130 +420,41 @@ export async function extractFromVideoId(
     }
   };
 
-  // 1. VisionOS (Direct audio formats with open range and full stream support without 1MB CDN cap)
-  try {
-    const yt = await getVisionClient();
-    let info: any;
-    try {
-      info = await yt.getBasicInfo(vId);
-    } catch (parseErr: any) {
-      if (parseErr?.message?.includes('not found') || parseErr?.message?.includes('PlayerErrorCommand')) {
-        info = await yt.getBasicInfo(vId);
-      } else {
-        throw parseErr;
-      }
-    }
-    checkStatus(info.playability_status?.status, info.playability_status?.reason);
-    if (!info.playability_status || info.playability_status.status === 'OK') {
-      const audioFormat = info.chooseFormat({ type: 'audio', quality: 'best' });
-      if (audioFormat && audioFormat.url) {
-        const isReachable = await verifyStreamUrl(audioFormat.url);
-        if (isReachable) {
-          const durSec =
-            Math.round(Number(audioFormat.approx_duration_ms || 0) / 1000) ||
-            Math.round(info.basic_info?.duration || 0);
-          return {
-            stream: {
-              url: audioFormat.url,
-              format: audioFormat.mime_type?.includes('opus') ? 'opus' : 'm4a',
-              duration: durSec,
-            },
-            isBotChallenge: false,
-          };
-        }
-      }
-    } else {
-      console.warn(`[YTResolver] Video ${vId} playability status: ${info.playability_status.status} (${info.playability_status.reason || ''})`);
-    }
-  } catch (err: any) {
-    console.warn(`[YTResolver] VisionOS failed for ${vId}:`, err?.message || err);
-  }
+  const innertubeSteps: Array<{
+    label: string;
+    getClient: () => Promise<Innertube>;
+    retryParseError?: boolean;
+  }> = [
+    { label: 'VisionOS', getClient: getVisionClient, retryParseError: true },
+    { label: 'Android VR', getClient: getVrClient },
+    { label: 'iOS', getClient: getIosClient },
+    { label: 'TV', getClient: getTvClient },
+  ];
 
-  // 3. Android VR
-  try {
-    const ytVr = await getVrClient();
-    const info = await ytVr.getBasicInfo(vId);
-    checkStatus(info.playability_status?.status, info.playability_status?.reason);
-    if (!info.playability_status || info.playability_status.status === 'OK') {
-      const audioFormat = info.chooseFormat({ type: 'audio', quality: 'best' });
-      if (audioFormat && audioFormat.url) {
-        const isReachable = await verifyStreamUrl(audioFormat.url);
-        if (isReachable) {
-          const durSec =
-            Math.round(Number(audioFormat.approx_duration_ms || 0) / 1000) ||
-            Math.round(info.basic_info?.duration || 0);
-          return {
-            stream: {
-              url: audioFormat.url,
-              format: audioFormat.mime_type?.includes('opus') ? 'opus' : 'm4a',
-              duration: durSec,
-            },
-            isBotChallenge: false,
-          };
-        }
-      }
+  for (const step of innertubeSteps) {
+    const remaining = effectiveDeadline - Date.now();
+    if (remaining <= 500) {
+      return { stream: null, isBotChallenge };
     }
-  } catch (err: any) {
-    console.warn(`[YTResolver] Android VR failed for ${vId}:`, err?.message || err);
-  }
-
-  // 3. iOS
-  try {
-    const ytIos = await getIosClient();
-    const info = await ytIos.getBasicInfo(vId);
-    checkStatus(info.playability_status?.status, info.playability_status?.reason);
-    if (!info.playability_status || info.playability_status.status === 'OK') {
-      const audioFormat = info.chooseFormat({ type: 'audio', quality: 'best' });
-      if (audioFormat && audioFormat.url) {
-        const isReachable = await verifyStreamUrl(audioFormat.url);
-        if (isReachable) {
-          const durSec =
-            Math.round(Number(audioFormat.approx_duration_ms || 0) / 1000) ||
-            Math.round(info.basic_info?.duration || 0);
-          return {
-            stream: {
-              url: audioFormat.url,
-              format: audioFormat.mime_type?.includes('opus') ? 'opus' : 'm4a',
-              duration: durSec,
-            },
-            isBotChallenge: false,
-          };
-        }
-      }
+    const stream = await tryInnertubeClient(
+      step.label,
+      step.getClient,
+      vId,
+      Math.min(EXTRACT_STEP_TIMEOUT_MS, remaining),
+      checkStatus,
+      Boolean(step.retryParseError)
+    );
+    if (stream) {
+      return { stream, isBotChallenge: false };
     }
-  } catch (err: any) {
-    console.warn(`[YTResolver] iOS failed for ${vId}:`, err?.message || err);
-  }
-
-  // 4. TV
-  try {
-    const ytTv = await getTvClient();
-    const info = await ytTv.getBasicInfo(vId);
-    checkStatus(info.playability_status?.status, info.playability_status?.reason);
-    if (!info.playability_status || info.playability_status.status === 'OK') {
-      const audioFormat = info.chooseFormat({ type: 'audio', quality: 'best' });
-      if (audioFormat && audioFormat.url) {
-        const isReachable = await verifyStreamUrl(audioFormat.url);
-        if (isReachable) {
-          const durSec =
-            Math.round(Number(audioFormat.approx_duration_ms || 0) / 1000) ||
-            Math.round(info.basic_info?.duration || 0);
-          return {
-            stream: {
-              url: audioFormat.url,
-              format: audioFormat.mime_type?.includes('opus') ? 'opus' : 'm4a',
-              duration: durSec,
-            },
-            isBotChallenge: false,
-          };
-        }
-      }
-    }
-  } catch (err: any) {
-    console.warn(`[YTResolver] TV failed for ${vId}:`, err?.message || err);
   }
 
   // 5. ANDROID_MUSIC endpoint
+  const remainingMusic = effectiveDeadline - Date.now();
+  if (remainingMusic <= 500) {
+    return { stream: null, isBotChallenge };
+  }
+
   try {
     const endpoint = 'https://music.youtube.com/youtubei/v1/player';
     const body = {
@@ -401,28 +478,37 @@ export async function extractFromVideoId(
       method: 'POST',
       headers,
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(Math.min(FETCH_TIMEOUT_MS, remainingMusic)),
     });
 
     if (response.ok) {
-      const data: any = await response.json();
+      const data: any = await withTimeout(
+        response.json(),
+        Math.max(500, effectiveDeadline - Date.now()),
+        'ANDROID_MUSIC json parse timed out'
+      );
       checkStatus(data?.playabilityStatus?.status, data?.playabilityStatus?.reason);
       if (!data?.playabilityStatus || data.playabilityStatus.status === 'OK') {
         const adaptiveFormats: any[] = data?.streamingData?.adaptiveFormats || [];
         const audioFormats = adaptiveFormats.filter(
-          (f) => f.mimeType && f.mimeType.startsWith('audio/') && f.url
+          (f) => f.mimeType && f.mimeType.startsWith('audio/') && isValidStreamUrl(f.url)
         );
         if (audioFormats.length > 0) {
           const chosen =
             audioFormats.find((f) => f.itag === 251) ||
             audioFormats.find((f) => f.itag === 140) ||
             audioFormats[0];
-          if (chosen?.url) {
-            const isReachable = await verifyStreamUrl(chosen.url);
+          const remainingVerify = effectiveDeadline - Date.now();
+          if (chosen && isValidStreamUrl(chosen.url) && remainingVerify > 300) {
+            const isReachable = await verifyStreamUrl(
+              chosen.url,
+              Math.min(VERIFY_TIMEOUT_MS, remainingVerify)
+            );
             if (isReachable) {
               const durSec = Math.round(Number(chosen.approxDurationMs) / 1000) || 0;
               return {
                 stream: {
-                  url: chosen.url,
+                  url: chosen.url.trim(),
                   format: chosen.mimeType?.includes('opus') ? 'opus' : 'm4a',
                   duration: durSec,
                 },
@@ -440,21 +526,26 @@ export async function extractFromVideoId(
   return { stream: null, isBotChallenge };
 }
 
-async function extractWithClientRecovery(vId: string, forceRefresh = false): Promise<ExtractionResponse> {
+async function extractWithClientRecovery(
+  vId: string,
+  forceRefresh = false,
+  deadlineMs?: number
+): Promise<ExtractionResponse> {
   if (forceRefresh) {
     resetClientPromisesOnly();
   }
-  const res = await extractFromVideoId(vId);
+  const res = await extractFromVideoId(vId, deadlineMs);
   if (res.stream) {
     consecutiveExtractFailures = 0;
     return res;
   }
   consecutiveExtractFailures++;
-  if (consecutiveExtractFailures >= 2) {
+  const hasBudgetForRetry = !deadlineMs || deadlineMs - Date.now() > 4000;
+  if (consecutiveExtractFailures >= 2 && hasBudgetForRetry) {
     console.warn('[YTResolver] Multiple consecutive failures detected, refreshing YouTube client sessions...');
     resetClientPromisesOnly();
     consecutiveExtractFailures = 0;
-    return await extractFromVideoId(vId);
+    return await extractFromVideoId(vId, deadlineMs);
   }
   return res;
 }
@@ -468,6 +559,12 @@ export async function resolve(
   originalDurationSec?: number,
   forceRefresh = false
 ): Promise<ResolveResult> {
+  const resolveDeadline = Date.now() + RESOLVE_BUDGET_MS;
+
+  if (forceRefresh && videoId) {
+    invalidateStreamCache(videoId);
+  }
+
   let actualVideoId = videoId;
   const isDirectYtId = Boolean(
     videoId && videoId.length === 11 && /^[a-zA-Z0-9_-]{11}$/.test(videoId)
@@ -476,9 +573,16 @@ export async function resolve(
   if (!isDirectYtId) {
     try {
       const q = `${title || ''} ${artist || ''}`.trim() || videoId;
-      const hits = await search(q);
-      if (hits.length > 0 && hits[0].sourceId) {
-        actualVideoId = hits[0].sourceId;
+      const remaining = resolveDeadline - Date.now();
+      if (remaining > 1000) {
+        const hits = await withTimeout(
+          search(q),
+          Math.min(FETCH_TIMEOUT_MS, remaining),
+          'VideoId lookup search timed out'
+        );
+        if (hits.length > 0 && hits[0].sourceId) {
+          actualVideoId = hits[0].sourceId;
+        }
       }
     } catch (err) {
       console.warn('[YTResolver] VideoId lookup failed:', err);
@@ -491,27 +595,26 @@ export async function resolve(
 
   // 0. Check in-memory LRU stream cache (skip if forceRefresh requested)
   if (actualVideoId && forceRefresh) {
-    streamCache.delete(actualVideoId);
+    invalidateStreamCache(actualVideoId);
   } else if (actualVideoId && !excludedSet.has(actualVideoId)) {
     const cached = streamCache.get(actualVideoId);
-    if (cached && cached.expiresAt > now) {
+    if (cached && cached.expiresAt > now && isValidStreamUrl(cached.url)) {
       return {
         url: cached.url,
         format: cached.format,
         duration: cached.duration,
       };
     }
+    if (cached) {
+      invalidateStreamCache(actualVideoId);
+    }
   }
 
   // 1. Try primary video ID
-  if (actualVideoId && !excludedSet.has(actualVideoId)) {
-    const primaryRes = await extractWithClientRecovery(actualVideoId, forceRefresh);
-    if (primaryRes.stream) {
-      const ttl = getUrlExpireTtl(primaryRes.stream.url);
-      streamCache.set(actualVideoId, {
-        ...primaryRes.stream,
-        expiresAt: now + ttl,
-      }, ttl);
+  if (actualVideoId && !excludedSet.has(actualVideoId) && resolveDeadline - Date.now() > 1000) {
+    const primaryRes = await extractWithClientRecovery(actualVideoId, forceRefresh, resolveDeadline);
+    if (primaryRes.stream && isValidStreamUrl(primaryRes.stream.url)) {
+      cacheResolvedStream(actualVideoId, primaryRes.stream);
       return primaryRes.stream;
     }
     if (primaryRes.isBotChallenge) {
@@ -521,43 +624,50 @@ export async function resolve(
   }
 
   // 2. If primary video is unavailable/geo-blocked, search YouTube for alternative uploads of this song
-  const query = `${title || ''} ${artist || ''}`.trim() || videoId;
-  console.warn(
-    `[YTResolver] Primary video "${actualVideoId}" is unavailable or restricted (botChallenge=${hadBotChallenge}). Searching YouTube for alternative official uploads of "${query}"...`
-  );
+  const remainingBeforeAlt = resolveDeadline - Date.now();
+  if (remainingBeforeAlt > 2000) {
+    const query = `${title || ''} ${artist || ''}`.trim() || videoId;
+    console.warn(
+      `[YTResolver] Primary video "${actualVideoId}" is unavailable or restricted (botChallenge=${hadBotChallenge}). Searching YouTube for alternative official uploads of "${query}"...`
+    );
 
-  try {
-    const hits = await search(query);
-    for (const cand of hits) {
-      if (!cand.sourceId || excludedSet.has(cand.sourceId)) continue;
-      excludedSet.add(cand.sourceId);
+    try {
+      const hits = await withTimeout(
+        search(query),
+        Math.min(FETCH_TIMEOUT_MS, remainingBeforeAlt),
+        'Alternative YouTube search timed out'
+      );
+      let altAttempts = 0;
+      for (const cand of hits) {
+        if (altAttempts >= MAX_ALT_EXTRACTIONS) break;
+        if (resolveDeadline - Date.now() <= 1000) break;
+        if (!cand.sourceId || excludedSet.has(cand.sourceId)) continue;
+        excludedSet.add(cand.sourceId);
 
-      // Strict anti-cover, anti-remix, anti-karaoke filter!
-      if (!isStrictAlternativeMatch(cand, title, artist, originalDurationSec)) {
-        console.log(`[YTResolver] Rejecting alternative "${cand.title}" by "${cand.artist}" (failed strict filter)`);
-        continue;
-      }
-
-      const altRes = await extractWithClientRecovery(cand.sourceId);
-      if (altRes.stream) {
-        console.log(
-          `[YTResolver] Found working alternative YouTube stream: ${cand.sourceId} ("${cand.title}" by ${cand.artist})`
-        );
-        if (actualVideoId) {
-          const ttl = getUrlExpireTtl(altRes.stream.url);
-          streamCache.set(actualVideoId, {
-            ...altRes.stream,
-            expiresAt: now + ttl,
-          }, ttl);
+        // Strict anti-cover, anti-remix, anti-karaoke filter!
+        if (!isStrictAlternativeMatch(cand, title, artist, originalDurationSec)) {
+          console.log(`[YTResolver] Rejecting alternative "${cand.title}" by "${cand.artist}" (failed strict filter)`);
+          continue;
         }
-        return altRes.stream;
+
+        altAttempts++;
+        const altRes = await extractWithClientRecovery(cand.sourceId, false, resolveDeadline);
+        if (altRes.stream && isValidStreamUrl(altRes.stream.url)) {
+          console.log(
+            `[YTResolver] Found working alternative YouTube stream: ${cand.sourceId} ("${cand.title}" by ${cand.artist})`
+          );
+          if (actualVideoId) {
+            cacheResolvedStream(actualVideoId, altRes.stream);
+          }
+          return altRes.stream;
+        }
+        if (altRes.isBotChallenge) {
+          hadBotChallenge = true;
+        }
       }
-      if (altRes.isBotChallenge) {
-        hadBotChallenge = true;
-      }
+    } catch (searchErr) {
+      console.warn('[YTResolver] YouTube alternative search failed:', searchErr);
     }
-  } catch (searchErr) {
-    console.warn('[YTResolver] YouTube alternative search failed:', searchErr);
   }
 
   // Note: Cross-source SoundCloud fallback during normal playback is removed
@@ -588,6 +698,7 @@ export async function search(query: string): Promise<YTSearchResult[]> {
 
   const response = await fetch(endpoint, {
     method: 'POST',
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     headers: {
       'Content-Type': 'application/json',
       'User-Agent':
@@ -744,6 +855,7 @@ export async function getArtistDetails(artistName: string): Promise<ArtistDetail
 
     const sRes = await fetch(endpoint, {
       method: 'POST',
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       headers: {
         'Content-Type': 'application/json',
         'User-Agent':
@@ -805,6 +917,7 @@ export async function getArtistDetails(artistName: string): Promise<ArtistDetail
     if (browseId) {
       const bRes = await fetch('https://music.youtube.com/youtubei/v1/browse', {
         method: 'POST',
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         headers: {
           'Content-Type': 'application/json',
           'User-Agent':
@@ -939,4 +1052,12 @@ export async function getArtistDetails(artistName: string): Promise<ArtistDetail
   };
 }
 
-export default { resolve, search, getArtistDetails, parseDurationToSec, formatDuration, resetClients };
+export default {
+  resolve,
+  search,
+  getArtistDetails,
+  parseDurationToSec,
+  formatDuration,
+  resetClients,
+  invalidateStreamCache,
+};

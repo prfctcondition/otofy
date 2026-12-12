@@ -343,6 +343,7 @@ declare global {
   interface Window {
     electronAPI?: {
       resolveStream: (trackId: string, source: string, title?: string, artist?: string, excludeIds?: string[], durationSec?: number, forceRefresh?: boolean) => Promise<StreamInfo>;
+      invalidateStreamCache?: (trackId: string, source: string) => Promise<boolean>;
       searchMusic: (query: string, source?: SearchSourceFilter, filterMode?: SearchFilterMode) => Promise<UnifiedSearchResponse | SearchResult[]>;
       updateDiscordPresence?: (payload: any) => Promise<boolean>;
       clearDiscordPresence?: () => Promise<boolean>;
@@ -436,6 +437,16 @@ declare global {
       onWindowFocus?: (callback: (focused: boolean) => void) => () => void;
       onMediaKey: (callback: (key: string) => void) => () => void;
       onPlayerCommand?: (callback: (command: 'toggle-play' | 'next' | 'prev') => void) => () => void;
+      updateTaskbarState?: (state: {
+        hasTrack: boolean;
+        isPlaying: boolean;
+        isLiked: boolean;
+        title?: string;
+        artist?: string;
+      }) => void;
+      onTaskbarAction?: (
+        callback: (action: 'toggle-like' | 'prev' | 'play-pause' | 'next') => void
+      ) => () => void;
       getUserProfile?: () => Promise<{ username: string; avatarUrl?: string | null }>;
       quitApp?: () => Promise<void>;
       relaunchApp?: () => Promise<void>;

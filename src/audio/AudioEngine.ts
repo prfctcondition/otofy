@@ -7,7 +7,24 @@ interface Deck {
   source: MediaElementAudioSourceNode | null;
   gain: GainNode | null;
   hls: Hls | null;
+  hlsCleanup: (() => void) | null;
   isUnloading: boolean;
+  unloadToken: number;
+}
+
+export interface MediaSessionMetadataInput {
+  title: string;
+  artist: string;
+  album: string;
+  artworkUrl?: string;
+}
+
+export interface MediaSessionHandlersInput {
+  onPlay?: () => void;
+  onPause?: () => void;
+  onNext?: () => void;
+  onPrev?: () => void;
+  onSeek?: (time: number) => void;
 }
 
 const STORAGE_KEY_VOLUME = 'otofy_saved_volume';
@@ -27,14 +44,24 @@ function getInitialSavedVolume(): number {
   return 0.5;
 }
 
+function inferArtworkMimeType(url: string): string | undefined {
+  if (url.startsWith('data:')) {
+    const match = /^data:(image\/[a-zA-Z0-9+.-]+)[;,]/i.exec(url);
+    return match ? match[1].toLowerCase() : undefined;
+  }
+  try {
+    const pathname = new URL(url).pathname.toLowerCase();
+    if (pathname.endsWith('.png')) return 'image/png';
+    if (pathname.endsWith('.jpg') || pathname.endsWith('.jpeg')) return 'image/jpeg';
+    if (pathname.endsWith('.webp')) return 'image/webp';
+  } catch {}
+  return undefined;
+}
+
 function formatHighResArtwork(url?: string): MediaImage[] {
   if (!url || typeof url !== 'string') {
     if (typeof window !== 'undefined' && window.location.protocol.startsWith('http')) {
-      const fallback = `${window.location.origin}/icon.png`;
-      return [
-        { src: fallback, sizes: '512x512' },
-        { src: fallback, sizes: '192x192' },
-      ];
+      return [{ src: `${window.location.origin}/icon.png`, sizes: '512x512', type: 'image/png' }];
     }
     return [];
   }
@@ -45,18 +72,28 @@ function formatHighResArtwork(url?: string): MediaImage[] {
     cleanUrl = 'https:' + cleanUrl;
   }
 
+  let parsed: URL;
+  try {
+    parsed = new URL(cleanUrl);
+  } catch {
+    return [];
+  }
+
+  // Windows SMTC breaks or drops artwork on custom protocols like otofy-art://
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:' && parsed.protocol !== 'data:') {
+    return [];
+  }
+
   // Ensure SoundCloud thumbnails use 500x500 high-res image if available
   if (cleanUrl.includes('sndcdn.com')) {
     cleanUrl = cleanUrl.replace(/-(?:large|badge|small|tiny)\.jpg/, '-t500x500.jpg');
   }
 
+  const type = inferArtworkMimeType(cleanUrl);
   return [
-    { src: cleanUrl, sizes: '512x512' },
-    { src: cleanUrl, sizes: '384x384' },
-    { src: cleanUrl, sizes: '256x256' },
-    { src: cleanUrl, sizes: '192x192' },
-    { src: cleanUrl, sizes: '128x128' },
-    { src: cleanUrl, sizes: '96x96' },
+    type
+      ? { src: cleanUrl, sizes: '512x512', type }
+      : { src: cleanUrl, sizes: '512x512' },
   ];
 }
 
@@ -79,7 +116,13 @@ export class AudioEngine {
   private currentDeviceId = 'default';
   private crossfadeCleanupTimer: ReturnType<typeof setTimeout> | null = null;
   private activeCrossfadeToken = 0;
+  private isCrossfadePreparing = false;
+  private isLoadingTrack = false;
+  private abortActiveCrossfadePrep: ((reason?: string) => void) | null = null;
   private idleSuspendTimer: ReturnType<typeof setTimeout> | null = null;
+  private onFatalMediaError: ((audio: HTMLAudioElement, message?: string) => void) | null = null;
+  private mediaSessionHandlers: MediaSessionHandlersInput = {};
+  private mediaSessionHandlersRegistered = false;
 
   constructor() {
     this.deckA = {
@@ -88,7 +131,9 @@ export class AudioEngine {
       source: null,
       gain: null,
       hls: null,
+      hlsCleanup: null,
       isUnloading: false,
+      unloadToken: 0,
     };
     this.deckB = {
       id: 'B',
@@ -96,11 +141,17 @@ export class AudioEngine {
       source: null,
       gain: null,
       hls: null,
+      hlsCleanup: null,
       isUnloading: false,
+      unloadToken: 0,
     };
 
     this.configureAudioElement(this.deckA.audio);
     this.configureAudioElement(this.deckB.audio);
+  }
+
+  public setOnFatalMediaError(handler: ((audio: HTMLAudioElement, message?: string) => void) | null): void {
+    this.onFatalMediaError = handler;
   }
 
   private isHlsUrl(url: string): boolean {
@@ -109,13 +160,21 @@ export class AudioEngine {
   }
 
   private destroyHlsInstance(deck: Deck): void {
-    if (deck.hls) {
+    if (deck.hlsCleanup) {
       try {
-        deck.hls.stopLoad();
-        deck.hls.detachMedia();
-        deck.hls.destroy();
+        deck.hlsCleanup();
       } catch {}
+      deck.hlsCleanup = null;
+    }
+    if (deck.hls) {
+      const hls = deck.hls;
       deck.hls = null;
+      try {
+        hls.removeAllListeners();
+        hls.stopLoad();
+        hls.detachMedia();
+        hls.destroy();
+      } catch {}
     }
   }
 
@@ -124,6 +183,11 @@ export class AudioEngine {
     if (this.crossfadeCleanupTimer) {
       clearTimeout(this.crossfadeCleanupTimer);
       this.crossfadeCleanupTimer = null;
+    }
+    if (this.abortActiveCrossfadePrep) {
+      const abort = this.abortActiveCrossfadePrep;
+      this.abortActiveCrossfadePrep = null;
+      abort('Crossfade cancelled');
     }
   }
 
@@ -142,41 +206,82 @@ export class AudioEngine {
         this.ctx.state === 'running' &&
         this.deckA.audio.paused &&
         this.deckB.audio.paused &&
-        !this.crossfadeCleanupTimer
+        !this.crossfadeCleanupTimer &&
+        !this.isCrossfadePreparing &&
+        !this.isLoadingTrack
       ) {
         this.ctx.suspend().catch(() => {});
       }
     }, 25000);
   }
 
+  private async ensureAudioContextResumed(): Promise<AudioContext> {
+    this.cancelIdleSuspend();
+    await this.initialize();
+    const ctx = this.ensureContext();
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+    return ctx;
+  }
+
   public isElementUnloading(el: EventTarget | null): boolean {
-    if (el === this.deckA.audio) return this.deckA.isUnloading || (!this.deckA.hls && !this.deckA.audio.getAttribute('src'));
-    if (el === this.deckB.audio) return this.deckB.isUnloading || (!this.deckB.hls && !this.deckB.audio.getAttribute('src'));
+    if (el === this.deckA.audio) return this.deckA.isUnloading === true;
+    if (el === this.deckB.audio) return this.deckB.isUnloading === true;
     return false;
   }
 
   private attachTrackToDeck(deck: Deck, url: string): void {
-    deck.isUnloading = false;
+    ++deck.unloadToken;
+    deck.isUnloading = true;
     this.destroyHlsInstance(deck);
+    try {
+      deck.audio.pause();
+    } catch {}
+    if (deck.audio.hasAttribute('src')) {
+      deck.audio.removeAttribute('src');
+      deck.audio.load();
+    }
+    deck.isUnloading = false;
 
     if (this.isHlsUrl(url) && Hls.isSupported()) {
       const hls = new Hls({
-        enableWorker: true,
+        enableWorker: false,
         lowLatencyMode: false,
         backBufferLength: 10,
         maxBufferLength: 20,
         maxMaxBufferLength: 30,
+        fragLoadingTimeOut: 12000,
+        manifestLoadingTimeOut: 10000,
+        levelLoadingTimeOut: 10000,
       });
 
       let networkRetries = 0;
       let mediaRetries = 0;
 
-      hls.on(Hls.Events.FRAG_LOADED, () => {
+      const onFragLoaded = () => {
         networkRetries = 0;
         mediaRetries = 0;
-      });
+      };
 
-      hls.on(Hls.Events.ERROR, (_event, data) => {
+      const failFatal = (reason: string) => {
+        if (deck.hls !== hls || deck.isUnloading) return;
+        deck.isUnloading = false;
+        deck.audio.dispatchEvent(new Event('error'));
+        this.onFatalMediaError?.(deck.audio, reason);
+        if (deck.hls === hls) {
+          const token = ++deck.unloadToken;
+          deck.isUnloading = true;
+          this.destroyHlsInstance(deck);
+          queueMicrotask(() => {
+            if (deck.unloadToken === token) {
+              deck.isUnloading = false;
+            }
+          });
+        }
+      };
+
+      const onHlsError = (_event: unknown, data: { fatal: boolean; type: string; details?: string }) => {
         if (deck.hls !== hls || deck.isUnloading) return;
         if (data.fatal) {
           switch (data.type) {
@@ -186,8 +291,7 @@ export class AudioEngine {
                 console.warn(`[AudioEngine] Recovering from HLS network error (${networkRetries}/2) on Deck ${deck.id}...`);
                 hls.startLoad();
               } else {
-                this.destroyHlsInstance(deck);
-                deck.audio.dispatchEvent(new Event('error'));
+                failFatal(`HLS network error: ${data.details || 'unknown'}`);
               }
               break;
             case Hls.ErrorTypes.MEDIA_ERROR:
@@ -196,17 +300,22 @@ export class AudioEngine {
                 console.warn(`[AudioEngine] Recovering from HLS media error on Deck ${deck.id}...`);
                 hls.recoverMediaError();
               } else {
-                this.destroyHlsInstance(deck);
-                deck.audio.dispatchEvent(new Event('error'));
+                failFatal(`HLS media error: ${data.details || 'unknown'}`);
               }
               break;
             default:
-              this.destroyHlsInstance(deck);
-              deck.audio.dispatchEvent(new Event('error'));
+              failFatal(`HLS fatal error: ${data.details || data.type}`);
               break;
           }
         }
-      });
+      };
+
+      hls.on(Hls.Events.FRAG_LOADED, onFragLoaded);
+      hls.on(Hls.Events.ERROR, onHlsError);
+      deck.hlsCleanup = () => {
+        hls.off(Hls.Events.FRAG_LOADED, onFragLoaded);
+        hls.off(Hls.Events.ERROR, onHlsError);
+      };
 
       hls.loadSource(url);
       hls.attachMedia(deck.audio);
@@ -218,15 +327,23 @@ export class AudioEngine {
   }
 
   private stopAndUnloadDeck(deck: Deck): void {
+    const token = ++deck.unloadToken;
     deck.isUnloading = true;
     this.destroyHlsInstance(deck);
+    if (this.ctx && deck.gain) {
+      try {
+        deck.gain.gain.cancelScheduledValues(this.ctx.currentTime);
+      } catch {}
+    }
     try {
       deck.audio.pause();
     } catch {}
     deck.audio.removeAttribute('src');
     deck.audio.load();
     queueMicrotask(() => {
-      deck.isUnloading = false;
+      if (deck.unloadToken === token) {
+        deck.isUnloading = false;
+      }
     });
   }
 
@@ -242,6 +359,16 @@ export class AudioEngine {
     if (this.currentDeviceId && this.currentDeviceId !== 'default' && 'setSinkId' in el) {
       (el as any).setSinkId(this.currentDeviceId).catch(() => {});
     }
+
+    const syncDurationToMediaSession = () => {
+      if (el !== this.activeAudioElement) return;
+      const dur = this.duration;
+      if (dur > 0) {
+        this.updateMediaSessionPosition(this.currentTime, dur, !this.paused);
+      }
+    };
+    el.addEventListener('loadedmetadata', syncDurationToMediaSession);
+    el.addEventListener('durationchange', syncDurationToMediaSession);
   }
 
   private ensureContext(): AudioContext {
@@ -374,44 +501,42 @@ export class AudioEngine {
   }
 
   async loadTrack(url: string): Promise<void> {
-    this.cancelIdleSuspend();
-    this.clearCrossfadeTimer();
-    await this.initialize();
-    const ctx = this.ensureContext();
-    if (ctx.state === 'suspended') {
-      await ctx.resume();
-    }
-
-    const active = this.activeDeckId === 'A' ? this.deckA : this.deckB;
-    const inactive = this.activeDeckId === 'A' ? this.deckB : this.deckA;
-
-    // Reset gain ramps
-    if (active.gain && inactive.gain) {
-      active.gain.gain.cancelScheduledValues(ctx.currentTime);
-      active.gain.gain.setValueAtTime(1.0, ctx.currentTime);
-      inactive.gain.gain.cancelScheduledValues(ctx.currentTime);
-      inactive.gain.gain.setValueAtTime(0.0, ctx.currentTime);
-    }
-
-    // Stop and cleanly unload inactive deck, and pause active before swap
-    this.stopAndUnloadDeck(inactive);
+    this.isLoadingTrack = true;
     try {
-      active.audio.pause();
-    } catch {}
+      this.cancelIdleSuspend();
+      this.clearCrossfadeTimer();
+      const ctx = await this.ensureAudioContextResumed();
 
-    // Attach to active deck (whether HLS SoundCloud or direct YouTube/local)
-    this.attachTrackToDeck(active, url);
+      const active = this.activeDeckId === 'A' ? this.deckA : this.deckB;
+      const inactive = this.activeDeckId === 'A' ? this.deckB : this.deckA;
+
+      // Reset gain ramps
+      if (active.gain && inactive.gain) {
+        active.gain.gain.cancelScheduledValues(ctx.currentTime);
+        active.gain.gain.setValueAtTime(1.0, ctx.currentTime);
+        inactive.gain.gain.cancelScheduledValues(ctx.currentTime);
+        inactive.gain.gain.setValueAtTime(0.0, ctx.currentTime);
+      }
+
+      // Stop and cleanly unload inactive deck, and pause active before swap
+      this.stopAndUnloadDeck(inactive);
+      try {
+        active.audio.pause();
+      } catch {}
+
+      // Attach to active deck (whether HLS SoundCloud or direct YouTube/local)
+      this.attachTrackToDeck(active, url);
+    } finally {
+      this.isLoadingTrack = false;
+    }
   }
 
   async play(): Promise<void> {
-    this.cancelIdleSuspend();
-    await this.initialize();
-    const ctx = this.ensureContext();
-    if (ctx.state === 'suspended') await ctx.resume();
+    const ctx = await this.ensureAudioContextResumed();
 
     // Ensure active deck gain is never stuck at 0 when no crossfade is active
     const active = this.activeDeckId === 'A' ? this.deckA : this.deckB;
-    if (!this.crossfadeCleanupTimer && active.gain && active.gain.gain.value < 0.99) {
+    if (!this.crossfadeCleanupTimer && !this.isCrossfadePreparing && active.gain && active.gain.gain.value < 0.99) {
       active.gain.gain.cancelScheduledValues(ctx.currentTime);
       active.gain.gain.setValueAtTime(1.0, ctx.currentTime);
     }
@@ -420,7 +545,7 @@ export class AudioEngine {
   }
 
   pause(): void {
-    if (this.crossfadeCleanupTimer) {
+    if (this.crossfadeCleanupTimer || this.isCrossfadePreparing) {
       this.clearCrossfadeTimer();
       const active = this.activeDeckId === 'A' ? this.deckA : this.deckB;
       const inactive = this.activeDeckId === 'A' ? this.deckB : this.deckA;
@@ -485,6 +610,82 @@ export class AudioEngine {
     }
   }
 
+  private prepareAndStartIncomingDeck(
+    incoming: Deck,
+    url: string,
+    token: number,
+    timeoutMs: number = 10000
+  ): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        incoming.audio.removeEventListener('error', onAudioError);
+        if (this.abortActiveCrossfadePrep === abortHandler) {
+          this.abortActiveCrossfadePrep = null;
+        }
+      };
+
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+
+      const succeed = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve();
+      };
+
+      const onAudioError = () => {
+        if (this.isElementUnloading(incoming.audio)) return;
+        const mediaErr = incoming.audio.error;
+        const msg = mediaErr?.message || `Media error code ${mediaErr?.code ?? 'unknown'}`;
+        fail(new Error(`Crossfade incoming deck failed: ${msg}`));
+      };
+
+      const abortHandler = (reason = 'Crossfade aborted') => {
+        fail(new Error(reason));
+      };
+
+      this.abortActiveCrossfadePrep = abortHandler;
+      incoming.audio.addEventListener('error', onAudioError);
+
+      timer = setTimeout(() => {
+        fail(new Error(`Crossfade incoming deck timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+
+      this.attachTrackToDeck(incoming, url);
+      if (incoming.audio.readyState >= 1) {
+        try {
+          incoming.audio.currentTime = 0;
+        } catch {}
+      }
+
+      incoming.audio
+        .play()
+        .then(() => {
+          if (token !== this.activeCrossfadeToken) {
+            fail(new Error('Crossfade superseded'));
+            return;
+          }
+          succeed();
+        })
+        .catch((err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err || 'Playback failed');
+          fail(new Error(`Crossfade incoming play() failed: ${message}`));
+        });
+    });
+  }
+
   /**
    * Dual Deck Crossfade Transition:
    * Smoothly crossfades from current active deck to the incoming deck over durationSec.
@@ -493,68 +694,93 @@ export class AudioEngine {
     this.cancelIdleSuspend();
     this.clearCrossfadeTimer();
     const token = this.activeCrossfadeToken;
+    this.isCrossfadePreparing = true;
 
-    await this.initialize();
-    const ctx = this.ensureContext();
-    if (ctx.state === 'suspended') await ctx.resume();
-
-    if (token !== this.activeCrossfadeToken) return;
-
-    const isCurrentA = this.activeDeckId === 'A';
-    const outgoing = isCurrentA ? this.deckA : this.deckB;
-    const incoming = isCurrentA ? this.deckB : this.deckA;
-
-    const duration = Math.max(0.5, Math.min(15, durationSec));
-
-    // 1. Prepare incoming deck with silent volume
-    if (incoming.gain) {
-      incoming.gain.gain.cancelScheduledValues(ctx.currentTime);
-      incoming.gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-    }
-
-    this.attachTrackToDeck(incoming, nextTrackUrl);
-    incoming.audio.currentTime = 0;
     try {
-      await incoming.audio.play();
-    } catch (err: any) {
-      if (token !== this.activeCrossfadeToken) return;
-      this.stopAndUnloadDeck(incoming);
+      const ctx = await this.ensureAudioContextResumed();
+      if (token !== this.activeCrossfadeToken) {
+        throw new Error('Crossfade aborted before initialization');
+      }
+
+      const isCurrentA = this.activeDeckId === 'A';
+      const outgoing = isCurrentA ? this.deckA : this.deckB;
+      const incoming = isCurrentA ? this.deckB : this.deckA;
+      const duration = Math.max(0.5, Math.min(15, Number.isFinite(durationSec) ? durationSec : 3));
+
+      // 1. Prepare incoming deck with silent volume
       if (incoming.gain) {
         incoming.gain.gain.cancelScheduledValues(ctx.currentTime);
-        incoming.gain.gain.setValueAtTime(0.0, ctx.currentTime);
+        incoming.gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      }
+
+      // 2. Attach track and await play() with error listener and 10s timeout guard
+      await this.prepareAndStartIncomingDeck(incoming, nextTrackUrl, token, 10000);
+
+      if (token !== this.activeCrossfadeToken) {
+        throw new Error('Crossfade superseded');
+      }
+
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+
+      // 3. Perform smooth Web Audio linear gain crossfade (background-safe, no rAF)
+      const now = ctx.currentTime;
+      if (outgoing.gain) {
+        const startOutgoingGain =
+          Number.isFinite(outgoing.gain.gain.value) && outgoing.gain.gain.value > 0
+            ? outgoing.gain.gain.value
+            : 1.0;
+        outgoing.gain.gain.cancelScheduledValues(now);
+        outgoing.gain.gain.setValueAtTime(startOutgoingGain, now);
+        outgoing.gain.gain.linearRampToValueAtTime(0.0001, now + duration);
+      }
+
+      if (incoming.gain) {
+        incoming.gain.gain.cancelScheduledValues(now);
+        incoming.gain.gain.setValueAtTime(0.0001, now);
+        incoming.gain.gain.linearRampToValueAtTime(1.0, now + duration);
+      }
+
+      // 4. Switch active deck ID and sync duration if already available
+      this.activeDeckId = isCurrentA ? 'B' : 'A';
+      this.isCrossfadePreparing = false;
+      if (this.duration > 0) {
+        this.updateMediaSessionPosition(this.currentTime, this.duration, !this.paused);
+      }
+
+      // 5. Cleanup outgoing deck after transition completes using wall-clock timer
+      this.crossfadeCleanupTimer = setTimeout(() => {
+        this.crossfadeCleanupTimer = null;
+        if (token !== this.activeCrossfadeToken) return;
+        this.stopAndUnloadDeck(outgoing);
+        if (this.ctx && outgoing.gain) {
+          outgoing.gain.gain.cancelScheduledValues(this.ctx.currentTime);
+          outgoing.gain.gain.setValueAtTime(0.0, this.ctx.currentTime);
+        }
+      }, Math.round(duration * 1000) + 120);
+    } catch (err) {
+      this.isCrossfadePreparing = false;
+      if (token === this.activeCrossfadeToken) {
+        this.clearCrossfadeTimer();
+        const isCurrentA = this.activeDeckId === 'A';
+        const outgoing = isCurrentA ? this.deckA : this.deckB;
+        const incoming = isCurrentA ? this.deckB : this.deckA;
+        this.stopAndUnloadDeck(incoming);
+        if (this.ctx) {
+          const now = this.ctx.currentTime;
+          if (incoming.gain) {
+            incoming.gain.gain.cancelScheduledValues(now);
+            incoming.gain.gain.setValueAtTime(0.0, now);
+          }
+          if (outgoing.gain) {
+            outgoing.gain.gain.cancelScheduledValues(now);
+            outgoing.gain.gain.setValueAtTime(1.0, now);
+          }
+        }
       }
       throw err;
     }
-
-    if (token !== this.activeCrossfadeToken) return;
-
-    // 2. Perform smooth linear gain crossfade
-    const now = ctx.currentTime;
-    if (outgoing.gain) {
-      outgoing.gain.gain.cancelScheduledValues(now);
-      outgoing.gain.gain.setValueAtTime(outgoing.gain.gain.value || 1.0, now);
-      outgoing.gain.gain.linearRampToValueAtTime(0.0001, now + duration);
-    }
-
-    if (incoming.gain) {
-      incoming.gain.gain.cancelScheduledValues(now);
-      incoming.gain.gain.setValueAtTime(0.0001, now);
-      incoming.gain.gain.linearRampToValueAtTime(1.0, now + duration);
-    }
-
-    // 3. Switch active deck ID
-    this.activeDeckId = isCurrentA ? 'B' : 'A';
-
-    // 4. Cleanup outgoing deck after transition completes
-    this.crossfadeCleanupTimer = setTimeout(() => {
-      this.crossfadeCleanupTimer = null;
-      if (token !== this.activeCrossfadeToken) return;
-      this.stopAndUnloadDeck(outgoing);
-      if (this.ctx && outgoing.gain) {
-        outgoing.gain.gain.cancelScheduledValues(this.ctx.currentTime);
-        outgoing.gain.gain.setValueAtTime(0.0, this.ctx.currentTime);
-      }
-    }, duration * 1000 + 100);
   }
 
   setMonoAudio(enabled: boolean): void {
@@ -736,64 +962,86 @@ export class AudioEngine {
     return this.activeAudioElement.paused;
   }
 
-  // Setup media session
-  setupMediaSession(metadata: {
-    title: string;
-    artist: string;
-    album: string;
-    artworkUrl?: string;
-  }, handlers: {
-    onPlay?: () => void;
-    onPause?: () => void;
-    onNext?: () => void;
-    onPrev?: () => void;
-    onSeek?: (time: number) => void;
-  }): void {
-    if (!('mediaSession' in navigator)) return;
+  setMediaSessionHandlers(handlers: MediaSessionHandlersInput): void {
+    this.mediaSessionHandlers = { ...handlers };
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    if (this.mediaSessionHandlersRegistered) return;
+
+    try {
+      navigator.mediaSession.setActionHandler('play', () => {
+        this.mediaSessionHandlers.onPlay?.();
+      });
+      navigator.mediaSession.setActionHandler('pause', () => {
+        this.mediaSessionHandlers.onPause?.();
+      });
+      navigator.mediaSession.setActionHandler('nexttrack', () => {
+        this.mediaSessionHandlers.onNext?.();
+      });
+      navigator.mediaSession.setActionHandler('previoustrack', () => {
+        this.mediaSessionHandlers.onPrev?.();
+      });
+      navigator.mediaSession.setActionHandler('seekto', (details) => {
+        if (details.seekTime != null && Number.isFinite(details.seekTime)) {
+          this.mediaSessionHandlers.onSeek?.(details.seekTime);
+        }
+      });
+      navigator.mediaSession.setActionHandler('stop', () => {
+        this.mediaSessionHandlers.onPause?.();
+      });
+      this.mediaSessionHandlersRegistered = true;
+    } catch (err) {
+      console.warn('[AudioEngine] setMediaSessionHandlers failed:', err);
+    }
+  }
+
+  setMediaSessionMetadata(metadata: MediaSessionMetadataInput): void {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
 
     try {
       const artworks = formatHighResArtwork(metadata.artworkUrl);
-
       navigator.mediaSession.metadata = new MediaMetadata({
         title: metadata.title || 'Unknown Track',
         artist: metadata.artist || 'Unknown Artist',
         album: metadata.album || 'Otofy',
         artwork: artworks,
       });
-
-      if (handlers.onPlay) navigator.mediaSession.setActionHandler('play', handlers.onPlay);
-      if (handlers.onPause) navigator.mediaSession.setActionHandler('pause', handlers.onPause);
-      if (handlers.onNext) navigator.mediaSession.setActionHandler('nexttrack', handlers.onNext);
-      if (handlers.onPrev) navigator.mediaSession.setActionHandler('previoustrack', handlers.onPrev);
-      if (handlers.onSeek) {
-        navigator.mediaSession.setActionHandler('seekto', (details) => {
-          if (details.seekTime != null && Number.isFinite(details.seekTime)) {
-            handlers.onSeek!(details.seekTime);
-          }
-        });
-      }
-      navigator.mediaSession.setActionHandler('stop', () => {
-        if (handlers.onPause) handlers.onPause();
-      });
     } catch (err) {
-      console.warn('[AudioEngine] setupMediaSession failed:', err);
+      console.warn('[AudioEngine] setMediaSessionMetadata failed:', err);
     }
   }
 
-  updateMediaSessionPosition(position: number, duration: number, isPlaying: boolean = true): void {
-    if ('mediaSession' in navigator && 'setPositionState' in navigator.mediaSession) {
-      try {
-        if (Number.isFinite(duration) && duration > 0 && Number.isFinite(position) && position >= 0) {
-          const clampedPos = Math.min(position, duration);
-          navigator.mediaSession.setPositionState({
-            duration: duration,
-            playbackRate: isPlaying ? 1 : 0,
-            position: clampedPos,
-          });
-        }
-      } catch {
-        // ignore invalid state
+  // Setup media session
+  setupMediaSession(
+    metadata: MediaSessionMetadataInput,
+    handlers: MediaSessionHandlersInput
+  ): void {
+    this.setMediaSessionHandlers(handlers);
+    this.setMediaSessionMetadata(metadata);
+  }
+
+  updateMediaSessionPosition(position: number, duration: number, _isPlaying: boolean = true): void {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !('setPositionState' in navigator.mediaSession)) {
+      return;
+    }
+    try {
+      const rawRate = this.activeAudioElement.playbackRate;
+      const playbackRate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1;
+      if (
+        Number.isFinite(duration) &&
+        duration > 0 &&
+        Number.isFinite(position) &&
+        position >= 0 &&
+        position <= duration &&
+        playbackRate > 0
+      ) {
+        navigator.mediaSession.setPositionState({
+          duration,
+          playbackRate,
+          position,
+        });
       }
+    } catch {
+      // ignore invalid state
     }
   }
 
@@ -873,6 +1121,11 @@ export class AudioEngine {
   destroy(): void {
     this.cancelIdleSuspend();
     this.clearCrossfadeTimer();
+    this.isCrossfadePreparing = false;
+    this.isLoadingTrack = false;
+    this.onFatalMediaError = null;
+    this.mediaSessionHandlers = {};
+    this.mediaSessionHandlersRegistered = false;
     this.stopAndUnloadDeck(this.deckA);
     this.stopAndUnloadDeck(this.deckB);
     if (this.ctx && this.ctx.state !== 'closed') {
