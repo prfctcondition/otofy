@@ -519,7 +519,7 @@ export const LeftLibraryDock: React.FC<LeftLibraryDockProps> = ({
         {/* Unified Item Rows */}
         <div
           className={`flex-1 overflow-y-auto ${
-            isCollapsed ? 'px-0 py-2.5 flex flex-col items-center gap-2' : 'px-2 py-1.5 space-y-1'
+            isCollapsed ? 'px-0 py-2.5 flex flex-col items-center gap-2.5 no-scrollbar' : 'px-2 py-1.5 space-y-1'
           } relative z-10`}
         >
           {unifiedItems.map((item) => {
@@ -581,18 +581,24 @@ export const LeftLibraryDock: React.FC<LeftLibraryDockProps> = ({
                   }}
                   className={`group relative flex items-center ${
                     isCollapsed
-                      ? 'justify-center w-12 h-12 p-0 mx-auto rounded-xl'
-                      : 'gap-3 p-2 rounded-xl w-full'
+                      ? `justify-center w-10 h-10 p-0 mx-auto rounded-lg shrink-0 ${
+                          isSelected
+                            ? 'ring-2 ring-[#142245] dark:ring-white'
+                            : 'hover:scale-[1.04] hover:opacity-90'
+                        }`
+                      : `gap-3 p-2 rounded-xl w-full ${
+                          isSelected
+                            ? 'bg-white/85 dark:bg-white/15 border border-white dark:border-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.06),inset_0_1px_1.5px_#FFFFFF] dark:shadow-none text-[#142347] dark:text-white'
+                            : 'hover:bg-white/45 dark:hover:bg-white/[0.07] hover:border hover:border-white/75 dark:hover:border-white/10 text-[#334155] dark:text-white/80 hover:text-[#142347] dark:hover:text-white border border-transparent'
+                        }`
                   } cursor-pointer transition-all duration-150 ${
                     isDragged ? 'opacity-40 scale-[0.98]' : ''
                   } ${
                     isDragOver
-                      ? 'border-t-2 border-[#142347] dark:border-white bg-black/[0.04] dark:bg-white/[0.08]'
+                      ? isCollapsed
+                        ? 'ring-2 ring-[#142245]/60 dark:ring-white/60'
+                        : 'border-t-2 border-[#142347] dark:border-white bg-black/[0.04] dark:bg-white/[0.08]'
                       : ''
-                  } ${
-                    isSelected
-                      ? 'bg-white/85 dark:bg-white/15 border border-white dark:border-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.06),inset_0_1px_1.5px_#FFFFFF] dark:shadow-none text-[#142347] dark:text-white'
-                      : 'hover:bg-white/45 dark:hover:bg-white/[0.07] hover:border hover:border-white/75 dark:hover:border-white/10 text-[#334155] dark:text-white/80 hover:text-[#142347] dark:hover:text-white border border-transparent'
                   }`}
                   title={`${pl.id === 'pl-liked' || pl.title === 'Liked Songs' ? t.library.likedSongs : pl.title} · ${pl.type === 'Playlist' ? t.library.playlistSingle : pl.type}`}
                 >
@@ -601,9 +607,14 @@ export const LeftLibraryDock: React.FC<LeftLibraryDockProps> = ({
                     imageUrl={pl.artworkUrl}
                     gradientFrom={pl.gradientFrom}
                     gradientTo={pl.gradientTo}
-                    size={isCollapsed ? 38 : 46}
+                    size={isCollapsed ? 40 : 46}
                     rounded="rounded-lg"
-                    className="shadow-sm border border-white/80 dark:border-white/20 shrink-0"
+                    specularBorder={!isCollapsed}
+                    className={
+                      isCollapsed
+                        ? 'shrink-0'
+                        : 'shadow-sm border border-white/80 dark:border-white/20 shrink-0'
+                    }
                   />
 
                   {!isCollapsed && (
@@ -664,9 +675,9 @@ export const LeftLibraryDock: React.FC<LeftLibraryDockProps> = ({
                   }}
                   className={`group relative flex items-center ${
                     isCollapsed
-                      ? 'justify-center w-12 h-12 p-0 mx-auto rounded-xl'
-                      : 'gap-3 p-2 rounded-xl w-full'
-                  } cursor-pointer transition-all duration-150 hover:bg-white/45 dark:hover:bg-white/[0.07] hover:border hover:border-white/75 dark:hover:border-white/10 text-[#334155] dark:text-white/80 hover:text-[#142347] dark:hover:text-white border border-transparent`}
+                      ? 'justify-center w-10 h-10 p-0 mx-auto rounded-full shrink-0 hover:scale-[1.04] hover:opacity-90'
+                      : 'gap-3 p-2 rounded-xl w-full hover:bg-white/45 dark:hover:bg-white/[0.07] hover:border hover:border-white/75 dark:hover:border-white/10 text-[#334155] dark:text-white/80 hover:text-[#142347] dark:hover:text-white border border-transparent'
+                  } cursor-pointer transition-all duration-150`}
                   title={`${art.name} · ${t.library.artistSingle}`}
                 >
                   {art.avatarUrl ? (
@@ -675,14 +686,18 @@ export const LeftLibraryDock: React.FC<LeftLibraryDockProps> = ({
                       alt={art.name}
                       tier="thumb"
                       className={`${
-                        isCollapsed ? 'w-[38px] h-[38px]' : 'w-[46px] h-[46px]'
-                      } rounded-full object-cover shadow-sm border border-white/80 dark:border-white/20 shrink-0`}
+                        isCollapsed
+                          ? 'w-[40px] h-[40px]'
+                          : 'w-[46px] h-[46px] shadow-sm border border-white/80 dark:border-white/20'
+                      } rounded-full object-cover shrink-0`}
                     />
                   ) : (
                     <div
                       className={`${
-                        isCollapsed ? 'w-[38px] h-[38px]' : 'w-[46px] h-[46px]'
-                      } rounded-full bg-slate-200 dark:bg-white/10 flex items-center justify-center text-slate-500 dark:text-white/60 font-semibold shadow-sm border border-white/80 dark:border-white/20 shrink-0`}
+                        isCollapsed
+                          ? 'w-[40px] h-[40px]'
+                          : 'w-[46px] h-[46px] shadow-sm border border-white/80 dark:border-white/20'
+                      } rounded-full bg-slate-200 dark:bg-white/10 flex items-center justify-center text-slate-500 dark:text-white/60 font-semibold shrink-0`}
                     >
                       <User size={isCollapsed ? 18 : 22} />
                     </div>
@@ -729,9 +744,9 @@ export const LeftLibraryDock: React.FC<LeftLibraryDockProps> = ({
                   }}
                   className={`group relative flex items-center ${
                     isCollapsed
-                      ? 'justify-center w-12 h-12 p-0 mx-auto rounded-xl'
-                      : 'gap-3 p-2 rounded-xl w-full'
-                  } cursor-pointer transition-all duration-150 hover:bg-white/45 dark:hover:bg-white/[0.07] hover:border hover:border-white/75 dark:hover:border-white/10 text-[#334155] dark:text-white/80 hover:text-[#142347] dark:hover:text-white border border-transparent`}
+                      ? 'justify-center w-10 h-10 p-0 mx-auto rounded-lg shrink-0 hover:scale-[1.04] hover:opacity-90'
+                      : 'gap-3 p-2 rounded-xl w-full hover:bg-white/45 dark:hover:bg-white/[0.07] hover:border hover:border-white/75 dark:hover:border-white/10 text-[#334155] dark:text-white/80 hover:text-[#142347] dark:hover:text-white border border-transparent'
+                  } cursor-pointer transition-all duration-150`}
                   title={`${alb.title} · ${t.library.albumSingle} · ${alb.artist}`}
                 >
                   {alb.artworkUrl ? (
@@ -740,14 +755,18 @@ export const LeftLibraryDock: React.FC<LeftLibraryDockProps> = ({
                       alt={alb.title}
                       tier="thumb"
                       className={`${
-                        isCollapsed ? 'w-[38px] h-[38px]' : 'w-[46px] h-[46px]'
-                      } rounded-lg object-cover shadow-sm border border-white/80 dark:border-white/20 shrink-0`}
+                        isCollapsed
+                          ? 'w-[40px] h-[40px]'
+                          : 'w-[46px] h-[46px] shadow-sm border border-white/80 dark:border-white/20'
+                      } rounded-lg object-cover shrink-0`}
                     />
                   ) : (
                     <div
                       className={`${
-                        isCollapsed ? 'w-[38px] h-[38px]' : 'w-[46px] h-[46px]'
-                      } rounded-lg bg-slate-200 dark:bg-white/10 flex items-center justify-center text-slate-500 dark:text-white/60 font-semibold shadow-sm border border-white/80 dark:border-white/20 shrink-0`}
+                        isCollapsed
+                          ? 'w-[40px] h-[40px]'
+                          : 'w-[46px] h-[46px] shadow-sm border border-white/80 dark:border-white/20'
+                      } rounded-lg bg-slate-200 dark:bg-white/10 flex items-center justify-center text-slate-500 dark:text-white/60 font-semibold shrink-0`}
                     >
                       <Disc size={isCollapsed ? 18 : 22} />
                     </div>
