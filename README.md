@@ -1,6 +1,6 @@
 <div align="center">
 
-  <img src="./readme-assets/ui.png" alt="Otofy desktop interface" width="100%" />
+  <img src="./readme-assets/hero-showcase.png" alt="Otofy desktop interface" width="100%" />
 
   <br />
   <br />
@@ -71,14 +71,14 @@ Otofy combines streaming from **YouTube Music** and **SoundCloud** with a fast l
 ---
 
 <div align="center">
-  <img src="./readme-assets/genres.png" alt="Otofy Moods and Genres explorer" width="100%" />
+  <img src="./readme-assets/genres-showcase.png" alt="Otofy Moods and Genres explorer" width="100%" />
   <p><sub>Moods & Genres explorer with 45+ curated subgenres and scenes.</sub></p>
 </div>
 
 ---
 
 <div align="center">
-  <img src="./readme-assets/lyr.png" alt="Otofy fullscreen synchronized lyrics" width="100%" />
+  <img src="./readme-assets/lyrics-showcase.png" alt="Otofy fullscreen synchronized lyrics" width="100%" />
   <p><sub>Fullscreen synchronized lyrics with click-to-seek navigation.</sub></p>
 </div>
 
