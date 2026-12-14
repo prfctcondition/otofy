@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { CoverImage } from './CoverImage';
 import {
   Library,
@@ -14,10 +14,16 @@ import {
   Check,
   User,
   Disc,
+  Loader2,
+  Maximize2,
+  X,
+  AlertCircle,
+  CheckCircle2,
 } from 'lucide-react';
 import { Playlist, isSystemPlaylist, FollowedArtist, SavedAlbum } from '../types';
 import { PlaceholderArtwork } from './PlaceholderArtwork';
 import { useLibraryStore } from '../store/libraryStore';
+import { useImportStore } from '../store/importStore';
 import { useNetworkStore } from '../store/networkStore';
 import { usePlayerStore } from '../store/playerStore';
 import { useDownloadStore } from '../store/downloadStore';
@@ -33,10 +39,14 @@ interface LeftLibraryDockProps {
   onSelectPlaylist: (id: string) => void;
   isCollapsed: boolean;
   onToggleCollapse: () => void;
+  onSetCollapsed?: (collapsed: boolean) => void;
   onCreatePlaylist: () => void;
   onImportCode: () => void;
   onSelectArtist?: (artist: string, source?: 'YT' | 'SC', browseId?: string) => void;
   onSelectAlbum?: (browseId?: string, albumTitle?: string, artistName?: string, source?: 'YT' | 'SC') => void;
+  maxWidth?: number;
+  onWidthCommit?: (width: number) => void;
+  workspaceRef?: React.RefObject<HTMLDivElement | null>;
 }
 
 type LibraryItem =
@@ -83,10 +93,14 @@ export const LeftLibraryDock: React.FC<LeftLibraryDockProps> = ({
   onSelectPlaylist,
   isCollapsed,
   onToggleCollapse,
+  onSetCollapsed,
   onCreatePlaylist,
   onImportCode,
   onSelectArtist,
   onSelectAlbum,
+  maxWidth = 420,
+  onWidthCommit,
+  workspaceRef,
 }) => {
   const { t } = useTranslation();
   const [filterTag, setFilterTag] = useState<'all' | 'playlists' | 'artists' | 'albums'>('all');
@@ -94,6 +108,272 @@ export const LeftLibraryDock: React.FC<LeftLibraryDockProps> = ({
   const [isSearchActive, setIsSearchActive] = useState(false);
   const [isSortMenuOpen, setIsSortMenuOpen] = useState(false);
   const sortMenuRef = useRef<HTMLDivElement | null>(null);
+  const asideRef = useRef<HTMLElement | null>(null);
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  const titleTextRef = useRef<HTMLSpanElement | null>(null);
+  const actionsRef = useRef<HTMLDivElement | null>(null);
+  const maxWidthRef = useRef(maxWidth);
+  maxWidthRef.current = maxWidth;
+  const isCollapsedRef = useRef(isCollapsed);
+  isCollapsedRef.current = isCollapsed;
+  const lastExpandedWidthRef = useRef(288);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    const workspaceEl = workspaceRef?.current;
+    if (!workspaceEl) return;
+    if (!isCollapsed) {
+      const measured = asideRef.current?.getBoundingClientRect().width;
+      const cssVal = parseInt(workspaceEl.style.getPropertyValue('--sidebar-width'), 10);
+      const validWidth = measured && measured >= 220
+        ? Math.round(measured)
+        : Number.isFinite(cssVal) && cssVal >= 220
+          ? cssVal
+          : 288;
+      lastExpandedWidthRef.current = Math.max(220, Math.min(maxWidthRef.current, validWidth));
+    } else {
+      const cssVal = parseInt(workspaceEl.style.getPropertyValue('--sidebar-width'), 10);
+      if (Number.isFinite(cssVal) && cssVal >= 220) {
+        lastExpandedWidthRef.current = Math.max(220, Math.min(maxWidthRef.current, cssVal));
+      }
+    }
+  }, [isCollapsed, workspaceRef]);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const asideEl = asideRef.current;
+    const headerEl = headerRef.current;
+    const titleEl = titleTextRef.current;
+    const actionsEl = actionsRef.current;
+    if (!asideEl || !headerEl || !titleEl || isCollapsed) return;
+
+    let minWidthForTitle = 270;
+
+    const recalcTitleMetrics = () => {
+      const titleW = Math.ceil(titleEl.scrollWidth);
+      const actionsW = Math.ceil(actionsEl?.getBoundingClientRect().width || 122);
+      // 24px horizontal header padding + 32px icon button + 8px title margin + 6px breathing gap
+      minWidthForTitle = 70 + titleW + actionsW;
+      headerEl.style.setProperty('--lib-title-max', `${Math.max(40, titleW + 2)}px`);
+      const currentW = asideEl.getBoundingClientRect().width;
+      headerEl.classList.toggle('lib-title-hidden', currentW < minWidthForTitle);
+    };
+
+    recalcTitleMetrics();
+
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? asideEl.getBoundingClientRect().width;
+      headerEl.classList.toggle('lib-title-hidden', width < minWidthForTitle);
+    });
+    observer.observe(asideEl);
+    return () => observer.disconnect();
+  }, [isCollapsed, t.library.title]);
+
+  const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!workspaceRef?.current || !onWidthCommit) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    // Ensure no stale drag listeners remain active
+    dragCleanupRef.current?.();
+
+    const workspaceEl = workspaceRef.current;
+    const setCollapsedState = (collapsed: boolean) => {
+      isCollapsedRef.current = collapsed;
+      if (onSetCollapsed) {
+        onSetCollapsed(collapsed);
+      } else {
+        onToggleCollapse();
+      }
+    };
+
+    const startX = e.clientX;
+    const initialCollapsed = isCollapsedRef.current;
+    const measuredWidth = initialCollapsed
+      ? 72
+      : Math.round(asideRef.current?.getBoundingClientRect().width || lastExpandedWidthRef.current);
+    const prevCssWidth = parseInt(workspaceEl.style.getPropertyValue('--sidebar-width'), 10);
+    const preservedValid = initialCollapsed
+      ? Number.isFinite(prevCssWidth) && prevCssWidth >= 220
+        ? prevCssWidth
+        : lastExpandedWidthRef.current
+      : measuredWidth;
+    const lastValidWidth = Math.max(220, Math.min(maxWidthRef.current, preservedValid));
+    lastExpandedWidthRef.current = lastValidWidth;
+
+    let collapsedNow = initialCollapsed;
+    let reachedFullExpandedWidth = !initialCollapsed;
+    let latestWidth = lastValidWidth;
+    let pendingClientX = startX;
+    let dragRafId = 0;
+
+    workspaceEl.classList.add('sidebar-resizing');
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+
+    const applyDragFrame = () => {
+      dragRafId = 0;
+      const nextRaw = measuredWidth + (pendingClientX - startX);
+
+      if (collapsedNow) {
+        // Hysteresis avoids rapid collapse/expand chatter when hovering around the threshold
+        const expandThreshold = initialCollapsed ? 130 : 165;
+        if (nextRaw >= expandThreshold) {
+          collapsedNow = false;
+          latestWidth = Math.max(220, Math.min(maxWidthRef.current, Math.round(nextRaw)));
+          if (nextRaw >= 220) {
+            reachedFullExpandedWidth = true;
+          }
+          lastExpandedWidthRef.current = latestWidth;
+          workspaceEl.style.setProperty('--sidebar-width', `${latestWidth}px`);
+          setCollapsedState(false);
+        }
+        return;
+      }
+
+      if (nextRaw >= 220) {
+        reachedFullExpandedWidth = true;
+      }
+
+      const collapseThreshold = !initialCollapsed || reachedFullExpandedWidth ? 150 : 115;
+      if (nextRaw < collapseThreshold) {
+        collapsedNow = true;
+        // Keep lastValidWidth on --sidebar-width and keep dragging active until pointerup
+        workspaceEl.style.setProperty('--sidebar-width', `${lastValidWidth}px`);
+        setCollapsedState(true);
+        return;
+      }
+
+      latestWidth = Math.max(220, Math.min(maxWidthRef.current, Math.round(nextRaw)));
+      lastExpandedWidthRef.current = latestWidth;
+      workspaceEl.style.setProperty('--sidebar-width', `${latestWidth}px`);
+    };
+
+    const cleanup = () => {
+      if (dragRafId) {
+        cancelAnimationFrame(dragRafId);
+        dragRafId = 0;
+      }
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+      workspaceEl.classList.remove('sidebar-resizing');
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+      dragCleanupRef.current = null;
+    };
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      pendingClientX = moveEvent.clientX;
+      if (!dragRafId) {
+        dragRafId = requestAnimationFrame(applyDragFrame);
+      }
+    };
+
+    const handlePointerUp = () => {
+      if (dragRafId) {
+        cancelAnimationFrame(dragRafId);
+        applyDragFrame();
+      }
+      cleanup();
+      if (!collapsedNow) {
+        lastExpandedWidthRef.current = latestWidth;
+        onWidthCommit(latestWidth);
+      } else {
+        workspaceEl.style.setProperty('--sidebar-width', `${lastValidWidth}px`);
+      }
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+  };
+
+  const handleResizeDoubleClick = () => {
+    if (!onWidthCommit) return;
+    if (isCollapsed) {
+      if (onSetCollapsed) {
+        onSetCollapsed(false);
+      } else {
+        onToggleCollapse();
+      }
+      return;
+    }
+    const defaultWidth = Math.max(220, Math.min(maxWidthRef.current, 288));
+    workspaceRef?.current?.style.setProperty('--sidebar-width', `${defaultWidth}px`);
+    onWidthCommit(defaultWidth);
+  };
+
+  const isImportModalOpen = useLibraryStore((s) => s.isImportModalOpen);
+  const {
+    activeTab: importTab,
+    isMinimized: isImportMinimized,
+    isInspecting: isImportInspecting,
+    isImporting: isImportDirectRunning,
+    isMatching: isImportMatching,
+    spotifyStage,
+    playlistTitle: importPlaylistTitle,
+    createdPlaylistId: importCreatedPlaylistId,
+    importedCount: importCompletedCount,
+    error: importError,
+    success: importSuccess,
+    matchProgress,
+    directImportProgress,
+    otoProgress,
+    expandFromBackground: expandImportModal,
+    cancelOrDismissImport,
+    openCreatedPlaylist: openImportedPlaylist,
+  } = useImportStore();
+
+  const isImportActive = isImportMatching || isImportDirectRunning || isImportInspecting;
+  const showImportMiniWidget =
+    isImportMinimized &&
+    !isImportModalOpen &&
+    (isImportActive || importSuccess || Boolean(importError));
+
+  const miniImportPercent = (() => {
+    if (importSuccess || spotifyStage === 'done') return 100;
+    if (importTab === 'oto') return Math.max(0, Math.min(100, otoProgress.percent || 0));
+    if (importTab === 'spotify') {
+      if (spotifyStage === 'saving') return 98;
+      if (spotifyStage === 'scanning') return 15;
+      if (matchProgress.total > 0) {
+        return Math.min(95, Math.round((matchProgress.current / matchProgress.total) * 95));
+      }
+      return 0;
+    }
+    return directImportProgress.current > 0 && directImportProgress.total > 0 ? 100 : 85;
+  })();
+
+  const miniImportStatusText = (() => {
+    if (importError) return t.importWidget?.failed || 'Import failed';
+    if (importSuccess) {
+      return (t.importWidget?.doneCount || 'Done: {count} tracks').replace(
+        '{count}',
+        String(importCompletedCount)
+      );
+    }
+    if (importTab === 'spotify') {
+      if (spotifyStage === 'scanning') return t.importWidget?.scanning || 'Scanning playlist...';
+      if (spotifyStage === 'saving') return t.importWidget?.saving || 'Saving to library...';
+      return (t.importWidget?.matching || 'Matching ({matched}/{total})')
+        .replace('{matched}', String(matchProgress.matched))
+        .replace('{total}', String(matchProgress.total));
+    }
+    if (importTab === 'oto') {
+      return otoProgress.message || (t.importWidget?.saving || 'Saving to library...');
+    }
+    return t.importWidget?.saving || 'Saving to library...';
+  })();
 
   const [draggedPlaylistId, setDraggedPlaylistId] = useState<string | null>(null);
   const [dragOverPlaylistId, setDragOverPlaylistId] = useState<string | null>(null);
@@ -306,39 +586,51 @@ export const LeftLibraryDock: React.FC<LeftLibraryDockProps> = ({
   return (
     <>
       <aside
+        ref={asideRef}
         id="left-library-dock"
-        className={`h-full flex flex-col liquid-glass-panel rounded-2xl select-none transition-all duration-300 overflow-hidden relative ${
-          isCollapsed ? 'w-[72px] min-w-[72px]' : 'w-[288px] min-w-[288px]'
+        className={`h-full flex flex-col liquid-glass-panel rounded-2xl select-none transition-[width] duration-200 [.sidebar-resizing_&]:!transition-none overflow-hidden relative shrink-0 ${
+          isCollapsed
+            ? 'w-[72px] min-w-[72px]'
+            : 'w-[var(--sidebar-width,288px)] min-w-[220px] max-w-[420px]'
         }`}
       >
         <div className="pointer-events-none absolute top-0 inset-x-0 h-16 bg-gradient-to-b from-white/70 dark:from-white/[0.05] to-transparent" />
 
         {/* Header */}
         <div
+          ref={headerRef}
           className={`flex items-center ${
-            isCollapsed ? 'justify-center p-2.5' : 'justify-between p-3.5'
+            isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3 py-3.5'
           } border-b border-black/[0.06] dark:border-white/10 relative z-10`}
         >
           <button
             id="toggle-library-collapse-btn"
             onClick={onToggleCollapse}
             className={`flex items-center ${
-              isCollapsed ? 'justify-center w-11 h-11 p-0' : 'gap-2.5 min-w-0'
+              isCollapsed ? 'justify-center w-11 h-11 p-0' : 'min-w-0'
             } text-[#142347] dark:text-white hover:opacity-80 transition-opacity group`}
             title={isCollapsed ? t.library.expand : t.library.collapse}
           >
-            <div className="p-1.5 rounded-lg group-hover:bg-white/50 dark:group-hover:bg-white/10 transition-colors flex items-center justify-center shrink-0">
+            <div
+              title={t.library.title}
+              className="p-1.5 rounded-lg group-hover:bg-white/50 dark:group-hover:bg-white/10 transition-colors flex items-center justify-center shrink-0"
+            >
               <Library size={20} className="text-[#142347] dark:text-white group-hover:scale-105 transition-transform" />
             </div>
             {!isCollapsed && (
-              <span className="font-bold text-sm tracking-tight text-[#142347] dark:text-white whitespace-nowrap truncate">
-                {t.library.title}
+              <span className="lib-title-wrap">
+                <span
+                  ref={titleTextRef}
+                  className="inline-block font-bold text-sm tracking-tight text-[#142347] dark:text-white whitespace-nowrap"
+                >
+                  {t.library.title}
+                </span>
               </span>
             )}
           </button>
 
           {!isCollapsed && (
-            <div className="flex items-center gap-0.5 text-[#64748B] dark:text-white/80 shrink-0">
+            <div ref={actionsRef} className="flex items-center gap-0.5 text-[#64748B] dark:text-white/80 shrink-0">
               <button
                 id="export-library-btn"
                 onClick={handleExportLibrary}
@@ -810,6 +1102,134 @@ export const LeftLibraryDock: React.FC<LeftLibraryDockProps> = ({
             return null;
           })}
         </div>
+
+        {/* Background Import Progress Mini-Widget */}
+        {showImportMiniWidget &&
+          (isCollapsed ? (
+            <div className="relative z-10 pb-2.5 pt-1 flex justify-center">
+              <button
+                type="button"
+                onClick={expandImportModal}
+                title={`${importPlaylistTitle || t.importWidget?.importingBg || 'Importing'} · ${miniImportStatusText}`}
+                aria-label={t.importWidget?.expand || 'Expand'}
+                className="relative w-10 h-10 rounded-lg bg-white/80 dark:bg-white/[0.08] hover:bg-white dark:hover:bg-white/[0.14] border border-slate-200/80 dark:border-white/15 flex items-center justify-center text-[#142347] dark:text-white cursor-pointer transition-colors shadow-xs"
+              >
+                <svg className="absolute inset-0 w-full h-full -rotate-90" viewBox="0 0 36 36">
+                  <circle
+                    cx="18"
+                    cy="18"
+                    r="14"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeOpacity="0.16"
+                    strokeWidth="2.5"
+                  />
+                  <circle
+                    cx="18"
+                    cy="18"
+                    r="14"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeDasharray={87.96}
+                    strokeDashoffset={87.96 * (1 - miniImportPercent / 100)}
+                    className="transition-[stroke-dashoffset] duration-150"
+                  />
+                </svg>
+                {importError ? (
+                  <AlertCircle size={14} className="text-rose-500" />
+                ) : importSuccess ? (
+                  <CheckCircle2 size={14} />
+                ) : (
+                  <Download size={13} />
+                )}
+              </button>
+            </div>
+          ) : (
+            <div className="relative z-10 mx-2.5 mb-2.5 p-2.5 rounded-xl bg-white/85 dark:bg-white/[0.06] border border-slate-200/90 dark:border-white/10 shadow-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {importError ? (
+                    <AlertCircle size={14} className="text-rose-500 shrink-0" />
+                  ) : importSuccess ? (
+                    <CheckCircle2 size={14} className="text-[#142347] dark:text-white shrink-0" />
+                  ) : (
+                    <Loader2 size={14} className="text-[#142347] dark:text-white animate-spin shrink-0" />
+                  )}
+                  <span className="text-xs font-bold text-[#142347] dark:text-white truncate">
+                    {importPlaylistTitle || t.importWidget?.importingBg || 'Importing in background'}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={expandImportModal}
+                    title={t.importWidget?.expand || 'Expand'}
+                    aria-label={t.importWidget?.expand || 'Expand'}
+                    className="p-1 rounded-md text-[#64748B] dark:text-white/65 hover:text-[#142347] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <Maximize2 size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={cancelOrDismissImport}
+                    title={isImportActive ? (t.importWidget?.cancel || 'Cancel') : (t.importWidget?.dismiss || 'Dismiss')}
+                    aria-label={isImportActive ? (t.importWidget?.cancel || 'Cancel') : (t.importWidget?.dismiss || 'Dismiss')}
+                    className="p-1 rounded-md text-[#64748B] dark:text-white/65 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              </div>
+
+              {!importError && (
+                <div className="w-full h-1.5 bg-slate-200 dark:bg-white/10 rounded-full overflow-hidden mt-2">
+                  <div
+                    className="h-full bg-[#142347] dark:bg-white rounded-full transition-[width] duration-150"
+                    style={{ width: `${miniImportPercent}%` }}
+                  />
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2 mt-1.5">
+                {importSuccess && importCreatedPlaylistId ? (
+                  <button
+                    type="button"
+                    onClick={() => void openImportedPlaylist()}
+                    className="text-[11px] font-semibold text-[#142347] dark:text-white hover:underline truncate cursor-pointer text-left"
+                    title={t.importWidget?.openPlaylist || 'Open playlist'}
+                  >
+                    {miniImportStatusText}
+                  </button>
+                ) : (
+                  <span className="text-[11px] text-[#64748B] dark:text-white/65 truncate">
+                    {miniImportStatusText}
+                  </span>
+                )}
+                {!importError && (
+                  <span className="text-[10px] font-mono font-bold text-[#64748B] dark:text-white/70 shrink-0 tabular-nums">
+                    {miniImportPercent}%
+                  </span>
+                )}
+              </div>
+            </div>
+          ))}
+
+        {/* Interactive Right Border Resize Handle (active in both expanded & collapsed states) */}
+        {onWidthCommit && workspaceRef && (
+          <div
+            onPointerDown={handleResizePointerDown}
+            onDoubleClick={handleResizeDoubleClick}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={isCollapsed ? 'Drag right to expand library sidebar' : 'Resize library sidebar'}
+            className="group/resize absolute right-0 top-3 bottom-3 w-2 cursor-col-resize z-30 flex items-center justify-end pr-[1px] touch-none"
+          >
+            <div className="w-[2px] h-10 rounded-full bg-transparent group-hover/resize:bg-[#142347]/35 dark:group-hover/resize:bg-white/35 [.sidebar-resizing_&]:bg-[#142347]/55 dark:[.sidebar-resizing_&]:bg-white/55 transition-colors duration-150" />
+          </div>
+        )}
       </aside>
     </>
   );

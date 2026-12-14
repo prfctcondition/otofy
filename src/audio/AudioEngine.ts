@@ -107,6 +107,7 @@ export class AudioEngine {
   private analyserNode: AnalyserNode | null = null;
   private visualizerFreqData: Uint8Array<ArrayBuffer> | null = null;
   private energyFreqData: Uint8Array<ArrayBuffer> | null = null;
+  private emptyFreqData: Uint8Array<ArrayBuffer> = new Uint8Array(0);
   private limiterNode: DynamicsCompressorNode | null = null;
   private eqFilters: BiquadFilterNode[] = [];
   private isInitialized = false;
@@ -902,7 +903,7 @@ export class AudioEngine {
 
   // Analyser data for visualizations (reuses pre-allocated buffer to avoid GC pressure)
   getFrequencyData(): Uint8Array {
-    if (!this.analyserNode) return new Uint8Array(0);
+    if (!this.analyserNode) return this.emptyFreqData;
     if (!this.visualizerFreqData || this.visualizerFreqData.length !== this.analyserNode.frequencyBinCount) {
       this.visualizerFreqData = new Uint8Array(this.analyserNode.frequencyBinCount);
     }

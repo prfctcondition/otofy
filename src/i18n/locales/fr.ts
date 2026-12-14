@@ -517,4 +517,17 @@ export const fr: TranslationSchema = {
     queueAddedToast: 'File ajoutée',
     queueAddedToastDesc: '{count} pistes ajoutées à « {playlist} »',
   },
+  importWidget: {
+    minimize: 'Réduire',
+    expand: 'Agrandir',
+    importingBg: 'Importation en arrière-plan',
+    scanning: 'Analyse de la playlist...',
+    matching: 'Correspondance ({matched}/{total})',
+    saving: 'Enregistrement...',
+    doneCount: 'Terminé : {count} titres',
+    openPlaylist: 'Ouvrir la playlist',
+    cancel: 'Annuler l\'importation',
+    dismiss: 'Fermer',
+    failed: 'Échec de l\'importation',
+  },
 };

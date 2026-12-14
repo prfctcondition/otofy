@@ -461,6 +461,19 @@ export interface TranslationSchema {
     hours: string;
     minutes: string;
   };
+  importWidget?: {
+    minimize: string;
+    expand: string;
+    importingBg: string;
+    scanning: string;
+    matching: string;
+    saving: string;
+    doneCount: string;
+    openPlaylist: string;
+    cancel: string;
+    dismiss: string;
+    failed: string;
+  };
 }
 
 export interface GenreTranslation {

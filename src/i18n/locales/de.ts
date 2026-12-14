@@ -517,4 +517,17 @@ export const de: TranslationSchema = {
     queueAddedToast: 'Warteschlange hinzugefügt',
     queueAddedToastDesc: '{count} Titel zu „{playlist}“ hinzugefügt',
   },
+  importWidget: {
+    minimize: 'Minimieren',
+    expand: 'Erweitern',
+    importingBg: 'Import im Hintergrund',
+    scanning: 'Playlist wird gescannt...',
+    matching: 'Abgleich ({matched}/{total})',
+    saving: 'Wird gespeichert...',
+    doneCount: 'Fertig: {count} Titel',
+    openPlaylist: 'Playlist öffnen',
+    cancel: 'Import abbrechen',
+    dismiss: 'Schließen',
+    failed: 'Import fehlgeschlagen',
+  },
 };

@@ -181,6 +181,7 @@ interface LibraryActions {
   navigateForward: () => void;
   setViewportMode: (mode: 'desktop' | 'mobile') => void;
   toggleSidebar: () => void;
+  setSidebarCollapsed: (collapsed: boolean) => void;
   toggleRightPanel: () => void;
   setSelectedFilter: (filter: string) => void;
   setGlobalSearch: (query: string) => void;
@@ -1700,6 +1701,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
   },
   setViewportMode: (mode) => set({ viewportMode: mode }),
   toggleSidebar: () => set((s) => ({ isSidebarCollapsed: !s.isSidebarCollapsed })),
+  setSidebarCollapsed: (collapsed: boolean) => set({ isSidebarCollapsed: collapsed }),
   toggleRightPanel: () => set((s) => ({ isRightPanelOpen: !s.isRightPanelOpen })),
   setSelectedFilter: (filter) => set({ selectedFilter: filter }),
   setGlobalSearch: (query) => set({ globalSearch: query }),

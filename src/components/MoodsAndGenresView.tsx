@@ -501,7 +501,7 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-1 @[520px]:grid-cols-2 @[820px]:grid-cols-3 @[1080px]:grid-cols-4 gap-3">
                     {group.items.map((subgenre) => (
                       <GenreSceneCard
                         key={subgenre.id}
@@ -509,6 +509,8 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
                         description={subgenre.tagline}
                         tags={subgenre.tags.slice(0, 3)}
                         accentColor={subgenre.accentColor}
+                        iconId={subgenre.id}
+                        showIcon
                         isLoading={loadingSubgenreId === subgenre.id}
                         onClick={() => setActiveSubgenreId(subgenre.id)}
                         onPlay={(e) => handleQuickPlaySubgenre(subgenre, e)}
@@ -557,7 +559,7 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-1 @[520px]:grid-cols-2 @[820px]:grid-cols-3 @[1080px]:grid-cols-4 gap-3">
                     {sec.items.map((item) => (
                       <GenreSceneCard
                         key={item.id}
@@ -565,6 +567,8 @@ export const MoodsAndGenresView: React.FC<MoodsAndGenresViewProps> = ({ onBack }
                         description={item.meta.description}
                         tags={item.meta.tags.slice(0, 3)}
                         accentColor={item.meta.accentColor}
+                        iconId={item.meta.iconKey || item.title}
+                        showIcon
                         isLoading={loadingItemId === item.id}
                         onClick={() => handlePlayCategory(item)}
                         onPlay={(e) => {

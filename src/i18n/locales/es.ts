@@ -517,4 +517,17 @@ export const es: TranslationSchema = {
     queueAddedToast: 'Cola añadida',
     queueAddedToastDesc: 'Se añadieron {count} pistas a «{playlist}»',
   },
+  importWidget: {
+    minimize: 'Minimizar',
+    expand: 'Expandir',
+    importingBg: 'Importando en segundo plano',
+    scanning: 'Escaneando playlist...',
+    matching: 'Emparejando ({matched}/{total})',
+    saving: 'Guardando...',
+    doneCount: 'Listo: {count} pistas',
+    openPlaylist: 'Abrir playlist',
+    cancel: 'Cancelar importación',
+    dismiss: 'Cerrar',
+    failed: 'Error al importar',
+  },
 };

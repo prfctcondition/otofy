@@ -104,6 +104,7 @@ export default function App() {
       setMobileActiveTab: s.setMobileActiveTab,
       setSelectedFilter: s.setSelectedFilter,
       toggleSidebar: s.toggleSidebar,
+      setSidebarCollapsed: s.setSidebarCollapsed,
       toggleCreatePlaylistModal: s.toggleCreatePlaylistModal,
       toggleImportModal: s.toggleImportModal,
       togglePlaylistSearch: s.togglePlaylistSearch,
@@ -180,6 +181,15 @@ export default function App() {
   };
 
   const [windowWidth, setWindowWidth] = useState<number>(typeof window !== 'undefined' ? window.innerWidth : 1200);
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const sidebarWidth = useSettingsStore((s) => s.sidebarWidth);
+  const setSidebarWidth = useSettingsStore((s) => s.setSidebarWidth);
+  const isDesktopLyricsOpen = isLyricsModalOpen && windowWidth >= 1100;
+  const maxSidebarWidth = useMemo(() => {
+    const layoutChrome = isDesktopLyricsOpen ? 336 + 48 : 36;
+    return Math.max(220, Math.min(420, windowWidth - layoutChrome - 460));
+  }, [windowWidth, isDesktopLyricsOpen]);
+  const clampedSidebarWidth = Math.max(220, Math.min(maxSidebarWidth, sidebarWidth || 288));
 
   useEffect(() => {
     let prevWidth = window.innerWidth;
@@ -1549,7 +1559,11 @@ export default function App() {
       />
 
       {/* Main Area */}
-      <div className="relative z-10 flex-1 flex overflow-hidden p-3 gap-3">
+      <div
+        ref={workspaceRef}
+        style={{ '--sidebar-width': `${clampedSidebarWidth}px` } as React.CSSProperties}
+        className="relative z-10 flex-1 flex overflow-hidden p-3 gap-3"
+      >
         {viewportMode === 'desktop' ? (
           <>
             {/* Left Library Dock */}
@@ -1559,16 +1573,20 @@ export default function App() {
               onSelectPlaylist={(id) => libraryStore.selectPlaylist(id)}
               isCollapsed={isSidebarCollapsed}
               onToggleCollapse={libraryStore.toggleSidebar}
+              onSetCollapsed={libraryStore.setSidebarCollapsed}
               onCreatePlaylist={libraryStore.toggleCreatePlaylistModal}
               onImportCode={libraryStore.toggleImportModal}
               onSelectArtist={handleOpenArtistView}
               onSelectAlbum={handleOpenAlbumView}
+              maxWidth={maxSidebarWidth}
+              onWidthCommit={setSidebarWidth}
+              workspaceRef={workspaceRef}
             />
 
             {/* Center Canvas */}
             <main
               id="center-canvas"
-              className="flex-1 min-w-[360px] sm:min-w-[480px] h-full flex flex-col liquid-glass-panel rounded-2xl overflow-hidden relative"
+              className="flex-1 min-w-[360px] sm:min-w-[460px] h-full flex flex-col liquid-glass-panel rounded-2xl overflow-hidden relative"
             >
               <div className="pointer-events-none absolute top-0 inset-x-0 h-24 bg-gradient-to-b from-white/[0.50] dark:from-black/40 via-white/[0.10] dark:via-black/10 to-transparent z-10" />
 

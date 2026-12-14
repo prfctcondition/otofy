@@ -52,20 +52,24 @@ export const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = ({ varian
   const timeTextRef = useRef<HTMLSpanElement>(null);
 
   const trackWidthRef = useRef<number>(0);
+  const lastRatioRef = useRef<number>(-1);
   const lastSecRef = useRef<number>(-1);
   const isSeekingRef = useRef<boolean>(false);
   const scrubFractionRef = useRef<number>(0);
   const safeDurationRef = useRef<number>(safeDuration);
   safeDurationRef.current = safeDuration;
 
-  const applyDomProgress = (timeSec: number, durSec: number) => {
+  const applyDomProgress = (timeSec: number, durSec: number, force = false) => {
     const ratio = durSec > 0 ? Math.min(1, Math.max(0, timeSec / durSec)) : 0;
-    if (fillRef.current) {
-      fillRef.current.style.transform = `scaleX(${ratio})`;
-    }
-    if (thumbRef.current) {
-      const px = ratio * trackWidthRef.current;
-      thumbRef.current.style.transform = `translate3d(${px}px, -50%, 0) translateX(-50%)`;
+    if (force || Math.abs(ratio - lastRatioRef.current) >= 0.0002) {
+      lastRatioRef.current = ratio;
+      if (fillRef.current) {
+        fillRef.current.style.transform = `scaleX(${ratio})`;
+      }
+      if (thumbRef.current) {
+        const px = ratio * trackWidthRef.current;
+        thumbRef.current.style.transform = `translate3d(${px}px, -50%, 0) translateX(-50%)`;
+      }
     }
     const secInt = Math.max(0, Math.floor(Number.isFinite(timeSec) ? timeSec : 0));
     if (secInt !== lastSecRef.current && timeTextRef.current) {
@@ -85,7 +89,7 @@ export const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = ({ varian
         trackWidthRef.current = entry.contentRect.width;
       }
       if (!isSeekingRef.current) {
-        applyDomProgress(audioEngine.currentTime || 0, safeDurationRef.current);
+        applyDomProgress(audioEngine.currentTime || 0, safeDurationRef.current, true);
       }
     });
     ro.observe(el);
@@ -94,9 +98,10 @@ export const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = ({ varian
 
   // Reset display immediately on track or duration change
   useEffect(() => {
+    lastRatioRef.current = -1;
     lastSecRef.current = -1;
     if (!isSeekingRef.current) {
-      applyDomProgress(audioEngine.currentTime || 0, safeDuration);
+      applyDomProgress(audioEngine.currentTime || 0, safeDuration, true);
     }
   }, [trackId, safeDuration]);
 

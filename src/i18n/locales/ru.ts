@@ -558,4 +558,17 @@ export const ru: TranslationSchema = {
     hours: 'ч',
     minutes: 'мин',
   },
+  importWidget: {
+    minimize: 'Свернуть',
+    expand: 'Развернуть',
+    importingBg: 'Импорт в фоне',
+    scanning: 'Сканирование...',
+    matching: 'Подбор ({matched}/{total})',
+    saving: 'Сохранение...',
+    doneCount: 'Готово: {count} треков',
+    openPlaylist: 'Открыть плейлист',
+    cancel: 'Отменить импорт',
+    dismiss: 'Скрыть',
+    failed: 'Ошибка импорта',
+  },
 };

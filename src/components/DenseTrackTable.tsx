@@ -785,15 +785,24 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
 
   const startAutoScrollLoop = useCallback(() => {
     if (rafIdRef.current !== null) return;
-    const loop = () => {
+    let lastNow = 0;
+    let scrollRemainder = 0;
+    const loop = (now: number) => {
       if (!isDraggingRef.current) {
         rafIdRef.current = null;
         return;
       }
+      const dt = lastNow > 0 ? Math.min(Math.max((now - lastNow) / 1000, 0.001), 0.1) : 1 / 60;
+      lastNow = now;
       if (autoScrollSpeedRef.current !== 0) {
         const scrollContainer = getScrollContainer();
         if (scrollContainer) {
-          scrollContainer.scrollTop += autoScrollSpeedRef.current;
+          scrollRemainder += autoScrollSpeedRef.current * (dt * 60);
+          const step = Math.trunc(scrollRemainder);
+          if (step !== 0) {
+            scrollRemainder -= step;
+            scrollContainer.scrollTop += step;
+          }
           if (lastMousePosRef.current) {
             updateDropTarget(lastMousePosRef.current.x, lastMousePosRef.current.y);
           }

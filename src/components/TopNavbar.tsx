@@ -279,7 +279,13 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
         {/* Theme Switcher Pill (Smooth Dual-Icon Toggle) */}
         <button
           id="theme-toggle-btn"
-          onClick={toggleTheme}
+          onClick={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            toggleTheme({
+              x: rect.left + rect.width / 2,
+              y: rect.top + rect.height / 2,
+            });
+          }}
           className="relative inline-flex items-center w-[54px] h-[28px] px-[2px] py-[1px] rounded-full bg-black/5 dark:bg-white/10 hover:bg-black/10 dark:hover:bg-white/15 border border-black/10 dark:border-white/15 transition-all duration-200 cursor-pointer select-none outline-none focus:outline-none focus-visible:outline-none box-border"
           title={theme === 'dark' ? t.nav.themeLight : t.nav.themeDark}
           aria-label="Toggle Theme"

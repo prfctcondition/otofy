@@ -517,4 +517,17 @@ export const zh: TranslationSchema = {
     queueAddedToast: '已添加队列',
     queueAddedToastDesc: '已将 {count} 首歌曲添加到“{playlist}”',
   },
+  importWidget: {
+    minimize: '最小化',
+    expand: '展开',
+    importingBg: '后台导入中',
+    scanning: '正在扫描歌单...',
+    matching: '匹配中 ({matched}/{total})',
+    saving: '正在保存...',
+    doneCount: '完成：{count} 首歌曲',
+    openPlaylist: '打开歌单',
+    cancel: '取消导入',
+    dismiss: '关闭',
+    failed: '导入失败',
+  },
 };

@@ -3,6 +3,7 @@ import { CoverImage } from './CoverImage';
 import {
   Download,
   X,
+  Minus,
   AlertCircle,
   CheckCircle2,
   Check,
@@ -14,195 +15,129 @@ import {
   Sparkles,
   ExternalLink,
   FolderArchive,
-  FileUp,
 } from 'lucide-react';
-import { parseShareCode } from '../services/shareCodeService';
-import { parseOtofyBackupFile, importOtofyBackup, type OtofyBackupData } from '../services/backupService';
+import { parseOtofyBackupFile } from '../services/backupService';
 import { useLibraryStore } from '../store/libraryStore';
-import { useToastStore } from '../store/toastStore';
-import { filterUniqueTracks } from '../utils/trackUtils';
-import type { Track, ShareCodeData } from '../types';
+import { useImportStore, type ImportSourceTab } from '../store/importStore';
+import { useTranslation } from '../i18n';
 
 interface ImportPlaylistModalProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
-type ImportSourceTab = 'oto' | 'spotify' | 'yt' | 'sc' | 'otofy';
-type SpotifyStage = 'idle' | 'scanning' | 'matching' | 'saving' | 'done';
-
-interface RemotePlaylistPreview {
-  title: string;
-  author?: string;
-  artworkUrl?: string;
-  tracks: Track[];
-}
-
-interface SpotifyInspectionData {
-  id: string;
-  title: string;
-  creator: string;
-  artworkUrl?: string;
-  trackCount: number;
-  tracks: Array<{
-    title: string;
-    artist: string;
-    durationMs: number;
-    durationSec: number;
-    previewUrl?: string;
-    uri?: string;
-  }>;
-}
-
 export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen, onClose }) => {
-  const [activeTab, setActiveTab] = useState<ImportSourceTab>('spotify');
-  const [inputValue, setInputValue] = useState('');
-  const [isInspecting, setIsInspecting] = useState(false);
-  const [isImporting, setIsImporting] = useState(false);
-  const [directImportProgress, setDirectImportProgress] = useState<{
-    current: number;
-    total: number;
-    currentTrackTitle: string;
-  }>({
-    current: 0,
-    total: 0,
-    currentTrackTitle: '',
-  });
-  const [error, setError] = useState('');
-  const [success, setSuccess] = useState(false);
-  const [successMessage, setSuccessMessage] = useState('');
-
-  // Tab-specific parsed preview data
-  const [otofyData, setOtofyData] = useState<ShareCodeData | null>(null);
-  const [remoteData, setRemoteData] = useState<RemotePlaylistPreview | null>(null);
-  const [spotifyData, setSpotifyData] = useState<SpotifyInspectionData | null>(null);
-  const [otoData, setOtoData] = useState<OtofyBackupData | null>(null);
-  const [otoFileName, setOtoFileName] = useState<string>('');
+  const { t } = useTranslation();
   const [isDragOver, setIsDragOver] = useState<boolean>(false);
-  const [otoProgress, setOtoProgress] = useState<{ message: string; percent: number }>({
-    message: '',
-    percent: 0,
-  });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Spotify Matching Engine Progress
-  const [isMatching, setIsMatching] = useState(false);
-  const [spotifyStage, setSpotifyStage] = useState<SpotifyStage>('idle');
-  const [createdPlaylistId, setCreatedPlaylistId] = useState<string | null>(null);
-  const [closeWarning, setCloseWarning] = useState('');
-  const [matchProgress, setMatchProgress] = useState<{
-    current: number;
-    total: number;
-    matched: number;
-    skipped: number;
-    currentTrackTitle: string;
-  }>({
-    current: 0,
-    total: 0,
-    matched: 0,
-    skipped: 0,
-    currentTrackTitle: '',
-  });
-
-  const importRunIdRef = useRef(0);
-  const autoCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const unsubscribeProgressRef = useRef<(() => void) | null>(null);
-
-  const importMatchedPlaylistBatch = useLibraryStore((state) => state.importMatchedPlaylistBatch);
-  const selectPlaylist = useLibraryStore((state) => state.selectPlaylist);
   const initialTab = useLibraryStore((state) => state.importModalInitialTab);
 
-  const clearPendingTimersAndListeners = () => {
-    if (autoCloseTimerRef.current) {
-      clearTimeout(autoCloseTimerRef.current);
-      autoCloseTimerRef.current = null;
-    }
-    if (unsubscribeProgressRef.current) {
-      unsubscribeProgressRef.current();
-      unsubscribeProgressRef.current = null;
-    }
-  };
+  const {
+    activeTab,
+    inputValue,
+    isInspecting,
+    isImporting,
+    isMatching,
+    spotifyStage,
+    createdPlaylistId,
+    error,
+    closeWarning,
+    success,
+    successMessage,
+    otofyData,
+    remoteData,
+    spotifyData,
+    otoData,
+    otoFileName,
+    matchProgress,
+    directImportProgress,
+    otoProgress,
+    setActiveTab,
+    syncInitialTab,
+    setInputValue,
+    setError,
+    setCloseWarning,
+    setOtoFile,
+    clearOtoFile,
+    inspectSource,
+    startSpotifyMatchAndImport,
+    startDirectImport,
+    startOtoImport,
+    minimizeToBackground,
+    cancelOrDismissImport,
+    openCreatedPlaylist,
+  } = useImportStore();
+
+  const isActiveImport = isMatching || isImporting || isInspecting;
 
   useEffect(() => {
     if (isOpen && initialTab) {
-      setActiveTab(initialTab);
+      syncInitialTab(initialTab);
     }
-  }, [isOpen, initialTab]);
+  }, [isOpen, initialTab, syncInitialTab]);
 
   useEffect(() => {
-    return () => {
-      importRunIdRef.current += 1;
-      clearPendingTimersAndListeners();
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (isActiveImport) {
+          minimizeToBackground();
+        } else {
+          cancelOrDismissImport();
+          onClose();
+        }
+      }
     };
-  }, []);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isActiveImport, minimizeToBackground, cancelOrDismissImport, onClose]);
 
-  const resetModalState = () => {
-    clearPendingTimersAndListeners();
-    setInputValue('');
-    setError('');
-    setCloseWarning('');
-    setSuccess(false);
-    setSuccessMessage('');
-    setCreatedPlaylistId(null);
-    setOtofyData(null);
-    setRemoteData(null);
-    setSpotifyData(null);
-    setOtoData(null);
-    setOtoFileName('');
-    setIsDragOver(false);
-    setOtoProgress({ message: '', percent: 0 });
-    setIsInspecting(false);
-    setIsMatching(false);
-    setSpotifyStage('idle');
-    setIsImporting(false);
-    setDirectImportProgress({ current: 0, total: 0, currentTrackTitle: '' });
-  };
-
-  // Reset inputs when switching tabs
   const handleTabChange = (tab: ImportSourceTab) => {
-    if (isMatching || isImporting || isInspecting) return;
-    importRunIdRef.current += 1;
+    setIsDragOver(false);
     setActiveTab(tab);
-    resetModalState();
   };
 
   const forceClose = () => {
-    importRunIdRef.current += 1;
-    resetModalState();
+    setIsDragOver(false);
+    cancelOrDismissImport();
     onClose();
   };
 
   const handleClose = () => {
     if (spotifyStage === 'saving' || isImporting) {
-      setCloseWarning('Saving playlist to library, please wait...');
+      minimizeToBackground();
       return;
     }
     if (isMatching && spotifyStage === 'matching') {
       if (!closeWarning) {
-        setCloseWarning('Matching is in progress. Click Close again to cancel import and close.');
+        setCloseWarning('Matching is in progress. Click Close again to cancel import, or Minimize to run in background.');
         return;
       }
     }
     forceClose();
   };
 
-  const handleOpenCreatedPlaylist = async () => {
-    const targetId = createdPlaylistId;
-    forceClose();
-    if (targetId) {
-      await selectPlaylist(targetId);
+  const handleBackdropMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (isActiveImport) {
+      minimizeToBackground();
+    } else {
+      forceClose();
     }
+  };
+
+  const handleOpenCreatedPlaylist = async () => {
+    await openCreatedPlaylist();
   };
 
   const processOtoContent = (text: string, filename: string) => {
     try {
       const parsed = parseOtofyBackupFile(text);
-      setOtoData(parsed);
-      setOtoFileName(filename);
-      setError('');
+      setOtoFile(parsed, filename);
     } catch (err: any) {
-      setOtoData(null);
-      setOtoFileName('');
+      clearOtoFile();
       setError(err.message || 'Invalid .oto export file.');
     }
   };
@@ -254,426 +189,7 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
     reader.readAsText(file, 'utf-8');
   };
 
-  const handleImportOto = async () => {
-    if (!otoData) return;
-    setIsImporting(true);
-    setError('');
-    try {
-      const summary = await importOtofyBackup(otoData, (p) => {
-        setOtoProgress(p);
-      });
-      setSuccess(true);
-      setSuccessMessage(
-        `Restored ${summary.playlistsCount} playlists and ${summary.likedTracksCount} liked tracks!`
-      );
-      useToastStore.getState().success(
-        'Otofy Import Complete',
-        `Restored ${summary.playlistsCount} playlists and ${summary.likedTracksCount} liked tracks`
-      );
-      autoCloseTimerRef.current = setTimeout(() => {
-        forceClose();
-      }, 1500);
-    } catch (err: any) {
-      console.error('Failed to import .oto file:', err);
-      setError(err.message || 'Failed to import .oto file.');
-    } finally {
-      setIsImporting(false);
-    }
-  };
-
   if (!isOpen) return null;
-
-  // Inspect source link or code
-  const handleInspect = async () => {
-    setError('');
-    setCloseWarning('');
-    setSuccess(false);
-    setCreatedPlaylistId(null);
-    setOtofyData(null);
-    setRemoteData(null);
-    setSpotifyData(null);
-
-    const clean = inputValue.trim();
-    if (!clean) {
-      setError(
-        activeTab === 'otofy'
-          ? 'Please enter an Otofy share code (e.g. OTO-xxxx-xxxx).'
-          : 'Please enter a valid playlist URL.'
-      );
-      return;
-    }
-
-    const runId = ++importRunIdRef.current;
-    setIsInspecting(true);
-    if (activeTab === 'spotify') {
-      setSpotifyStage('scanning');
-    }
-
-    try {
-      if (activeTab === 'otofy') {
-        const data = parseShareCode(clean);
-        if (data && data.title && Array.isArray(data.tracks) && data.tracks.length > 0) {
-          setOtofyData(data);
-        } else {
-          setError('Invalid or corrupted Otofy share code.');
-        }
-      } else if (activeTab === 'yt') {
-        let res: any = null;
-        if (window.electronAPI?.importRemotePlaylist) {
-          res = await window.electronAPI.importRemotePlaylist('YT', clean);
-        } else {
-          const f = await fetch(`/api/music/import-remote?source=YT&url=${encodeURIComponent(clean)}`);
-          if (!f.ok) {
-            const ej = await f.json().catch(() => ({}));
-            throw new Error(ej.error || 'Failed to inspect YouTube Music playlist.');
-          }
-          res = await f.json();
-        }
-        if (importRunIdRef.current !== runId) return;
-
-        if (res.error || !res.tracks || res.tracks.length === 0) {
-          throw new Error(res.error || 'No tracks found in YouTube Music playlist.');
-        }
-        setRemoteData({
-          title: res.title || 'YouTube Music Playlist',
-          author: res.author || 'YouTube Music',
-          artworkUrl: res.artworkUrl,
-          tracks: res.tracks,
-        });
-      } else if (activeTab === 'sc') {
-        let res: any = null;
-        if (window.electronAPI?.importRemotePlaylist) {
-          res = await window.electronAPI.importRemotePlaylist('SC', clean);
-        } else {
-          const f = await fetch(`/api/music/import-remote?source=SC&url=${encodeURIComponent(clean)}`);
-          if (!f.ok) {
-            const ej = await f.json().catch(() => ({}));
-            throw new Error(ej.error || 'Failed to inspect SoundCloud playlist.');
-          }
-          res = await f.json();
-        }
-        if (importRunIdRef.current !== runId) return;
-
-        if (res.error || !res.tracks || res.tracks.length === 0) {
-          throw new Error(res.error || 'No tracks found in SoundCloud playlist/set.');
-        }
-        setRemoteData({
-          title: res.title || 'SoundCloud Playlist',
-          author: res.author || 'SoundCloud',
-          artworkUrl: res.artworkUrl,
-          tracks: res.tracks,
-        });
-      } else if (activeTab === 'spotify') {
-        let spDetails: any = null;
-        if (window.electronAPI?.inspectSpotifyPlaylist) {
-          spDetails = await window.electronAPI.inspectSpotifyPlaylist(clean);
-        } else {
-          const f = await fetch(`/api/spotify/inspect?url=${encodeURIComponent(clean)}`);
-          if (!f.ok) {
-            const ej = await f.json().catch(() => ({}));
-            throw new Error(ej.error || 'Failed to inspect Spotify playlist.');
-          }
-          spDetails = await f.json();
-        }
-        if (importRunIdRef.current !== runId) return;
-
-        if (!spDetails || !spDetails.tracks || spDetails.tracks.length === 0) {
-          throw new Error('Spotify playlist contains no playable tracks or is private.');
-        }
-        setSpotifyData(spDetails);
-      }
-    } catch (err: any) {
-      if (importRunIdRef.current !== runId) return;
-      console.error('[ImportModal] Inspection error:', err);
-      setError(err?.message || 'Failed to inspect playlist. Please verify the link.');
-    } finally {
-      if (importRunIdRef.current === runId) {
-        setIsInspecting(false);
-        setSpotifyStage('idle');
-      }
-    }
-  };
-
-  // Import for Otofy Code, YouTube Music, or SoundCloud
-  const handleDirectImport = async () => {
-    const runId = ++importRunIdRef.current;
-    setIsImporting(true);
-    setError('');
-    setCloseWarning('');
-    setSuccess(false);
-    setCreatedPlaylistId(null);
-
-    try {
-      if (activeTab === 'otofy' && otofyData) {
-        const uniqueOtofyTracks = filterUniqueTracks(otofyData.tracks);
-        const total = uniqueOtofyTracks.length;
-        const nowIso = new Date().toISOString();
-        const batchId = Date.now();
-
-        setDirectImportProgress({
-          current: 0,
-          total,
-          currentTrackTitle: 'Saving to library...',
-        });
-
-        const preparedTracks: Track[] = uniqueOtofyTracks.map((item, i) => {
-          const durSec = item.durationSec || 180;
-          const mins = Math.floor(durSec / 60);
-          const secs = Math.floor(durSec % 60);
-          const durationStr = `${mins}:${secs.toString().padStart(2, '0')}`;
-          return {
-            id: `imp-${batchId}-${i}-${item.sourceId || Math.random().toString(36).slice(2, 7)}`,
-            number: i + 1,
-            title: item.title,
-            artist: item.artist,
-            album: otofyData.title,
-            duration: durationStr,
-            durationSec: durSec,
-            dateAdded: nowIso,
-            source: item.source,
-            sourceLabel: item.source === 'YT' ? 'YouTube Music' : 'SoundCloud',
-            sourceId: item.sourceId,
-            iconName: 'music',
-            gradientFrom: '#1E293B',
-            gradientTo: '#142347',
-            isLiked: false,
-            artworkUrl:
-              item.source === 'YT' && item.sourceId
-                ? `https://i.ytimg.com/vi/${item.sourceId}/hqdefault.jpg`
-                : undefined,
-          };
-        });
-
-        const { playlist: createdPl, tracks: savedTracks } = await importMatchedPlaylistBatch(
-          {
-            title: otofyData.title,
-            creator: otofyData.creator || 'Otofy User',
-            artworkUrl: otofyData.artworkUrl,
-            gradientFrom: '#1E293B',
-            gradientTo: '#142347',
-            iconName: 'disc',
-          },
-          preparedTracks
-        );
-
-        if (importRunIdRef.current !== runId) return;
-        setDirectImportProgress({
-          current: savedTracks.length,
-          total: savedTracks.length,
-          currentTrackTitle: 'Saved to library!',
-        });
-        setCreatedPlaylistId(createdPl.id);
-        setSuccess(true);
-        setSuccessMessage(`Imported ${savedTracks.length} tracks successfully!`);
-        autoCloseTimerRef.current = setTimeout(() => {
-          forceClose();
-        }, 1600);
-      } else if ((activeTab === 'yt' || activeTab === 'sc') && remoteData) {
-        const uniqueRemoteTracks = filterUniqueTracks<Track>(remoteData.tracks);
-        const total = uniqueRemoteTracks.length;
-        const nowIso = new Date().toISOString();
-        const batchId = Date.now();
-
-        setDirectImportProgress({
-          current: 0,
-          total,
-          currentTrackTitle: 'Saving to library...',
-        });
-
-        const preparedTracks: Track[] = uniqueRemoteTracks.map((t, i) => ({
-          ...t,
-          id: t.id || `imp-${batchId}-${i}`,
-          number: i + 1,
-          album: remoteData.title,
-          dateAdded: nowIso,
-          iconName: 'music',
-          gradientFrom: '#1E293B',
-          gradientTo: '#142347',
-          artworkUrl: t.artworkUrl || remoteData.artworkUrl,
-        }));
-
-        const { playlist: createdPl, tracks: savedTracks } = await importMatchedPlaylistBatch(
-          {
-            title: remoteData.title,
-            creator: remoteData.author || (activeTab === 'yt' ? 'YouTube Music' : 'SoundCloud'),
-            artworkUrl: remoteData.artworkUrl,
-            gradientFrom: activeTab === 'yt' ? '#DC2626' : '#EA580C',
-            gradientTo: '#142347',
-            iconName: activeTab === 'yt' ? 'music' : 'waves',
-          },
-          preparedTracks
-        );
-
-        if (importRunIdRef.current !== runId) return;
-        setDirectImportProgress({
-          current: savedTracks.length,
-          total: savedTracks.length,
-          currentTrackTitle: 'Saved to library!',
-        });
-        setCreatedPlaylistId(createdPl.id);
-        setSuccess(true);
-        setSuccessMessage(`Imported ${savedTracks.length} tracks successfully!`);
-        autoCloseTimerRef.current = setTimeout(() => {
-          forceClose();
-        }, 1600);
-      }
-    } catch (err: any) {
-      if (importRunIdRef.current !== runId) return;
-      console.error('[ImportModal] Import error:', err);
-      setError(err?.message || 'An error occurred during import.');
-    } finally {
-      if (importRunIdRef.current === runId) {
-        setIsImporting(false);
-        setCloseWarning('');
-      }
-    }
-  };
-
-  // Spotify Matching Engine & Import
-  const handleSpotifyMatchAndImport = async () => {
-    if (!spotifyData) return;
-
-    const runId = ++importRunIdRef.current;
-    clearPendingTimersAndListeners();
-    setIsMatching(true);
-    setSpotifyStage('matching');
-    setError('');
-    setCloseWarning('');
-    setSuccess(false);
-    setCreatedPlaylistId(null);
-    setMatchProgress({
-      current: 0,
-      total: spotifyData.tracks.length,
-      matched: 0,
-      skipped: 0,
-      currentTrackTitle: 'Initializing YouTube Music matcher...',
-    });
-
-    if (window.electronAPI?.onSpotifyImportProgress) {
-      unsubscribeProgressRef.current = window.electronAPI.onSpotifyImportProgress((prog) => {
-        if (importRunIdRef.current !== runId) return;
-        setMatchProgress(prog);
-      });
-    }
-
-    try {
-      let matchedTracks: Track[] = [];
-      let totalSourceTracks = spotifyData.tracks.length;
-      let skippedCount = 0;
-
-      if (window.electronAPI?.importAndMatchSpotify) {
-        const matchResult = await window.electronAPI.importAndMatchSpotify({
-          tracks: spotifyData.tracks,
-          playlistTitle: spotifyData.title,
-        });
-        if (Array.isArray(matchResult)) {
-          matchedTracks = matchResult;
-        } else if (matchResult) {
-          matchedTracks = Array.isArray(matchResult.tracks) ? matchResult.tracks : [];
-          totalSourceTracks = typeof matchResult.total === 'number' ? matchResult.total : spotifyData.tracks.length;
-          skippedCount = typeof matchResult.skippedCount === 'number' ? matchResult.skippedCount : Math.max(0, totalSourceTracks - matchedTracks.length);
-        }
-      } else {
-        const res = await fetch('/api/spotify/match', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            tracks: spotifyData.tracks,
-            playlistTitle: spotifyData.title,
-          }),
-        });
-        if (!res.ok) {
-          const ej = await res.json().catch(() => ({}));
-          throw new Error(ej.error || 'Failed to match Spotify tracks.');
-        }
-        const matchResult = await res.json();
-        if (Array.isArray(matchResult)) {
-          matchedTracks = matchResult;
-        } else if (matchResult) {
-          matchedTracks = Array.isArray(matchResult.tracks) ? matchResult.tracks : [];
-          totalSourceTracks = typeof matchResult.total === 'number' ? matchResult.total : spotifyData.tracks.length;
-          skippedCount = typeof matchResult.skippedCount === 'number' ? matchResult.skippedCount : Math.max(0, totalSourceTracks - matchedTracks.length);
-        }
-      }
-
-      if (importRunIdRef.current !== runId) return;
-
-      const playableTracks = matchedTracks.filter((t) => Boolean(t?.sourceId));
-      skippedCount = Math.max(skippedCount, totalSourceTracks - playableTracks.length);
-
-      if (playableTracks.length === 0) {
-        setError(`Could not automatically match any playable tracks from "${spotifyData.title}" (${totalSourceTracks} skipped).`);
-        setIsMatching(false);
-        setSpotifyStage('idle');
-        setCloseWarning('');
-        return;
-      }
-
-      // Stage 3: Atomic batch save to IndexedDB + Zustand
-      setSpotifyStage('saving');
-      setMatchProgress((prev) => ({
-        ...prev,
-        current: prev.total || totalSourceTracks,
-        matched: playableTracks.length,
-        skipped: skippedCount,
-        currentTrackTitle: 'Saving playlist & tracks to library...',
-      }));
-
-      const { playlist: savedPl, tracks: savedTracks } = await importMatchedPlaylistBatch(
-        {
-          title: spotifyData.title,
-          creator: spotifyData.creator || 'Spotify',
-          artworkUrl: spotifyData.artworkUrl,
-          gradientFrom: '#059669',
-          gradientTo: '#064E3B',
-          iconName: 'sparkles',
-        },
-        playableTracks
-      );
-
-      if (importRunIdRef.current !== runId) return;
-
-      setSpotifyStage('done');
-      setIsMatching(false);
-      setCloseWarning('');
-      setCreatedPlaylistId(savedPl.id);
-      setSuccess(true);
-
-      const matchedCount = savedTracks.length;
-      const summaryText =
-        skippedCount > 0
-          ? `Imported ${matchedCount} / ${totalSourceTracks} tracks (${skippedCount} not found)`
-          : `All ${matchedCount} tracks matched and saved.`;
-
-      setSuccessMessage(summaryText);
-
-      if (skippedCount > 0) {
-        useToastStore
-          .getState()
-          .info('Spotify Import Complete', summaryText);
-      } else {
-        useToastStore
-          .getState()
-          .success('Spotify Import Complete', summaryText);
-      }
-
-      autoCloseTimerRef.current = setTimeout(() => {
-        forceClose();
-      }, 1800);
-    } catch (err: any) {
-      if (importRunIdRef.current !== runId) return;
-      console.error('[ImportModal] Spotify match error:', err);
-      setError(err?.message || 'Failed to match Spotify tracks on YouTube Music.');
-      setIsMatching(false);
-      setSpotifyStage('idle');
-      setCloseWarning('');
-    } finally {
-      if (unsubscribeProgressRef.current) {
-        unsubscribeProgressRef.current();
-        unsubscribeProgressRef.current = null;
-      }
-    }
-  };
 
   // Scale matching strictly 0% -> 95% so it never reaches 100% before library save completes
   const progressPercent =
@@ -686,7 +202,10 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
       : 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md animate-in fade-in duration-200">
+    <div
+      onMouseDown={handleBackdropMouseDown}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md animate-in fade-in duration-200"
+    >
       <div className="bg-white/95 dark:bg-[#0C0C10] backdrop-blur-3xl border border-white/80 dark:border-white/10 rounded-3xl w-full max-w-2xl flex flex-col p-6 m-4 relative shadow-[0_25px_60px_rgba(0,0,0,0.35)]">
         <div className="flex items-center justify-between mb-5">
           <div className="flex items-center gap-3">
@@ -700,14 +219,27 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
               </p>
             </div>
           </div>
-          <button
-            onClick={handleClose}
-            disabled={spotifyStage === 'saving' || isImporting}
-            title={spotifyStage === 'saving' || isImporting ? 'Saving to library...' : 'Close'}
-            className="p-2 text-[#64748B] dark:text-white/70 hover:text-[#142347] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 rounded-full transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            <X size={20} />
-          </button>
+          <div className="flex items-center gap-1">
+            {isActiveImport && (
+              <button
+                type="button"
+                onClick={minimizeToBackground}
+                title={t.importWidget?.minimize || 'Minimize'}
+                aria-label={t.importWidget?.minimize || 'Minimize'}
+                className="p-2 text-[#64748B] dark:text-white/70 hover:text-[#142347] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 rounded-full transition-colors cursor-pointer"
+              >
+                <Minus size={18} />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleClose}
+              title={t.nav.close || 'Close'}
+              className="p-2 text-[#64748B] dark:text-white/70 hover:text-[#142347] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 rounded-full transition-colors cursor-pointer"
+            >
+              <X size={20} />
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-5 gap-1.5 p-1 bg-slate-100/90 dark:bg-white/[0.06] rounded-2xl mb-5 border border-slate-200/80 dark:border-white/10">
@@ -845,10 +377,7 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
                     </div>
                     <button
                       type="button"
-                      onClick={() => {
-                        setOtoData(null);
-                        setOtoFileName('');
-                      }}
+                      onClick={() => clearOtoFile()}
                       disabled={isImporting}
                       className="text-xs text-[#64748B] dark:text-white/60 hover:text-rose-500 transition-colors cursor-pointer"
                     >
@@ -924,7 +453,7 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
                   {!isImporting && (
                     <button
                       type="button"
-                      onClick={handleImportOto}
+                      onClick={startOtoImport}
                       className="w-full py-3 bg-[#142347] hover:bg-[#101b38] dark:bg-white dark:text-black dark:hover:bg-white/90 text-white rounded-xl text-xs font-bold transition-all shadow-sm cursor-pointer flex items-center justify-center gap-2 mt-2"
                     >
                       <CheckCircle2 size={16} />
@@ -950,7 +479,7 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
                   type="text"
                   value={inputValue}
                   onChange={(e) => setInputValue(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && handleInspect()}
+                  onKeyDown={(e) => e.key === 'Enter' && inspectSource()}
                   disabled={isMatching || isImporting}
                   placeholder={
                     activeTab === 'spotify'
@@ -965,7 +494,7 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
                   autoFocus
                 />
                 <button
-                  onClick={handleInspect}
+                  onClick={inspectSource}
                   disabled={isInspecting || isMatching || isImporting || !inputValue.trim()}
                   className="px-5 py-3 bg-[#142347] dark:bg-white dark:text-black hover:bg-[#101b38] dark:hover:bg-white/90 text-white rounded-xl text-xs font-semibold transition-all shadow-sm cursor-pointer disabled:opacity-50 flex items-center gap-1.5 shrink-0"
                 >
@@ -1166,7 +695,7 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
               </div>
 
               <button
-                onClick={handleSpotifyMatchAndImport}
+                onClick={startSpotifyMatchAndImport}
                 disabled={isMatching}
                 className="w-full py-3.5 bg-[#142347] hover:bg-[#101b38] active:bg-[#0c142b] dark:bg-white dark:hover:bg-white/90 text-white dark:text-black rounded-xl text-sm font-bold transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer"
               >
@@ -1230,7 +759,7 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
               </div>
 
               <button
-                onClick={handleDirectImport}
+                onClick={startDirectImport}
                 disabled={isImporting}
                 className="w-full py-3.5 bg-[#142347] dark:bg-white text-white dark:text-black hover:bg-[#101b38] dark:hover:bg-white/90 rounded-xl text-sm font-bold transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer"
               >
@@ -1259,7 +788,7 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
               </div>
 
               <div className="max-h-28 overflow-y-auto divide-y divide-slate-100 dark:divide-white/[0.06] text-xs pr-1">
-                {otofyData.tracks.slice(0, 5).map((t, idx) => (
+                {otofyData.tracks.slice(0, 5).map((item, idx) => (
                   <div
                     key={idx}
                     className="flex items-center justify-between text-[#334155] dark:text-white/80 py-1"
@@ -1268,10 +797,10 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
                       <span className="text-[#94A3B8] dark:text-white/50 font-mono mr-1.5">
                         {idx + 1}.
                       </span>
-                      {t.title} – <span className="text-[#64748B] dark:text-white/60">{t.artist}</span>
+                      {item.title} – <span className="text-[#64748B] dark:text-white/60">{item.artist}</span>
                     </span>
                     <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/10 font-mono font-bold text-[#64748B] dark:text-white/80">
-                      {t.duration || '0:00'}
+                      {`${Math.floor((item.durationSec || 0) / 60)}:${Math.floor((item.durationSec || 0) % 60).toString().padStart(2, '0')}`}
                     </span>
                   </div>
                 ))}
@@ -1283,7 +812,7 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
               </div>
 
               <button
-                onClick={handleDirectImport}
+                onClick={startDirectImport}
                 disabled={isImporting}
                 className="w-full py-3.5 bg-[#142347] dark:bg-white text-white dark:text-black hover:bg-[#101b38] dark:hover:bg-white/90 rounded-xl text-sm font-bold transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer"
               >

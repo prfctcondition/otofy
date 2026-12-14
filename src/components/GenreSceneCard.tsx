@@ -1,5 +1,6 @@
 import React from 'react';
 import { Loader2, Play } from 'lucide-react';
+import { getGenreIcon } from '../data/genreIcons';
 
 export interface GenreSceneCardProps {
   title: string;
@@ -7,6 +8,8 @@ export interface GenreSceneCardProps {
   tags: string[];
   accentColor: string;
   accentMode?: 'genre' | 'theme';
+  iconId?: string;
+  showIcon?: boolean;
   isLoading?: boolean;
   onClick: () => void;
   onPlay?: (e: React.MouseEvent) => void;
@@ -15,8 +18,8 @@ export interface GenreSceneCardProps {
 }
 
 /**
- * Reusable scene/subgenre card with colored left accent bar, description,
- * optional hover play action, and up to 3 compact tag pills.
+ * Reusable scene/subgenre card with colored left accent bar, optional flat icon,
+ * description, optional hover play action, and up to 3 compact tag pills.
  */
 export const GenreSceneCard: React.FC<GenreSceneCardProps> = ({
   title,
@@ -24,12 +27,15 @@ export const GenreSceneCard: React.FC<GenreSceneCardProps> = ({
   tags,
   accentColor,
   accentMode = 'genre',
+  iconId,
+  showIcon = false,
   isLoading = false,
   onClick,
   onPlay,
   playTitle,
   className = '',
 }) => {
+  const GenreIcon = showIcon ? getGenreIcon(iconId || title) : null;
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
@@ -77,9 +83,14 @@ export const GenreSceneCard: React.FC<GenreSceneCardProps> = ({
       )}
 
       <div className={`pl-2 min-w-0 ${onPlay ? 'pr-12' : ''}`}>
-        <h4 className="text-sm sm:text-base font-extrabold text-[#142347] dark:text-white truncate">
-          {title}
-        </h4>
+        <div className="flex items-center gap-2 min-w-0">
+          {GenreIcon && (
+            <GenreIcon className="w-4 h-4 shrink-0 text-[#142347]/85 dark:text-white/85" />
+          )}
+          <h4 className="text-sm sm:text-base font-extrabold text-[#142347] dark:text-white truncate">
+            {title}
+          </h4>
+        </div>
         <p className="text-[11px] sm:text-xs text-slate-500 dark:text-white/65 line-clamp-2 mt-1 leading-snug">
           {description}
         </p>

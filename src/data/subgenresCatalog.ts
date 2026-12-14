@@ -690,6 +690,7 @@ export interface NativeCategoryMeta {
   description: string;
   tags: string[];
   accentColor: string;
+  iconKey?: string;
 }
 
 interface BilingualCategoryEntry {
@@ -1175,6 +1176,7 @@ export function getNativeCategoryMeta(
 
   const entry = canonicalKey ? NATIVE_CATEGORY_ENTRIES[canonicalKey] : undefined;
   const accentColor = entry ? entry.accentColor : pickFallbackAccent(title, fallbackColor);
+  const iconKey = canonicalKey || normalized;
 
   if (language !== 'en') {
     const nat = canonicalKey ? bundle?.nativeCategories[canonicalKey] : undefined;
@@ -1184,6 +1186,7 @@ export function getNativeCategoryMeta(
         description: nat.description,
         tags: nat.tags,
         accentColor,
+        iconKey,
       };
     }
 
@@ -1194,6 +1197,7 @@ export function getNativeCategoryMeta(
           description: entry.ru.description,
           tags: entry.ru.tags,
           accentColor: entry.accentColor,
+          iconKey,
         };
       }
       return {
@@ -1201,6 +1205,7 @@ export function getNativeCategoryMeta(
         description: entry.en.description,
         tags: entry.en.tags,
         accentColor: entry.accentColor,
+        iconKey,
       };
     }
 
@@ -1210,6 +1215,7 @@ export function getNativeCategoryMeta(
         description: bundle.nativeFallbackDescription.replace('{title}', title),
         tags: bundle.nativeFallbackTags,
         accentColor,
+        iconKey,
       };
     }
 
@@ -1219,6 +1225,7 @@ export function getNativeCategoryMeta(
         description: `Кураторские подборки, миксы и бесконечная радиостанция YouTube Music в категории «${title}».`,
         tags: ['YouTube Music', 'Подборка', 'Радио'],
         accentColor,
+        iconKey,
       };
     }
   }
@@ -1229,6 +1236,7 @@ export function getNativeCategoryMeta(
       description: entry.en.description,
       tags: entry.en.tags,
       accentColor: entry.accentColor,
+      iconKey,
     };
   }
 
@@ -1237,5 +1245,6 @@ export function getNativeCategoryMeta(
     description: `Curated mixes, playlists, and endless YouTube Music radio for ${title}.`,
     tags: ['YouTube Music', 'Curated', 'Radio'],
     accentColor,
+    iconKey,
   };
 }

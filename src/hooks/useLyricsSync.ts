@@ -35,8 +35,8 @@ interface UseLyricsSyncOptions {
 }
 
 /**
- * Drives synchronized lyrics at 60 FPS using requestAnimationFrame only while
- * the lyrics view is active, the app window is visible, and audio is playing.
+ * Drives synchronized lyrics at native monitor refresh rate (VSync) using requestAnimationFrame
+ * only while the lyrics view is active, the app window is visible, and audio is playing.
  * Triggers React state updates ONLY when the integer activeLineIndex changes.
  */
 export function useLyricsSync({ enabled, lines, isPlaying, trackKey }: UseLyricsSyncOptions): number {

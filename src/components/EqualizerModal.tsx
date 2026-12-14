@@ -164,13 +164,41 @@ export const EqualizerModal: React.FC<EqualizerModalProps> = ({ isOpen, onClose 
 
     let animId = 0;
     let running = false;
+    let lastNow = 0;
+    let cachedDark: boolean | null = null;
+    let cachedHeight = -1;
+    let cachedGrad: CanvasGradient | null = null;
+    const smoothedBars = new Float32Array(32);
 
-    const renderSpectrum = () => {
+    const getFillStyle = (): CanvasGradient => {
+      const isDark = document.documentElement.classList.contains('dark');
+      if (cachedGrad && cachedDark === isDark && cachedHeight === canvas.height) {
+        return cachedGrad;
+      }
+      const grad = ctx.createLinearGradient(0, canvas.height, 0, 0);
+      if (isDark) {
+        grad.addColorStop(0, 'rgba(255, 255, 255, 0.25)');
+        grad.addColorStop(1, 'rgba(255, 255, 255, 0.9)');
+      } else {
+        grad.addColorStop(0, 'rgba(20, 35, 71, 0.25)');
+        grad.addColorStop(1, 'rgba(20, 35, 71, 0.85)');
+      }
+      cachedDark = isDark;
+      cachedHeight = canvas.height;
+      cachedGrad = grad;
+      return grad;
+    };
+
+    const renderSpectrum = (now: number) => {
       if (!running) return;
       if (!shouldAnimateVisuals() || audioEngine.paused) {
         stop();
         return;
       }
+
+      const dt = lastNow > 0 ? Math.min(Math.max((now - lastNow) / 1000, 0.001), 0.1) : 1 / 60;
+      lastNow = now;
+      const alpha = 1 - Math.exp(-26 * dt);
 
       const freqData = audioEngine.getFrequencyData();
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -178,21 +206,14 @@ export const EqualizerModal: React.FC<EqualizerModalProps> = ({ isOpen, onClose 
       const barCount = Math.min(freqData.length, 32);
       if (barCount > 0) {
         const barWidth = canvas.width / barCount - 2;
-        const isDark = document.documentElement.classList.contains('dark');
-        const grad = ctx.createLinearGradient(0, canvas.height, 0, 0);
-        if (isDark) {
-          grad.addColorStop(0, 'rgba(255, 255, 255, 0.25)');
-          grad.addColorStop(1, 'rgba(255, 255, 255, 0.9)');
-        } else {
-          grad.addColorStop(0, 'rgba(20, 35, 71, 0.25)');
-          grad.addColorStop(1, 'rgba(20, 35, 71, 0.85)');
-        }
-        ctx.fillStyle = grad;
+        ctx.fillStyle = getFillStyle();
 
         for (let i = 0; i < barCount; i++) {
-          const val = freqData[i] || 0;
-          const percent = val / 255;
-          const barHeight = Math.max(3, percent * canvas.height);
+          const target = (freqData[i] || 0) / 255;
+          const prev = smoothedBars[i];
+          const smoothed = prev + (target - prev) * alpha;
+          smoothedBars[i] = smoothed;
+          const barHeight = Math.max(3, smoothed * canvas.height);
           const x = i * (barWidth + 2);
           const y = canvas.height - barHeight;
 
@@ -208,11 +229,13 @@ export const EqualizerModal: React.FC<EqualizerModalProps> = ({ isOpen, onClose 
     const start = () => {
       if (running || !shouldAnimateVisuals()) return;
       running = true;
+      lastNow = 0;
       animId = requestAnimationFrame(renderSpectrum);
     };
 
     const stop = () => {
       running = false;
+      lastNow = 0;
       if (animId) {
         cancelAnimationFrame(animId);
         animId = 0;
@@ -234,10 +257,29 @@ export const EqualizerModal: React.FC<EqualizerModalProps> = ({ isOpen, onClose 
     };
   }, [isOpen, isEnabled, isPlaying]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 animate-in fade-in duration-200">
+    <div
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 animate-in fade-in duration-200"
+    >
       <div className="bg-white/95 dark:bg-[#0C0C10] border border-white/80 dark:border-white/10 rounded-3xl w-full max-w-2xl max-h-[90vh] flex flex-col p-6 m-4 overflow-hidden relative shadow-[0_25px_60px_rgba(0,0,0,0.35)]">
         {/* Header */}
         <div className="flex items-center justify-between mb-5">

@@ -44,6 +44,7 @@ export interface SettingsState {
   pauseAnimationsOnBlur: boolean;
   discordPresenceMode: 'listening' | 'playing';
   obsOverlayEnabled: boolean;
+  sidebarWidth: number;
 
   // 7. Localization
   language: SupportedLanguage;
@@ -71,6 +72,7 @@ export interface SettingsState {
   setPauseAnimationsOnBlur: (enabled: boolean) => void;
   setDiscordPresenceMode: (discordPresenceMode: 'listening' | 'playing') => void;
   setObsOverlayEnabled: (enabled: boolean) => Promise<void>;
+  setSidebarWidth: (width: number) => void;
   setLanguage: (language: SupportedLanguage) => void;
   setOnboardingCompleted: (completed: boolean) => void;
   setFavoriteArtists: (artists: string[], avatars?: Record<string, string>) => void;
@@ -99,6 +101,7 @@ export const useSettingsStore = create<SettingsState>()(
       pauseAnimationsOnBlur: true,
       discordPresenceMode: 'listening',
       obsOverlayEnabled: true,
+      sidebarWidth: 288,
       language: getInitialLanguage(),
       onboardingCompleted: false,
       favoriteArtists: [],
@@ -184,6 +187,11 @@ export const useSettingsStore = create<SettingsState>()(
         if (typeof window !== 'undefined' && window.electronAPI?.setObsOverlayEnabled) {
           await window.electronAPI.setObsOverlayEnabled(obsOverlayEnabled).catch(() => {});
         }
+      },
+
+      setSidebarWidth: (width) => {
+        const clamped = Math.max(220, Math.min(420, Math.round(width)));
+        set({ sidebarWidth: clamped });
       },
 
       setHardwareAcceleration: async (hardwareAcceleration) => {

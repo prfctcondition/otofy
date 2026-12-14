@@ -27,6 +27,7 @@ import {
   setPendingSubgenreId,
   type SubgenreDef,
 } from '../data/subgenresCatalog';
+import { getGenreIcon } from '../data/genreIcons';
 import type { Track } from '../types';
 import { useTranslation } from '../i18n';
 import { useSettingsStore } from '../store/settingsStore';
@@ -272,22 +273,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   return (
     <div
       id="home-screen-view"
-      className="flex-1 overflow-y-auto px-4 @[560px]:px-6 py-5 pb-8 relative select-none bg-[#EEF2F7]/90 dark:bg-[#000000] @container"
+      className="flex-1 overflow-y-auto px-4 @[560px]:px-6 py-5 pb-8 relative z-20 select-none bg-[#EEF2F7]/90 dark:bg-[#000000] @container"
     >
       <div className="w-full flex flex-col gap-4 @[760px]:gap-5 @[1100px]:gap-6">
         {/* 1. HERO CENTERPIECE: MY WAVE */}
         <section id="my-wave-hero-section" className="relative z-10">
           <div
             onClick={handleOpenWaveView}
-            className="relative min-h-[192px] overflow-hidden rounded-3xl bg-white/95 hover:bg-white dark:bg-gradient-to-br dark:from-[#121214] dark:via-[#0A0A0C] dark:to-[#050507] dark:hover:from-[#161619] dark:hover:via-[#0D0D10] dark:hover:to-[#070709] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/15 p-6 @[1100px]:p-8 shadow-[0_8px_28px_rgba(15,23,42,0.06),inset_0_1px_1.5px_rgba(255,255,255,0.95)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.65)] flex flex-col @[760px]:flex-row items-start @[760px]:items-center @[760px]:justify-between gap-4 @[760px]:gap-6 group transition-colors duration-200 cursor-pointer"
+            className="relative min-h-[192px] rounded-3xl bg-white/95 hover:bg-white dark:bg-gradient-to-br dark:from-[#121214] dark:via-[#0A0A0C] dark:to-[#050507] dark:hover:from-[#161619] dark:hover:via-[#0D0D10] dark:hover:to-[#070709] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/15 p-6 @[1100px]:p-7 shadow-[0_8px_28px_rgba(15,23,42,0.06),inset_0_1px_1.5px_rgba(255,255,255,0.95)] dark:shadow-[0_14px_40px_rgba(0,0,0,0.65)] flex flex-col @[820px]:flex-row items-start @[820px]:items-center @[820px]:justify-between gap-5 @[1100px]:gap-6 group transition-colors duration-200 cursor-pointer"
           >
-            <div className="relative z-10 flex items-start @[560px]:items-center gap-4 @[760px]:gap-5 min-w-0 w-full @[760px]:w-auto @[760px]:flex-1">
+            <div className="relative z-10 flex items-start @[560px]:items-center gap-4 @[760px]:gap-5 min-w-0 w-full @[820px]:w-auto @[820px]:flex-1">
               <div className="relative w-14 h-14 @[560px]:w-16 @[560px]:h-16 @[1100px]:w-20 @[1100px]:h-20 shrink-0 rounded-2xl bg-[#142347] text-white dark:bg-white dark:text-black flex items-center justify-center shadow-lg dark:shadow-[0_6px_24px_rgba(255,255,255,0.14)] overflow-hidden transition-transform duration-200 group-hover:scale-[1.03]">
                 <Waves size={34} />
               </div>
 
               <div className="flex flex-col min-w-0 flex-1">
-                <div className="flex items-center gap-2 mb-1.5 flex-nowrap overflow-hidden">
+                <div className="flex items-center gap-2 mb-2 flex-wrap">
                   <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black tracking-wider uppercase bg-[#142347]/[0.06] text-[#142347] border border-[#142347]/10 dark:bg-white/[0.08] dark:text-white/90 dark:border-white/10 whitespace-nowrap shrink-0">
                     {t.wave?.badge || 'Personal Stream'}
                   </span>
@@ -298,12 +299,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   )}
                 </div>
 
-                <h1 className="text-3xl @[1100px]:text-4xl font-black text-[#142347] dark:text-white tracking-tight leading-none truncate">
+                <h1 className="text-3xl @[1100px]:text-4xl font-black text-[#142347] dark:text-white tracking-tight leading-[1.15] py-0.5 break-words">
                   {t.wave?.title || 'My Wave'}
                 </h1>
 
                 <p
-                  className="text-xs @[760px]:text-sm text-[#475569] dark:text-white/70 max-w-3xl truncate mt-1.5"
+                  className="text-xs @[760px]:text-sm text-[#475569] dark:text-white/70 max-w-3xl leading-normal truncate mt-1"
                   title={
                     favoriteArtists.length > 0
                       ? `${t.wave?.artistsPrefix || 'Based on: '}${favoriteArtists.join(', ')}`
@@ -316,7 +317,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 </p>
 
                 {favoriteArtists.length > 0 && (
-                  <div className="flex items-center gap-1.5 mt-3 flex-wrap">
+                  <div className="flex items-center gap-1.5 mt-3 pt-0.5 flex-wrap">
                     {favoriteArtists.slice(0, 4).map((artistName) => {
                       const avatar = favoriteArtistAvatars?.[artistName];
                       return (
@@ -352,7 +353,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
             </div>
 
-            <div className="relative z-10 flex items-center flex-wrap @[480px]:flex-nowrap gap-2.5 w-full @[760px]:w-auto justify-start @[760px]:justify-end shrink-0">
+            <div className="relative z-10 flex items-center flex-wrap @[480px]:flex-nowrap gap-2.5 w-full @[820px]:w-auto justify-start @[820px]:justify-end shrink-0">
               {favoriteArtists.length > 0 && (
                 <button
                   type="button"
@@ -493,6 +494,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 tags={scene.tags}
                 accentColor={scene.accentColor}
                 accentMode="theme"
+                iconId={scene.id}
+                showIcon
                 isLoading={loadingSceneId === scene.id}
                 onClick={() => handleOpenSubgenreById(scene.id)}
                 onPlay={(e) => handlePlaySubgenre(scene, e)}
@@ -521,28 +524,34 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </div>
 
           <div className="grid grid-cols-2 @[560px]:grid-cols-3 @[840px]:grid-cols-4 gap-2.5 @[1100px]:gap-3">
-            {compactGenres.map((tile) => (
-              <button
-                key={tile.id}
-                type="button"
-                onClick={() => handleOpenSubgenreById(tile.id)}
-                className="group relative h-12 rounded-xl bg-white/95 hover:bg-white dark:bg-[#0D0D0F] dark:hover:bg-[#151518] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/15 transition-colors duration-150 cursor-pointer flex items-center px-3 gap-2.5 overflow-hidden shadow-[0_2px_8px_rgba(15,23,42,0.03)] hover:shadow-sm text-left"
-              >
-                <div className="w-1.5 h-6 rounded-full shrink-0 bg-[#142347]/20 group-hover:bg-[#142347] dark:bg-white/20 dark:group-hover:bg-white transition-all duration-150 group-hover:scale-y-110" />
-                <div className="flex-1 min-w-0">
-                  <div className="text-xs @[560px]:text-[13px] font-bold text-[#142347] dark:text-white/95 group-hover:text-black dark:group-hover:text-white truncate leading-tight">
-                    {tile.name}
+            {compactGenres.map((tile) => {
+              const TileIcon = getGenreIcon(tile.id);
+              return (
+                <button
+                  key={tile.id}
+                  type="button"
+                  onClick={() => handleOpenSubgenreById(tile.id)}
+                  className="group relative h-12 rounded-xl bg-white/95 hover:bg-white dark:bg-[#0D0D0F] dark:hover:bg-[#151518] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/15 transition-colors duration-150 cursor-pointer flex items-center px-3 gap-2.5 overflow-hidden shadow-[0_2px_8px_rgba(15,23,42,0.03)] hover:shadow-sm text-left"
+                >
+                  <div className="w-1.5 h-6 rounded-full shrink-0 bg-[#142347]/20 group-hover:bg-[#142347] dark:bg-white/20 dark:group-hover:bg-white transition-all duration-150 group-hover:scale-y-110" />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <TileIcon className="w-4 h-4 shrink-0 text-[#142347]/80 group-hover:text-[#142347] dark:text-white/80 dark:group-hover:text-white transition-colors" />
+                      <span className="text-xs @[560px]:text-[13px] font-bold text-[#142347] dark:text-white/95 group-hover:text-black dark:group-hover:text-white truncate leading-tight">
+                        {tile.name}
+                      </span>
+                    </div>
+                    <div className="text-[10px] font-medium text-[#64748B] dark:text-white/45 truncate leading-tight">
+                      {tile.category}
+                    </div>
                   </div>
-                  <div className="text-[10px] font-medium text-[#64748B] dark:text-white/45 truncate leading-tight">
-                    {tile.category}
-                  </div>
-                </div>
-                <ChevronRight
-                  size={14}
-                  className="shrink-0 text-[#64748B] dark:text-white/40 opacity-0 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all"
-                />
-              </button>
-            ))}
+                  <ChevronRight
+                    size={14}
+                    className="shrink-0 text-[#64748B] dark:text-white/40 opacity-0 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all"
+                  />
+                </button>
+              );
+            })}
           </div>
         </section>
       </div>

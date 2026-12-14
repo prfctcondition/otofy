@@ -558,4 +558,17 @@ export const en: TranslationSchema = {
     hours: 'hr',
     minutes: 'min',
   },
+  importWidget: {
+    minimize: 'Minimize',
+    expand: 'Expand',
+    importingBg: 'Importing in background',
+    scanning: 'Scanning playlist...',
+    matching: 'Matching ({matched}/{total})',
+    saving: 'Saving to library...',
+    doneCount: 'Done: {count} tracks',
+    openPlaylist: 'Open playlist',
+    cancel: 'Cancel import',
+    dismiss: 'Dismiss',
+    failed: 'Import failed',
+  },
 };

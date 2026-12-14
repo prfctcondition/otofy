@@ -517,4 +517,17 @@ export const ja: TranslationSchema = {
     queueAddedToast: 'キューを追加しました',
     queueAddedToastDesc: '{count} 曲を「{playlist}」に追加しました',
   },
+  importWidget: {
+    minimize: '最小化',
+    expand: '展開',
+    importingBg: 'バックグラウンドでインポート中',
+    scanning: 'プレイリストをスキャン中...',
+    matching: 'マッチング ({matched}/{total})',
+    saving: '保存中...',
+    doneCount: '完了：{count} 曲',
+    openPlaylist: 'プレイリストを開く',
+    cancel: 'インポートをキャンセル',
+    dismiss: '閉じる',
+    failed: 'インポート失敗',
+  },
 };

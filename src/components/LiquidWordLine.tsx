@@ -130,7 +130,9 @@ export const LiquidWordLine: React.FC<LiquidWordLineProps> = React.memo(
             }
           }
 
-          if (lastPctRef.current[i] !== pct) {
+          const prevPct = lastPctRef.current[i];
+          const hitBoundaryPct = (pct <= 0 && prevPct !== 0) || (pct >= 100 && prevPct !== 100);
+          if (prevPct === -1 || hitBoundaryPct || Math.abs(pct - prevPct) >= 0.2) {
             lastPctRef.current[i] = pct;
             if (pct <= 0) {
               fillEl.style.setProperty('--wp', '0%');
@@ -147,18 +149,23 @@ export const LiquidWordLine: React.FC<LiquidWordLineProps> = React.memo(
             }
           }
 
-          if (enableWordGlow && lastGlowRef.current[i] !== glow) {
-            lastGlowRef.current[i] = glow;
-            const glowEl = glowRefs.current[i];
-            if (glowEl) {
-              if (glow <= 0) {
-                glowEl.style.setProperty('--wg', '0');
-                glowEl.style.visibility = 'hidden';
-                glowEl.style.willChange = 'auto';
-              } else {
-                glowEl.style.visibility = 'visible';
-                glowEl.style.willChange = 'opacity';
-                glowEl.style.setProperty('--wg', `${glow}`);
+          if (enableWordGlow) {
+            const prevGlow = lastGlowRef.current[i];
+            const hitBoundaryGlow =
+              (glow <= 0 && prevGlow !== 0) || (glow >= 1 && prevGlow !== 1);
+            if (prevGlow === -1 || hitBoundaryGlow || Math.abs(glow - prevGlow) >= 0.002) {
+              lastGlowRef.current[i] = glow;
+              const glowEl = glowRefs.current[i];
+              if (glowEl) {
+                if (glow <= 0) {
+                  glowEl.style.setProperty('--wg', '0');
+                  glowEl.style.visibility = 'hidden';
+                  glowEl.style.willChange = 'auto';
+                } else {
+                  glowEl.style.visibility = 'visible';
+                  glowEl.style.willChange = 'opacity';
+                  glowEl.style.setProperty('--wg', `${glow}`);
+                }
               }
             }
           }

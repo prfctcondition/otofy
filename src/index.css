@@ -323,3 +323,49 @@ button:active,
   animation-play-state: paused !important;
 }
 
+.sidebar-resizing #left-library-dock {
+  transition: none !important;
+}
+
+.lib-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  max-width: var(--lib-title-max, 180px);
+  margin-left: 8px;
+  opacity: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  transition:
+    opacity 150ms ease-out,
+    max-width 180ms ease-out,
+    margin-left 180ms ease-out;
+}
+
+.lib-title-hidden .lib-title-wrap {
+  max-width: 0px;
+  margin-left: 0px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+body.theme-switching,
+body.theme-switching *,
+body.theme-switching *::before,
+body.theme-switching *::after {
+  transition: none !important;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
