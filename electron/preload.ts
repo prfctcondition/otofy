@@ -15,12 +15,41 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('obs:set-enabled', { enabled }),
   getObsOverlayStatus: () =>
     ipcRenderer.invoke('obs:get-status'),
+  setObsTheme: (theme: '1bit' | 'adaptive') =>
+    ipcRenderer.invoke('obs:set-theme', { theme }),
+  setObsPromoEnabled: (enabled: boolean) =>
+    ipcRenderer.invoke('obs:set-promo-enabled', { enabled }),
   sendObsSpectrum: (bars: number[]) =>
     ipcRenderer.send('obs:spectrum', bars),
   onObsClientsChanged: (callback: (count: number) => void) => {
     const handler = (_event: unknown, count: number) => callback(count);
     ipcRenderer.on('obs:clients-changed', handler);
     return () => ipcRenderer.removeListener('obs:clients-changed', handler);
+  },
+  getSongRequestConfig: () =>
+    ipcRenderer.invoke('sr:get-config'),
+  updateSongRequestConfig: (partial: any) =>
+    ipcRenderer.invoke('sr:update-config', partial),
+  regenerateSongRequestToken: () =>
+    ipcRenderer.invoke('sr:regenerate-token'),
+  syncSongRequestQueueSnapshot: (snapshot: any) =>
+    ipcRenderer.send('sr:sync-queue-snapshot', snapshot),
+  onSongRequestEnqueue: (
+    callback: (payload: {
+      track: any;
+      requestedBy: string;
+      interruptWithCrossfade: boolean;
+      crossfadeDurationSec: number;
+    }) => void
+  ) => {
+    const handler = (_event: unknown, payload: any) => callback(payload);
+    ipcRenderer.on('sr:enqueue', handler);
+    return () => ipcRenderer.removeListener('sr:enqueue', handler);
+  },
+  onSongRequestControl: (callback: (payload: any) => void) => {
+    const handler = (_event: unknown, payload: any) => callback(payload);
+    ipcRenderer.on('sr:control', handler);
+    return () => ipcRenderer.removeListener('sr:control', handler);
   },
   getArtistDetails: (artistName: string, source?: 'YT' | 'SC', browseId?: string) =>
     ipcRenderer.invoke('music:get-artist-details', { artistName, source, browseId }),
@@ -163,11 +192,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   updateTaskbarState: (state: {
     hasTrack: boolean;
     isPlaying: boolean;
+    isBuffering?: boolean;
     isLiked: boolean;
     title?: string;
     artist?: string;
   }) => {
     ipcRenderer.send('taskbar:update-state', state);
+  },
+  logPlaybackEvent: (event: string, detail?: string) => {
+    ipcRenderer.send('playback:log', { event, detail });
   },
   onTaskbarAction: (
     callback: (action: 'toggle-like' | 'prev' | 'play-pause' | 'next') => void

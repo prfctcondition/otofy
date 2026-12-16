@@ -1,5 +1,5 @@
-// Otofy Built-in OBS Overlay Service
-// Serves 1-bit OBS Now Playing widget on port 19847
+// Otofy Built-in OBS Overlay & Song Request Local Server
+// Serves OBS Now Playing widget and Streamer.bot Song Request REST API on 127.0.0.1:19847
 
 import http from 'http';
 import fs from 'fs';
@@ -7,12 +7,15 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { app } from 'electron';
 import { getCachedCover } from './coverCacheService.js';
+import songRequestService, { ObsOverlayTheme, SongRequestQueueSnapshot } from './songRequestService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const WILDCARD = String.fromCharCode(42);
 const PORT = 19847;
+const HOST = '127.0.0.1';
+const MAX_JSON_BODY_BYTES = 16 * 1024;
 
 export interface ObsTrackState {
   title: string;
@@ -21,7 +24,71 @@ export interface ObsTrackState {
   currentSec: number;
   durationSec: number;
   artworkUrl?: string;
+  requestedBy?: string;
+  theme: ObsOverlayTheme;
+  promoEnabled: boolean;
   updatedAt: number;
+}
+
+function sendJson(res: http.ServerResponse, statusCode: number, payload: unknown): void {
+  if (res.writableEnded) return;
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(JSON.stringify(payload));
+}
+
+function readJsonBody(req: http.IncomingMessage, maxBytes: number = MAX_JSON_BODY_BYTES): Promise<Record<string, any>> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    req.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        settled = true;
+        const err: any = new Error('Payload too large');
+        err.statusCode = 413;
+        reject(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) {
+        resolve({});
+        return;
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          const err: any = new Error('JSON body must be an object');
+          err.statusCode = 400;
+          reject(err);
+          return;
+        }
+        resolve(parsed as Record<string, any>);
+      } catch {
+        const err: any = new Error('Invalid JSON body');
+        err.statusCode = 400;
+        reject(err);
+      }
+    });
+
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+  });
 }
 
 class ObsOverlayService {
@@ -29,15 +96,7 @@ class ObsOverlayService {
   private sseClients: Set<http.ServerResponse> = new Set();
   private clientCountListener: ((count: number) => void) | null = null;
   private staticDir: string;
-  private currentState: ObsTrackState = {
-    title: '',
-    artist: '',
-    isPlaying: false,
-    currentSec: 0,
-    durationSec: 0,
-    artworkUrl: '',
-    updatedAt: Date.now()
-  };
+  private currentState: ObsTrackState;
 
   constructor() {
     let appRoot = '';
@@ -52,7 +111,7 @@ class ObsOverlayService {
       path.join(__dirname, '../../otofy-obs-addon'),
       path.join(__dirname, '../otofy-obs-addon'),
       path.join(process.cwd(), 'otofy-obs-addon'),
-      process.resourcesPath ? path.join(process.resourcesPath, 'otofy-obs-addon') : ''
+      process.resourcesPath ? path.join(process.resourcesPath, 'otofy-obs-addon') : '',
     ].filter(Boolean);
 
     let foundDir = possiblePaths[0] || path.join(process.cwd(), 'otofy-obs-addon');
@@ -62,7 +121,198 @@ class ObsOverlayService {
         break;
       }
     }
-    this.staticDir = foundDir;
+    this.staticDir = path.resolve(foundDir);
+
+    const srCfg = songRequestService.getConfig();
+    this.currentState = {
+      title: '',
+      artist: '',
+      isPlaying: false,
+      currentSec: 0,
+      durationSec: 0,
+      artworkUrl: '',
+      requestedBy: '',
+      theme: srCfg.obsTheme,
+      promoEnabled: srCfg.obsPromoEnabled,
+      updatedAt: Date.now(),
+    };
+  }
+
+  private async handleSongRequestRoute(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    parsedUrl: URL,
+    pathname: string
+  ): Promise<void> {
+    const headerToken = typeof req.headers['x-otofy-token'] === 'string' ? req.headers['x-otofy-token'].trim() : '';
+    const queryToken = parsedUrl.searchParams.get('token')?.trim() || '';
+    const token = headerToken || queryToken;
+
+    if (!songRequestService.verifyToken(token)) {
+      sendJson(res, 401, {
+        ok: false,
+        reason: 'unauthorized',
+        message: 'Invalid X-Otofy-Token.',
+      });
+      return;
+    }
+
+    if (!songRequestService.isEnabled()) {
+      sendJson(res, 503, {
+        ok: false,
+        reason: 'disabled',
+        message: 'Song Requests are disabled in Otofy Settings.',
+      });
+      return;
+    }
+
+    if (pathname === '/api/sr/queue') {
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { ok: false, reason: 'method_not_allowed', message: 'Use GET for /api/sr/queue.' });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        enabled: songRequestService.isEnabled(),
+        ...songRequestService.getQueueSnapshot(),
+      });
+      return;
+    }
+
+    if (pathname === '/api/sr/request') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, reason: 'method_not_allowed', message: 'Use POST for /api/sr/request.' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const result = await songRequestService.handleRequest({
+          query: body.query,
+          requestedBy: body.requestedBy,
+          source: body.source,
+          rewardId: body.rewardId,
+          redemptionId: body.redemptionId,
+        });
+        sendJson(res, 200, result);
+      } catch (err: any) {
+        const status = err?.statusCode === 413 ? 413 : 400;
+        sendJson(res, status, {
+          ok: false,
+          reason: status === 413 ? 'payload_too_large' : 'invalid_json',
+          message: err?.message || 'Invalid request body.',
+        });
+      }
+      return;
+    }
+
+    if (pathname === '/api/sr/skip') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, reason: 'method_not_allowed', message: 'Use POST for /api/sr/skip.' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const result = await songRequestService.handleSkip(Boolean(body.refund));
+        sendJson(res, 200, result);
+      } catch (err: any) {
+        const status = err?.statusCode === 413 ? 413 : 400;
+        sendJson(res, status, {
+          ok: false,
+          reason: status === 413 ? 'payload_too_large' : 'invalid_json',
+          message: err?.message || 'Invalid request body.',
+        });
+      }
+      return;
+    }
+
+    if (pathname === '/api/sr/pause' || pathname === '/api/sr/resume') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, reason: 'method_not_allowed', message: `Use POST for ${pathname}.` });
+        return;
+      }
+      const action = pathname.endsWith('/pause') ? 'pause' : 'resume';
+      const result = songRequestService.handleControl(action);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/sr/remove') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, reason: 'method_not_allowed', message: 'Use POST for /api/sr/remove.' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const result = await songRequestService.removePendingRequest(body.trackId, Boolean(body.refund));
+        sendJson(res, 200, result);
+      } catch (err: any) {
+        const status = err?.statusCode === 413 ? 413 : 400;
+        sendJson(res, status, {
+          ok: false,
+          reason: status === 413 ? 'payload_too_large' : 'invalid_json',
+          message: err?.message || 'Invalid request body.',
+        });
+      }
+      return;
+    }
+
+    if (pathname === '/api/sr/play-now') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, reason: 'method_not_allowed', message: 'Use POST for /api/sr/play-now.' });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const result = songRequestService.playPendingNow(body.trackId);
+        sendJson(res, 200, result);
+      } catch (err: any) {
+        const status = err?.statusCode === 413 ? 413 : 400;
+        sendJson(res, status, {
+          ok: false,
+          reason: status === 413 ? 'payload_too_large' : 'invalid_json',
+          message: err?.message || 'Invalid request body.',
+        });
+      }
+      return;
+    }
+
+    if (pathname === '/api/sr/clear') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, reason: 'method_not_allowed', message: 'Use POST for /api/sr/clear.' });
+        return;
+      }
+      const result = songRequestService.clearPendingRequests();
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/sr/toggle-accepting') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, {
+          ok: false,
+          reason: 'method_not_allowed',
+          message: 'Use POST for /api/sr/toggle-accepting.',
+        });
+        return;
+      }
+      try {
+        const body = await readJsonBody(req);
+        const result = songRequestService.toggleAcceptingRequests(
+          typeof body.accepting === 'boolean' ? body.accepting : undefined
+        );
+        sendJson(res, 200, result);
+      } catch (err: any) {
+        const status = err?.statusCode === 413 ? 413 : 400;
+        sendJson(res, status, {
+          ok: false,
+          reason: status === 413 ? 'payload_too_large' : 'invalid_json',
+          message: err?.message || 'Invalid request body.',
+        });
+      }
+      return;
+    }
+
+    sendJson(res, 404, { ok: false, reason: 'not_found', message: 'Unknown Song Request endpoint.' });
   }
 
   public start(port: number = PORT): void {
@@ -75,13 +325,13 @@ class ObsOverlayService {
       '.json': 'application/json; charset=utf-8',
       '.png': 'image/png',
       '.jpg': 'image/jpeg',
-      '.svg': 'image/svg+xml'
+      '.svg': 'image/svg+xml',
     };
 
     this.server = http.createServer((req, res) => {
       res.setHeader('Access-Control-Allow-Origin', req.headers.origin || WILDCARD);
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Otofy-Token');
 
       if (req.method === 'OPTIONS') {
         res.writeHead(204);
@@ -89,13 +339,23 @@ class ObsOverlayService {
         return;
       }
 
-      const host = req.headers.host || `localhost:${port}`;
+      const host = req.headers.host || `${HOST}:${port}`;
       const parsedUrl = new URL(req.url || '/', `http://${host}`);
       const pathname = parsedUrl.pathname;
 
+      if (pathname.startsWith('/api/sr/')) {
+        void this.handleSongRequestRoute(req, res, parsedUrl, pathname).catch((err) => {
+          sendJson(res, 500, {
+            ok: false,
+            reason: 'internal_error',
+            message: err?.message || 'Internal server error',
+          });
+        });
+        return;
+      }
+
       if (pathname === '/api/nowplaying') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(this.currentState));
+        sendJson(res, 200, this.currentState);
         return;
       }
 
@@ -103,10 +363,18 @@ class ObsOverlayService {
         res.writeHead(200, {
           'Content-Type': 'text/event-stream',
           'Cache-Control': 'no-cache',
-          'Connection': 'keep-alive'
+          Connection: 'keep-alive',
         });
 
         res.write('data: ' + JSON.stringify(this.currentState) + '\n\n');
+        res.write(
+          'event: sr_queue\ndata: ' +
+            JSON.stringify({
+              enabled: songRequestService.isEnabled(),
+              ...songRequestService.getQueueSnapshot(),
+            }) +
+            '\n\n'
+        );
         this.sseClients.add(res);
         this.notifyClientsChanged();
 
@@ -166,8 +434,18 @@ class ObsOverlayService {
         return;
       }
 
-      let relPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-      const filePath = path.join(this.staticDir, relPath);
+      const relPath =
+        pathname === '/'
+          ? 'index.html'
+          : pathname === '/dashboard'
+          ? 'dashboard.html'
+          : pathname.replace(/^\/+/, '');
+      const filePath = path.resolve(this.staticDir, relPath);
+      if (filePath !== this.staticDir && !filePath.startsWith(this.staticDir + path.sep)) {
+        res.writeHead(403, { 'Content-Type': 'text/plain' });
+        res.end('Forbidden');
+        return;
+      }
 
       fs.stat(filePath, (err, stats) => {
         if (err || !stats.isFile()) {
@@ -181,7 +459,7 @@ class ObsOverlayService {
 
         res.writeHead(200, {
           'Content-Type': contentType,
-          'Cache-Control': 'no-cache, no-store, must-revalidate'
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
         });
         fs.createReadStream(filePath).pipe(res);
       });
@@ -191,9 +469,44 @@ class ObsOverlayService {
       console.warn('[ObsOverlayService] Server error:', err?.message || err);
     });
 
-    this.server.listen(port, '0.0.0.0', () => {
-      console.log(`[ObsOverlayService] OBS Now Playing overlay listening at http://localhost:${port}`);
+    this.server.listen(port, HOST, () => {
+      console.log(`[ObsOverlayService] OBS & Song Request server listening at http://${HOST}:${port}`);
     });
+  }
+
+  private broadcastCurrentState(): void {
+    const sseMessage = 'data: ' + JSON.stringify(this.currentState) + '\n\n';
+    for (const client of this.sseClients) {
+      try {
+        client.write(sseMessage);
+      } catch {
+        if (this.sseClients.delete(client)) {
+          this.notifyClientsChanged();
+        }
+      }
+    }
+  }
+
+  public setTheme(theme: ObsOverlayTheme): void {
+    const normalized: ObsOverlayTheme = theme === 'adaptive' ? 'adaptive' : '1bit';
+    if (this.currentState.theme === normalized) return;
+    this.currentState = {
+      ...this.currentState,
+      theme: normalized,
+      updatedAt: Date.now(),
+    };
+    this.broadcastCurrentState();
+  }
+
+  public setPromoEnabled(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.currentState.promoEnabled === next) return;
+    this.currentState = {
+      ...this.currentState,
+      promoEnabled: next,
+      updatedAt: Date.now(),
+    };
+    this.broadcastCurrentState();
   }
 
   public updateState(payload: Partial<ObsTrackState> & { isPlaying?: boolean }): void {
@@ -206,10 +519,30 @@ class ObsOverlayService {
       currentSec: typeof payload.currentSec === 'number' ? payload.currentSec : this.currentState.currentSec,
       durationSec: typeof payload.durationSec === 'number' ? payload.durationSec : this.currentState.durationSec,
       artworkUrl: typeof payload.artworkUrl === 'string' ? payload.artworkUrl : this.currentState.artworkUrl,
-      updatedAt: Date.now()
+      requestedBy: typeof payload.requestedBy === 'string' ? payload.requestedBy : this.currentState.requestedBy,
+      theme:
+        payload.theme === '1bit' || payload.theme === 'adaptive'
+          ? payload.theme
+          : this.currentState.theme,
+      promoEnabled:
+        typeof payload.promoEnabled === 'boolean'
+          ? payload.promoEnabled
+          : this.currentState.promoEnabled,
+      updatedAt: Date.now(),
     };
 
-    const sseMessage = 'data: ' + JSON.stringify(this.currentState) + '\n\n';
+    this.broadcastCurrentState();
+  }
+
+  public broadcastSrQueue(
+    snapshot?: SongRequestQueueSnapshot & { enabled?: boolean }
+  ): void {
+    if (this.sseClients.size === 0) return;
+    const payload = snapshot || {
+      enabled: songRequestService.isEnabled(),
+      ...songRequestService.getQueueSnapshot(),
+    };
+    const sseMessage = 'event: sr_queue\ndata: ' + JSON.stringify(payload) + '\n\n';
     for (const client of this.sseClients) {
       try {
         client.write(sseMessage);

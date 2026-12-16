@@ -9,8 +9,10 @@ let lastNotifiedVisible = true;
 let lastNotifiedVisualActive = true;
 
 function syncPausedClass(visualActive: boolean) {
-  if (typeof document !== 'undefined' && document.documentElement) {
-    document.documentElement.classList.toggle('otofy-visuals-paused', !visualActive);
+  if (typeof document !== 'undefined') {
+    const sleep = !visualActive;
+    document.documentElement?.classList.toggle('otofy-visuals-paused', sleep);
+    document.body?.classList.toggle('visual-sleep', sleep);
   }
 }
 
@@ -52,6 +54,11 @@ function ensureInit() {
   if (typeof document !== 'undefined') {
     windowFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
     document.addEventListener('visibilitychange', notify);
+    if (!document.body) {
+      document.addEventListener('DOMContentLoaded', () => syncPausedClass(shouldAnimateVisuals()), {
+        once: true,
+      });
+    }
   }
 
   window.addEventListener('focus', () => {
@@ -99,6 +106,14 @@ export function isAppFocused(): boolean {
 export function shouldAnimateVisuals(): boolean {
   ensureInit();
   return !computeIsHidden() && (windowFocused || !pauseAnimationsOnBlur);
+}
+
+/**
+ * Returns true when the window is minimized/hidden OR blurred with pauseAnimationsOnBlur enabled.
+ * Reliable even when Chromium occlusion detection (CalculateNativeWinOcclusion) is disabled.
+ */
+export function isVisualSleep(): boolean {
+  return !shouldAnimateVisuals();
 }
 
 export function setPauseAnimationsOnBlurState(enabled: boolean): void {

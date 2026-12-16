@@ -51,6 +51,78 @@ export interface Track {
   externalUrl?: string;
   views?: number;
   playbackCount?: number;
+  isSongRequest?: boolean;
+  requestedBy?: string;
+  srRewardId?: string;
+  srRedemptionId?: string;
+}
+
+export type ObsOverlayTheme = '1bit' | 'adaptive';
+
+export interface SongRequestConfig {
+  enabled: boolean;
+  acceptingRequests: boolean;
+  apiToken: string;
+  maxDurationSec: number;
+  maxQueueSize: number;
+  maxPerUser: number;
+  allowDuplicates: boolean;
+  interruptWithCrossfade: boolean;
+  crossfadeDurationSec: number;
+  allowedSources: ('YT' | 'SC')[];
+  blacklistedKeywords: string[];
+  obsTheme: ObsOverlayTheme;
+  obsPromoEnabled: boolean;
+}
+
+export interface SongRequestQueueSnapshot {
+  nowPlaying: {
+    id: string;
+    sourceId?: string;
+    title: string;
+    artist: string;
+    durationSec: number;
+    isPlaying: boolean;
+    isSongRequest: boolean;
+    requestedBy?: string;
+    artworkUrl?: string;
+    srRewardId?: string;
+    srRedemptionId?: string;
+  } | null;
+  pendingRequests: Array<{
+    id: string;
+    sourceId?: string;
+    title: string;
+    artist: string;
+    durationSec: number;
+    requestedBy: string;
+    position: number;
+    artworkUrl?: string;
+    srRewardId?: string;
+    srRedemptionId?: string;
+  }>;
+  acceptingRequests?: boolean;
+}
+
+export type SongRequestControlAction =
+  | 'skip'
+  | 'pause'
+  | 'resume'
+  | 'clear'
+  | 'remove'
+  | 'play-now';
+
+export interface SongRequestControlPayload {
+  action: SongRequestControlAction;
+  trackId?: string;
+  crossfadeDurationSec?: number;
+}
+
+export interface SongRequestEnqueuePayload {
+  track: Track;
+  requestedBy: string;
+  interruptWithCrossfade: boolean;
+  crossfadeDurationSec: number;
 }
 
 export interface Playlist {
@@ -348,9 +420,24 @@ declare global {
       updateDiscordPresence?: (payload: any) => Promise<boolean>;
       clearDiscordPresence?: () => Promise<boolean>;
       setObsOverlayEnabled?: (enabled: boolean) => Promise<boolean>;
-      getObsOverlayStatus?: () => Promise<{ enabled: boolean; port: number; url: string; clientsCount?: number }>;
+      getObsOverlayStatus?: () => Promise<{
+        enabled: boolean;
+        port: number;
+        url: string;
+        clientsCount?: number;
+        theme?: ObsOverlayTheme;
+        promoEnabled?: boolean;
+      }>;
+      setObsTheme?: (theme: ObsOverlayTheme) => Promise<ObsOverlayTheme>;
+      setObsPromoEnabled?: (enabled: boolean) => Promise<boolean>;
       sendObsSpectrum?: (bars: number[]) => void;
       onObsClientsChanged?: (callback: (count: number) => void) => () => void;
+      getSongRequestConfig?: () => Promise<SongRequestConfig>;
+      updateSongRequestConfig?: (partial: Partial<SongRequestConfig>) => Promise<SongRequestConfig>;
+      regenerateSongRequestToken?: () => Promise<string>;
+      syncSongRequestQueueSnapshot?: (snapshot: SongRequestQueueSnapshot) => void;
+      onSongRequestEnqueue?: (callback: (payload: SongRequestEnqueuePayload) => void) => () => void;
+      onSongRequestControl?: (callback: (payload: SongRequestControlPayload) => void) => () => void;
       searchPlaylists?: (query: string, source?: SearchSourceFilter) => Promise<SearchPlaylistResult[]>;
       getPlaylistTracks?: (payload: { id: string; source: 'YT' | 'SC' }) => Promise<{
         title: string;
@@ -440,10 +527,12 @@ declare global {
       updateTaskbarState?: (state: {
         hasTrack: boolean;
         isPlaying: boolean;
+        isBuffering?: boolean;
         isLiked: boolean;
         title?: string;
         artist?: string;
       }) => void;
+      logPlaybackEvent?: (event: string, detail?: string) => void;
       onTaskbarAction?: (
         callback: (action: 'toggle-like' | 'prev' | 'play-pause' | 'next') => void
       ) => () => void;

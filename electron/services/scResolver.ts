@@ -249,14 +249,36 @@ export async function fetchSC(urlPath: string, params: Record<string, string | n
   return res;
 }
 
+export interface SCResolveFallbackContext {
+  title?: string;
+  artist?: string;
+  excludeIds?: string[];
+}
+
 export async function resolve(
   trackId: string,
   skipSnippetFallback = false,
-  forceRefresh = false
+  forceRefresh = false,
+  fallbackContext?: SCResolveFallbackContext
 ): Promise<SCResolveResult> {
   const cleanId = cleanScTrackId(trackId);
   if (!cleanId) {
     throw new Error(`Invalid SoundCloud trackId: ${trackId}`);
+  }
+
+  const excludeSet = new Set(
+    (fallbackContext?.excludeIds || []).map((id) => cleanScTrackId(id) || id).filter(Boolean)
+  );
+  if (excludeSet.has(cleanId) && fallbackContext?.title) {
+    const searchAlt = await resolveBySearch(
+      fallbackContext.title,
+      fallbackContext.artist,
+      fallbackContext.excludeIds
+    );
+    if (searchAlt && isValidPlayableUrl(searchAlt.url)) {
+      return searchAlt;
+    }
+    throw new Error(`No alternative SoundCloud stream found for excluded track: ${cleanId}`);
   }
 
   if (forceRefresh) {
@@ -361,16 +383,24 @@ export async function resolve(
     throw new Error(`No transcodings found for SoundCloud track: ${targetId}`);
   }
 
+  // Never feed encrypted/DRM transcodings (cbcs/ctrs/encrypted-hls) to hls.js -> triggers keyLoadError
+  const playableTranscodings = transcodings.filter((t) => {
+    const proto = String(t?.format?.protocol || '').toLowerCase();
+    const urlStr = String(t?.url || '').toLowerCase();
+    if (proto.includes('encrypted')) return false;
+    if (urlStr.includes('/cbcs/') || urlStr.includes('/ctrs/') || urlStr.includes('/preview/')) return false;
+    return Boolean(t?.url);
+  });
+
   // Sort transcodings: progressive first if available, then high-bitrate AAC HLS (aac_160k), then standard HLS
-  const sortedTranscodings = [...transcodings].sort((a, b) => {
+  const sortedTranscodings = [...playableTranscodings].sort((a, b) => {
     const scoreTranscoding = (t: any) => {
       let score = 0;
       if (t.format?.protocol === 'progressive') score += 10;
       if (t.preset === 'aac_160k' || t.format?.mime_type?.includes('mp4a.40.2')) score += 8;
       else if (t.preset === 'abr_sq' || t.format?.protocol === 'hls') score += 5;
       else if (t.preset === 'aac_96k') score += 3;
-      if (t.format?.protocol?.includes('encrypted') || t.url?.includes('/cbcs/') || t.url?.includes('/ctrs/')) score -= 20;
-      if (t.url?.includes('/preview/') || t.url?.includes('preview-media')) score -= 50;
+      if (t.url?.includes('preview-media')) score -= 50;
       return score;
     };
     return scoreTranscoding(b) - scoreTranscoding(a);
@@ -392,6 +422,21 @@ export async function resolve(
       const streamData: any = await streamRes.json();
       if (!isValidPlayableUrl(streamData?.url)) continue;
 
+      const resolvedUrl = streamData.url.trim();
+      // On forceRefresh retry, verify HLS manifests don't embed EXT-X-KEY (encrypted/unreachable key -> keyLoadError)
+      if (forceRefresh && (resolvedUrl.includes('.m3u8') || resolvedUrl.includes('/stream/hls'))) {
+        try {
+          const manifestRes = await fetch(resolvedUrl, { signal: AbortSignal.timeout(4000) });
+          if (!manifestRes.ok) continue;
+          const manifestText = await manifestRes.text();
+          if (manifestText.includes('#EXT-X-KEY')) {
+            continue;
+          }
+        } catch {
+          continue;
+        }
+      }
+
       const format =
         transcoding.preset?.includes('opus') || transcoding.format?.mime_type?.includes('opus')
           ? 'opus'
@@ -400,7 +445,7 @@ export async function resolve(
       const durationSec = Math.round((trackData.duration || transcoding.duration || 0) / 1000);
 
       const resolved: SCResolveResult = {
-        url: streamData.url.trim(),
+        url: resolvedUrl,
         format,
         duration: durationSec,
       };
@@ -415,8 +460,14 @@ export async function resolve(
   }
 
   // Last-resort recovery via search if all transcodings failed/blocked and fallback is allowed
-  if (!skipSnippetFallback && trackData?.title) {
-    const searchFallback = await resolveBySearch(trackData.title, trackData.user?.username);
+  if (!skipSnippetFallback && (trackData?.title || fallbackContext?.title)) {
+    const searchTitle = trackData?.title || fallbackContext?.title || '';
+    const searchArtist = trackData?.user?.username || fallbackContext?.artist;
+    const searchFallback = await resolveBySearch(
+      searchTitle,
+      searchArtist,
+      [...(fallbackContext?.excludeIds || []), cleanId, targetId]
+    );
     if (searchFallback && isValidPlayableUrl(searchFallback.url)) {
       cacheResolvedStream(cleanId, searchFallback);
       return searchFallback;
@@ -526,15 +577,21 @@ export async function search(query: string): Promise<SCSearchResult[]> {
   });
 }
 
-export async function resolveBySearch(title: string, artist?: string): Promise<SCResolveResult | null> {
+export async function resolveBySearch(
+  title: string,
+  artist?: string,
+  excludeIds: string[] = []
+): Promise<SCResolveResult | null> {
   try {
     const query = `${title || ''} ${artist || ''}`.trim();
     if (!query) return null;
+    const excludeSet = new Set(excludeIds.map((id) => cleanScTrackId(id) || id).filter(Boolean));
     const hits = await search(query);
     if (!hits.length) return null;
 
-    const validHits = hits.filter((h) => h.durationSec > 45);
-    const candidates = validHits.length > 0 ? validHits : hits;
+    const filteredHits = hits.filter((h) => !excludeSet.has(cleanScTrackId(h.sourceId) || h.id));
+    const validHits = filteredHits.filter((h) => h.durationSec > 45);
+    const candidates = validHits.length > 0 ? validHits : filteredHits;
 
     for (const cand of candidates.slice(0, 6)) {
       try {

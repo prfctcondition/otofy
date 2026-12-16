@@ -4,64 +4,118 @@
   <meta charset="UTF-8">
   <title>Otofy OBS Now Playing Overlay</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./style.css?v=4">
 </head>
-<body>
-  <div class="otofy-card" id="otofy-card">
-    <div class="card-inner">
-      <div class="dither-strip-50"></div>
-      
-      <div class="art-box">
-        <div class="art-frame">
-          <canvas id="art-canvas" class="art-canvas" width="74" height="74"></canvas>
+<body class="theme-1bit">
+  <div class="overlay-stage" id="overlay-stage">
+    <!-- Fixed-height borderless promo marquee slot above widget so showing/hiding never shifts the card -->
+    <div class="promo-slot" id="promo-bar" aria-hidden="true">
+      <div class="promo-track" id="promo-track">
+        <span class="promo-text">OTOFY &nbsp;·&nbsp; FUCK SUBSCRIPTIONS &nbsp;·&nbsp; github.com/prfctcondition/otofy</span>
+      </div>
+    </div>
+
+    <!-- Theme 1: Strict 1-Bit Pixel Widget -->
+    <div class="theme-layer theme-layer-1bit" id="theme-1bit">
+      <div class="otofy-card" id="otofy-card">
+        <div class="card-inner">
+          <div class="dither-strip-50"></div>
+
+          <div class="art-box">
+            <div class="art-frame">
+              <canvas id="art-canvas" class="art-canvas" width="74" height="74"></canvas>
+            </div>
+          </div>
+
+          <div class="meta-section">
+            <div class="tag-line">
+              <span class="cyber-tag" id="cyber-tag">NOW PLAYING // 再生中</span>
+              <div class="tag-right">
+                <span class="req-badge-1bit" id="req-badge-1bit" hidden></span>
+                <span class="status-badge" id="status-badge">STANDBY</span>
+              </div>
+            </div>
+
+            <div class="title-row" id="title-container">
+              <span class="track-title" id="track-title">STANDBY</span>
+            </div>
+
+            <div class="track-artist" id="track-artist">WAITING FOR AUDIO</div>
+
+            <div class="vis-row">
+              <span class="time-num" id="time-current">00:00</span>
+              <div class="eq-container" id="eq-container">
+                <div class="eq-bar"></div>
+                <div class="eq-bar"></div>
+                <div class="eq-bar"></div>
+                <div class="eq-bar"></div>
+                <div class="eq-bar"></div>
+                <div class="eq-bar"></div>
+                <div class="eq-bar"></div>
+                <div class="eq-bar"></div>
+                <div class="eq-bar"></div>
+                <div class="eq-bar"></div>
+                <div class="eq-bar"></div>
+                <div class="eq-bar"></div>
+                <div class="eq-bar"></div>
+                <div class="eq-bar"></div>
+                <div class="eq-bar"></div>
+                <div class="eq-bar"></div>
+                <div class="eq-bar"></div>
+                <div class="eq-bar"></div>
+              </div>
+              <span class="time-num" id="time-total">00:00</span>
+            </div>
+
+            <div class="progress-row">
+              <canvas id="progress-canvas" class="progress-canvas" width="310" height="7"></canvas>
+            </div>
+          </div>
         </div>
       </div>
+    </div>
 
-      <div class="meta-section">
-        <div class="tag-line">
-          <span class="cyber-tag" id="cyber-tag">NOW PLAYING // 再生中</span>
-          <span class="status-badge" id="status-badge">STANDBY</span>
-        </div>
-
-        <div class="title-row" id="title-container">
-          <span class="track-title" id="track-title">STANDBY</span>
-        </div>
-
-        <div class="track-artist" id="track-artist">WAITING FOR AUDIO</div>
-
-        <div class="vis-row">
-          <span class="time-num" id="time-current">00:00</span>
-          <div class="eq-container" id="eq-container">
-            <div class="eq-bar"></div>
-            <div class="eq-bar"></div>
-            <div class="eq-bar"></div>
-            <div class="eq-bar"></div>
-            <div class="eq-bar"></div>
-            <div class="eq-bar"></div>
-            <div class="eq-bar"></div>
-            <div class="eq-bar"></div>
-            <div class="eq-bar"></div>
-            <div class="eq-bar"></div>
-            <div class="eq-bar"></div>
-            <div class="eq-bar"></div>
-            <div class="eq-bar"></div>
-            <div class="eq-bar"></div>
-            <div class="eq-bar"></div>
-            <div class="eq-bar"></div>
-            <div class="eq-bar"></div>
-            <div class="eq-bar"></div>
+    <!-- Theme 2: Minimal Adaptive Card -->
+    <div class="theme-layer theme-layer-adaptive" id="theme-adaptive" hidden>
+      <div class="ad-card" id="adaptive-card">
+        <div class="ad-art-wrap" id="ad-art-wrap">
+          <img id="ad-art" class="ad-art" alt="Album Artwork" hidden />
+          <div class="ad-art-fallback" id="ad-art-fallback">
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 18V5l12-2v13"></path>
+              <circle cx="6" cy="18" r="3"></circle>
+              <circle cx="18" cy="16" r="3"></circle>
+            </svg>
           </div>
-          <span class="time-num" id="time-total">00:00</span>
         </div>
 
-        <div class="progress-row">
-          <canvas id="progress-canvas" class="progress-canvas" width="310" height="7"></canvas>
+        <div class="ad-divider"></div>
+
+        <div class="ad-meta">
+          <div class="ad-title-row">
+            <div class="ad-title-viewport" id="ad-title-viewport">
+              <span class="ad-title" id="ad-title">Standby</span>
+            </div>
+            <span class="ad-req-badge" id="ad-req-badge" hidden></span>
+          </div>
+
+          <div class="ad-artist" id="ad-artist">Waiting for audio</div>
+
+          <div class="ad-progress-area">
+            <div class="ad-time-row">
+              <span class="ad-time" id="ad-time-current">0:00</span>
+              <span class="ad-time" id="ad-time-total">0:00</span>
+            </div>
+            <div class="ad-progress-track" id="ad-progress-track">
+              <div class="ad-progress-fill" id="ad-progress-fill"></div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
   </div>
 
   <script src="./dither.js"></script>
-  <script src="./overlay.js?v=2"></script>
+  <script src="./overlay.js?v=4"></script>
 </body>
 </html>

@@ -323,6 +323,14 @@ button:active,
   animation-play-state: paused !important;
 }
 
+/* Zero-GPU Visual Sleep: freezes all CSS animations & transitions while minimized or unfocused */
+body.visual-sleep *,
+body.visual-sleep *::before,
+body.visual-sleep *::after {
+  animation-play-state: paused !important;
+  transition: none !important;
+}
+
 .sidebar-resizing #left-library-dock {
   transition: none !important;
 }

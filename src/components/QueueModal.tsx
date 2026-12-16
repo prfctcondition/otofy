@@ -268,9 +268,16 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
                 </div>
 
                 <div className="flex-1 min-w-0">
-                  <h4 className="text-sm font-bold text-[#142347] dark:text-white truncate">
-                    {currentPlaying.title}
-                  </h4>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <h4 className="text-sm font-bold text-[#142347] dark:text-white truncate">
+                      {currentPlaying.title}
+                    </h4>
+                    {currentPlaying.isSongRequest && currentPlaying.requestedBy && (
+                      <span className="shrink-0 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wide uppercase bg-[#142347] text-white dark:bg-white dark:text-black">
+                        REQ · @{currentPlaying.requestedBy}
+                      </span>
+                    )}
+                  </div>
                   <p className="text-xs text-slate-600 dark:text-white/70 truncate mt-0.5">
                     {currentPlaying.artist}
                   </p>
@@ -376,9 +383,16 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
                         </div>
 
                         <div className="flex-1 min-w-0">
-                          <p className="text-xs font-bold text-[#142347] dark:text-white truncate group-hover:text-black dark:group-hover:text-white transition-colors">
-                            {track.title}
-                          </p>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <p className="text-xs font-bold text-[#142347] dark:text-white truncate group-hover:text-black dark:group-hover:text-white transition-colors">
+                              {track.title}
+                            </p>
+                            {track.isSongRequest && track.requestedBy && (
+                              <span className="shrink-0 inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-bold tracking-wide uppercase bg-[#142347]/10 text-[#142347] dark:bg-white/15 dark:text-white border border-[#142347]/15 dark:border-white/20">
+                                REQ · @{track.requestedBy}
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] text-slate-500 dark:text-white/60 truncate mt-0.5">
                             {track.artist}
                           </p>

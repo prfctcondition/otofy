@@ -22,6 +22,7 @@ import cloudSyncService from './services/cloudSyncService.js';
 import updateService from './services/updateService.js';
 import discordRpc from './services/discordRpcService.js';
 import obsOverlayService from './services/obsOverlayService.js';
+import songRequestService, { SongRequestConfig, SongRequestQueueSnapshot } from './services/songRequestService.js';
 import { LRUCache } from './services/lruCache.js';
 import { getCachedCover, getCoverCacheStats, clearCoverCache } from './services/coverCacheService.js';
 import subgenreService from './services/subgenreService.js';
@@ -38,10 +39,49 @@ let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
 let powerSaveBlockerId: number | null = null;
+let powerSaveStopTimer: ReturnType<typeof setTimeout> | null = null;
+
+const PLAYBACK_LOG_MAX_BYTES = 100 * 1024;
+const PLAYBACK_LOG_TRIM_BYTES = 60 * 1024;
+
+function getPlaybackLogPath(): string {
+  return path.join(app.getPath('userData'), 'playback-debug.log');
+}
+
+function appendPlaybackLog(event: string, detail?: string): void {
+  try {
+    const logPath = getPlaybackLogPath();
+    const safeEvent = String(event || 'unknown').replace(/[\r\n]+/g, ' ').slice(0, 120);
+    const safeDetail = detail ? String(detail).replace(/[\r\n]+/g, ' ').slice(0, 400) : '';
+    const line = `[${new Date().toISOString()}] ${safeEvent}${safeDetail ? ` | ${safeDetail}` : ''}\n`;
+    fs.appendFileSync(logPath, line, 'utf8');
+    const stat = fs.statSync(logPath);
+    if (stat.size > PLAYBACK_LOG_MAX_BYTES) {
+      const fd = fs.openSync(logPath, 'r');
+      try {
+        const readStart = Math.max(0, stat.size - PLAYBACK_LOG_TRIM_BYTES);
+        const len = stat.size - readStart;
+        const buf = Buffer.allocUnsafe(len);
+        fs.readSync(fd, buf, 0, len, readStart);
+        let text = buf.toString('utf8');
+        const firstNewline = text.indexOf('\n');
+        if (firstNewline >= 0) {
+          text = text.slice(firstNewline + 1);
+        }
+        fs.writeFileSync(logPath, text, 'utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+  } catch {
+    // Non-critical diagnostic log
+  }
+}
 
 interface TaskbarPlaybackState {
   hasTrack: boolean;
   isPlaying: boolean;
+  isBuffering?: boolean;
   isLiked: boolean;
   title?: string;
   artist?: string;
@@ -53,17 +93,39 @@ let lastTaskbarState: TaskbarPlaybackState = {
   isLiked: false,
 };
 
-function updatePowerSaveBlocker(isPlaying: boolean): void {
+function updatePowerSaveBlocker(active: boolean, immediateStop = false): void {
   try {
-    if (isPlaying) {
+    if (active) {
+      if (powerSaveStopTimer) {
+        clearTimeout(powerSaveStopTimer);
+        powerSaveStopTimer = null;
+      }
       if (powerSaveBlockerId === null || !powerSaveBlocker.isStarted(powerSaveBlockerId)) {
         powerSaveBlockerId = powerSaveBlocker.start('prevent-app-suspension');
       }
     } else if (powerSaveBlockerId !== null) {
-      if (powerSaveBlocker.isStarted(powerSaveBlockerId)) {
-        powerSaveBlocker.stop(powerSaveBlockerId);
+      if (immediateStop) {
+        if (powerSaveStopTimer) {
+          clearTimeout(powerSaveStopTimer);
+          powerSaveStopTimer = null;
+        }
+        if (powerSaveBlocker.isStarted(powerSaveBlockerId)) {
+          powerSaveBlocker.stop(powerSaveBlockerId);
+        }
+        powerSaveBlockerId = null;
+      } else if (!powerSaveStopTimer) {
+        powerSaveStopTimer = setTimeout(() => {
+          powerSaveStopTimer = null;
+          try {
+            if (powerSaveBlockerId !== null) {
+              if (powerSaveBlocker.isStarted(powerSaveBlockerId)) {
+                powerSaveBlocker.stop(powerSaveBlockerId);
+              }
+              powerSaveBlockerId = null;
+            }
+          } catch {}
+        }, 15000);
       }
-      powerSaveBlockerId = null;
     }
   } catch (err) {
     console.warn('[PowerSaveBlocker] Update failed:', err);
@@ -233,7 +295,7 @@ function sendTaskbarAction(
 
 function applyTaskbarState(state: TaskbarPlaybackState): void {
   lastTaskbarState = state;
-  updatePowerSaveBlocker(state.isPlaying);
+  updatePowerSaveBlocker(Boolean(state.isPlaying || state.isBuffering));
 
   if (!mainWindow || mainWindow.isDestroyed()) return;
 
@@ -363,11 +425,24 @@ if (initialConfig.hardwareAcceleration === false) {
   app.disableHardwareAcceleration();
 }
 
-// Prevent black screen during Discord/OBS window streaming
-app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+// Protect background audio pipelines & timers under Exclusive Fullscreen games while keeping visual sleep strict
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch(
+  'disable-features',
+  'CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,UseEcoQoSForBackgroundProcess'
+);
 
 // Enable native Windows System Media Transport Controls (SMTC) & hardware media keys
 app.commandLine.appendSwitch('enable-features', 'HardwareMediaKeyHandling,MediaSessionService');
+
+app.on('child-process-gone', (_event, details) => {
+  appendPlaybackLog(
+    'child-process-gone',
+    `type=${details.type} reason=${details.reason} exitCode=${details.exitCode} name=${details.name || ''}`
+  );
+});
 
 // Register custom protocol for local audio streaming with Range support & Web Audio API graph
 protocol.registerSchemesAsPrivileged([
@@ -572,6 +647,10 @@ function createWindow() {
     }
   });
 
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    appendPlaybackLog('render-process-gone', `reason=${details.reason} exitCode=${details.exitCode}`);
+  });
+
   mainWindow.on('close', (event) => {
     if (!isQuitting && closeToTray) {
       event.preventDefault();
@@ -632,7 +711,11 @@ ipcMain.handle(
       return await ytResolver.resolve(trackId, title, artist, undefined, excludeIds, durationSec, Boolean(forceRefresh));
     }
     if (normalizedSource === 'SC' || source?.toLowerCase() === 'soundcloud') {
-      return await scResolver.resolve(trackId, false, Boolean(forceRefresh));
+      return await scResolver.resolve(trackId, false, Boolean(forceRefresh), {
+        title,
+        artist,
+        excludeIds,
+      });
     }
     throw new Error(`Unsupported music source: ${source}`);
   }
@@ -655,6 +738,12 @@ ipcMain.handle(
 ipcMain.on('taskbar:update-state', (_event, state: TaskbarPlaybackState) => {
   if (state && typeof state === 'object') {
     applyTaskbarState(state);
+  }
+});
+
+ipcMain.on('playback:log', (_event, payload: { event?: string; detail?: string }) => {
+  if (payload && typeof payload.event === 'string') {
+    appendPlaybackLog(payload.event, payload.detail);
   }
 });
 
@@ -695,22 +784,65 @@ ipcMain.on('obs:spectrum', (_event, bars: number[]) => {
   obsOverlayService.broadcastSpectrum(bars);
 });
 
-ipcMain.handle('obs:set-enabled', async (_event, { enabled }: { enabled: boolean }) => {
-  if (enabled) {
+let obsOverlayEnabledPref = true;
+
+function syncLocalServerLifecycle(): void {
+  const srCfg = songRequestService.getConfig();
+  obsOverlayService.setTheme(srCfg.obsTheme);
+  obsOverlayService.setPromoEnabled(srCfg.obsPromoEnabled);
+  if (obsOverlayEnabledPref || srCfg.enabled) {
     obsOverlayService.start();
   } else {
     obsOverlayService.stop();
   }
+}
+
+ipcMain.handle('obs:set-enabled', async (_event, { enabled }: { enabled: boolean }) => {
+  obsOverlayEnabledPref = Boolean(enabled);
+  syncLocalServerLifecycle();
   return true;
 });
 
+ipcMain.handle('obs:set-theme', async (_event, { theme }: { theme: '1bit' | 'adaptive' }) => {
+  const updated = songRequestService.updateConfig({ obsTheme: theme });
+  syncLocalServerLifecycle();
+  return updated.obsTheme;
+});
+
+ipcMain.handle('obs:set-promo-enabled', async (_event, { enabled }: { enabled: boolean }) => {
+  const updated = songRequestService.updateConfig({ obsPromoEnabled: Boolean(enabled) });
+  syncLocalServerLifecycle();
+  return updated.obsPromoEnabled;
+});
+
 ipcMain.handle('obs:get-status', async () => {
+  const srCfg = songRequestService.getConfig();
   return {
     enabled: obsOverlayService.isRunning(),
     port: 19847,
-    url: 'http://localhost:19847',
+    url: 'http://127.0.0.1:19847',
     clientsCount: obsOverlayService.getClientsCount(),
+    theme: srCfg.obsTheme,
+    promoEnabled: srCfg.obsPromoEnabled,
   };
+});
+
+ipcMain.handle('sr:get-config', async () => {
+  return songRequestService.getConfig();
+});
+
+ipcMain.handle('sr:update-config', async (_event, partial: Partial<SongRequestConfig>) => {
+  const updated = songRequestService.updateConfig(partial || {});
+  syncLocalServerLifecycle();
+  return updated;
+});
+
+ipcMain.handle('sr:regenerate-token', async () => {
+  return songRequestService.regenerateToken();
+});
+
+ipcMain.on('sr:sync-queue-snapshot', (_event, snapshot: SongRequestQueueSnapshot) => {
+  songRequestService.updateQueueSnapshot(snapshot);
 });
 
 ipcMain.handle('music:get-playlist-tracks', async (_event, { id, source }: { id: string; source: 'YT' | 'SC' }) => {
@@ -1855,7 +1987,22 @@ app.whenReady().then(() => {
       mainWindow.webContents.send('obs:clients-changed', count);
     }
   });
-  obsOverlayService.start();
+  songRequestService.setCallbacks({
+    onEnqueue: (payload) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return false;
+      mainWindow.webContents.send('sr:enqueue', payload);
+      return true;
+    },
+    onControl: (payload) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return false;
+      mainWindow.webContents.send('sr:control', payload);
+      return true;
+    },
+    onQueueChanged: (snapshot) => {
+      obsOverlayService.broadcastSrQueue(snapshot);
+    },
+  });
+  syncLocalServerLifecycle();
 
   if (closeToTray) {
     createTray();
@@ -1895,7 +2042,7 @@ app.on('before-quit', () => {
 });
 
 app.on('will-quit', () => {
-  updatePowerSaveBlocker(false);
+  updatePowerSaveBlocker(false, true);
   obsOverlayService.stop();
   discordRpc.destroy();
 });

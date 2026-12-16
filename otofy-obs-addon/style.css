@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=DotGothic16&family=Press+Start+2P&family=Silkscreen:wght@400;700&family=VT323&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=DotGothic16&family=Inter:wght@400;500;600;700&family=Press+Start+2P&family=Silkscreen:wght@400;700&family=VT323&display=swap');
 
 html, body {
   margin: 0;
@@ -6,12 +6,6 @@ html, body {
   background-color: transparent;
   color: #FFFFFF;
   overflow: hidden;
-  image-rendering: pixelated;
-  image-rendering: crisp-edges;
-  -webkit-font-smoothing: none;
-  -moz-osx-font-smoothing: grayscale;
-  font-smooth: never;
-  text-rendering: geometricPrecision;
   user-select: none;
 }
 
@@ -21,6 +15,140 @@ body {
   box-sizing: border-box;
 }
 
+/* Circular View Transition setup (identical GPU clipPath behavior to themeStore.ts) */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+html.vt-reverse::view-transition-old(root) {
+  z-index: 9999;
+}
+
+html.vt-reverse::view-transition-new(root) {
+  z-index: 1;
+}
+
+body.track-transitioning,
+body.track-transitioning *,
+body.track-transitioning *::before,
+body.track-transitioning *::after {
+  transition: none !important;
+}
+
+/* Theme root rendering preferences */
+body.theme-1bit {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  -webkit-font-smoothing: none;
+  -moz-osx-font-smoothing: grayscale;
+  font-smooth: never;
+  text-rendering: geometricPrecision;
+}
+
+body.theme-adaptive {
+  image-rendering: auto;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.overlay-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 464px;
+}
+
+body.overlay-hidden .overlay-stage {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* Fixed-height frameless promo marquee slot above widget so showing/hiding never shifts the card */
+.promo-slot {
+  height: 22px;
+  margin-bottom: 6px;
+  width: 460px;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  overflow: hidden;
+  pointer-events: none;
+  background: transparent;
+  border: none;
+  mask-image: linear-gradient(to right, transparent 0%, black 14%, black 86%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, black 14%, black 86%, transparent 100%);
+}
+
+.promo-track {
+  display: inline-block;
+  white-space: nowrap;
+  padding-left: 100%;
+  opacity: 0;
+  will-change: transform, opacity;
+  transition: opacity 220ms ease;
+}
+
+.promo-slot.promo-visible .promo-track {
+  opacity: 1;
+  animation: promo-marquee-pass 15s linear 1 forwards;
+}
+
+@keyframes promo-marquee-pass {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-100%);
+  }
+}
+
+.promo-text {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+/* Promo typography for 1-Bit theme */
+body.theme-1bit .promo-text {
+  font-family: 'Silkscreen', monospace;
+  font-size: 10px;
+  line-height: 14px;
+  letter-spacing: 0.5px;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 1px 0 #000000, 0 0 6px rgba(0, 0, 0, 0.9);
+}
+
+/* Promo typography for Minimal Adaptive theme */
+body.theme-adaptive .promo-text {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 15px;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.88);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.88), 0 0 10px rgba(0, 0, 0, 0.55);
+}
+
+.theme-layer[hidden] {
+  display: none !important;
+}
+
+/* =========================================================
+   THEME 1: 1-BIT PIXEL CYBER WIDGET
+   ========================================================= */
 .otofy-card {
   position: relative;
   width: 440px;
@@ -134,9 +262,18 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   height: 12px;
   line-height: 12px;
   flex-shrink: 0;
+}
+
+.tag-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex-shrink: 1;
 }
 
 .cyber-tag {
@@ -146,6 +283,26 @@ body {
   color: #FFFFFF;
   letter-spacing: 1px;
   white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.req-badge-1bit {
+  font-family: 'Silkscreen', monospace;
+  font-size: 8px;
+  line-height: 10px;
+  padding: 0 4px;
+  border: 1px solid #FFFFFF;
+  background-color: #000000;
+  color: #FFFFFF;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 120px;
+  text-transform: uppercase;
+}
+
+.req-badge-1bit[hidden] {
+  display: none !important;
 }
 
 .status-badge {
@@ -156,6 +313,7 @@ body {
   background-color: #FFFFFF;
   color: #000000;
   font-weight: bold;
+  flex-shrink: 0;
 }
 
 .title-row {
@@ -256,4 +414,198 @@ body {
   50% { transform: translateX(calc(-100% + 200px)); }
   90% { transform: translateX(0); }
   100% { transform: translateX(0); }
+}
+
+/* =========================================================
+   THEME 2: MINIMAL ADAPTIVE CARD
+   ========================================================= */
+.ad-card {
+  --ad-accent: #E2E8F0;
+  --ad-bg-start: rgb(18, 22, 30);
+  --ad-bg-end: rgb(8, 10, 12);
+  --ad-border: rgba(255, 255, 255, 0.14);
+  --ad-divider: rgba(255, 255, 255, 0.35);
+
+  position: relative;
+  width: 460px;
+  height: 102px;
+  border-radius: 14px;
+  background-color: var(--ad-bg-end, rgb(8, 10, 12));
+  background: linear-gradient(115deg, var(--ad-bg-start) 0%, var(--ad-bg-end) 100%);
+  border: 1px solid var(--ad-border);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  padding: 15px 18px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  overflow: hidden;
+  transition: opacity 220ms ease;
+}
+
+.ad-card.ad-fallback-fade {
+  animation: ad-soft-fade 280ms ease;
+}
+
+@keyframes ad-soft-fade {
+  0% { opacity: 0.72; }
+  100% { opacity: 1; }
+}
+
+.ad-art-wrap {
+  width: 68px;
+  height: 68px;
+  border-radius: 9px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ad-art {
+  width: 68px;
+  height: 68px;
+  object-fit: cover;
+  display: block;
+}
+
+.ad-art[hidden] {
+  display: none;
+}
+
+.ad-art-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.ad-art-fallback[hidden] {
+  display: none;
+}
+
+.ad-divider {
+  width: 1.5px;
+  height: 54px;
+  background: var(--ad-divider);
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.ad-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.ad-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ad-title-viewport {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.ad-title {
+  display: inline-block;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 23px;
+  letter-spacing: -0.015em;
+  color: var(--ad-accent);
+  white-space: nowrap;
+}
+
+.ad-title.ad-marquee-active {
+  animation: ad-marquee 12s ease-in-out infinite;
+}
+
+@keyframes ad-marquee {
+  0%, 15% { transform: translateX(0); }
+  45%, 60% { transform: translateX(var(--ad-marquee-shift, -60px)); }
+  90%, 100% { transform: translateX(0); }
+}
+
+.ad-req-badge {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--ad-accent);
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ad-req-badge[hidden] {
+  display: none !important;
+}
+
+.ad-artist {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 17px;
+  color: rgba(255, 255, 255, 0.72);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ad-progress-area {
+  margin-top: 9px;
+  width: 100%;
+}
+
+.ad-time-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 5px;
+}
+
+.ad-time {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 13px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.60);
+}
+
+.ad-progress-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+
+.ad-progress-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ad-accent);
+  transform: scaleX(0);
+  transform-origin: left center;
+  will-change: transform;
 }

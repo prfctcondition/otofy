@@ -17,6 +17,9 @@ let currentState = {
   currentSec: 0,
   durationSec: 0,
   artworkUrl: '',
+  requestedBy: '',
+  theme: '1bit',
+  promoEnabled: true,
   updatedAt: Date.now()
 };
 

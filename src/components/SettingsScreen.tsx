@@ -27,6 +27,10 @@ import {
   Upload,
   Download,
   Copy,
+  Eye,
+  EyeOff,
+  Terminal,
+  Code,
 } from 'lucide-react';
 import { useSettingsStore, StreamingQuality, AutoLaunchMode } from '../store/settingsStore';
 import { usePlayerStore } from '../store/playerStore';
@@ -36,7 +40,8 @@ import useToastStore from '../store/toastStore';
 import { useTranslation } from '../i18n';
 import { invalidateWaveCache } from '../services/waveService';
 import { exportOtofyBackup, downloadOtofyBackup } from '../services/backupService';
-import type { UpdateCheckResult } from '../types';
+import { buildStreamerbotSongRequestScript, buildStreamerbotRefundScript } from '../utils/streamerbotScript';
+import type { ObsOverlayTheme, SongRequestConfig, UpdateCheckResult } from '../types';
 
 interface AudioDeviceOption {
   deviceId: string;
@@ -66,10 +71,124 @@ export const SettingsScreen: React.FC = () => {
   const [isExportingBackup, setIsExportingBackup] = useState<boolean>(false);
   const [copiedObsUrl, setCopiedObsUrl] = useState<boolean>(false);
 
+  const [srConfig, setSrConfig] = useState<SongRequestConfig | null>(null);
+  const [showSrToken, setShowSrToken] = useState<boolean>(false);
+  const [copiedSrToken, setCopiedSrToken] = useState<boolean>(false);
+  const [copiedSrEndpoint, setCopiedSrEndpoint] = useState<boolean>(false);
+  const [copiedSrScript, setCopiedSrScript] = useState<boolean>(false);
+  const [copiedObsDockUrl, setCopiedObsDockUrl] = useState<boolean>(false);
+  const [copiedRefundScript, setCopiedRefundScript] = useState<boolean>(false);
+  const [isRegeneratingToken, setIsRegeneratingToken] = useState<boolean>(false);
+  const [blacklistInput, setBlacklistInput] = useState<string>('');
+
   const handleCopyObsUrl = () => {
-    navigator.clipboard.writeText('http://localhost:19847');
+    navigator.clipboard.writeText('http://127.0.0.1:19847');
     setCopiedObsUrl(true);
     setTimeout(() => setCopiedObsUrl(false), 2000);
+  };
+
+  const updateSrConfig = async (partial: Partial<SongRequestConfig>) => {
+    setSrConfig((prev) => (prev ? { ...prev, ...partial } : prev));
+    if (window.electronAPI?.updateSongRequestConfig) {
+      try {
+        const updated = await window.electronAPI.updateSongRequestConfig(partial);
+        if (updated) {
+          setSrConfig(updated);
+        }
+      } catch (err) {
+        console.warn('Failed to update song request config:', err);
+      }
+    }
+  };
+
+  const handleRegenerateSrToken = async () => {
+    if (!window.electronAPI?.regenerateSongRequestToken || isRegeneratingToken) return;
+    setIsRegeneratingToken(true);
+    try {
+      const nextToken = await window.electronAPI.regenerateSongRequestToken();
+      if (nextToken) {
+        setSrConfig((prev) => (prev ? { ...prev, apiToken: nextToken } : prev));
+        useToastStore.getState().success(
+          'API Token Regenerated',
+          'Update your Streamer.bot C# action with the new token or copy the script again.'
+        );
+      }
+    } catch (err: any) {
+      useToastStore.getState().error('Error', err?.message || 'Failed to regenerate API token.');
+    } finally {
+      setIsRegeneratingToken(false);
+    }
+  };
+
+  const handleCopySrEndpoint = () => {
+    navigator.clipboard.writeText('http://127.0.0.1:19847/api/sr/request');
+    setCopiedSrEndpoint(true);
+    setTimeout(() => setCopiedSrEndpoint(false), 2000);
+  };
+
+  const handleCopySrToken = () => {
+    if (!srConfig?.apiToken) return;
+    navigator.clipboard.writeText(srConfig.apiToken);
+    setCopiedSrToken(true);
+    setTimeout(() => setCopiedSrToken(false), 2000);
+  };
+
+  const handleCopyStreamerbotScript = () => {
+    const script = buildStreamerbotSongRequestScript(
+      srConfig?.apiToken || '',
+      language === 'ru' ? 'ru' : 'en'
+    );
+    navigator.clipboard.writeText(script);
+    setCopiedSrScript(true);
+    useToastStore.getState().success(
+      'Streamer.bot C# Script Copied',
+      'Paste it into Core -> C# -> Execute C# Code in Streamer.bot (your API token is pre-filled).'
+    );
+    setTimeout(() => setCopiedSrScript(false), 2500);
+  };
+
+  const handleCopyObsDockUrl = () => {
+    const tokenPart = srConfig?.apiToken ? `?token=${encodeURIComponent(srConfig.apiToken)}` : '';
+    const dockUrl = `http://127.0.0.1:19847/dashboard${tokenPart}`;
+    navigator.clipboard.writeText(dockUrl);
+    setCopiedObsDockUrl(true);
+    useToastStore.getState().success(
+      language === 'ru' ? 'Ссылка OBS Dock скопирована' : 'OBS Queue Dock URL Copied',
+      language === 'ru'
+        ? 'Вставьте её в OBS -> Docks -> Custom Browser Docks.'
+        : 'Paste it into OBS -> Docks -> Custom Browser Docks.'
+    );
+    setTimeout(() => setCopiedObsDockUrl(false), 2500);
+  };
+
+  const handleCopyRefundScript = () => {
+    const script = buildStreamerbotRefundScript(language === 'ru' ? 'ru' : 'en');
+    navigator.clipboard.writeText(script);
+    setCopiedRefundScript(true);
+    useToastStore.getState().success(
+      language === 'ru' ? 'C# скрипт возврата скопирован' : 'Refund Action C# Script Copied',
+      language === 'ru'
+        ? 'Создайте в Streamer.bot Action "Otofy Refund" и вставьте этот код.'
+        : 'Create an Action named "Otofy Refund" in Streamer.bot and paste this code.'
+    );
+    setTimeout(() => setCopiedRefundScript(false), 2500);
+  };
+
+  const handleToggleAllowedSource = (source: 'YT' | 'SC') => {
+    if (!srConfig) return;
+    const current = srConfig.allowedSources || ['YT', 'SC'];
+    const exists = current.includes(source);
+    if (exists && current.length <= 1) return;
+    const next = exists ? current.filter((s) => s !== source) : [...current, source];
+    void updateSrConfig({ allowedSources: next });
+  };
+
+  const commitBlacklistKeywords = () => {
+    const parsed = blacklistInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    void updateSrConfig({ blacklistedKeywords: parsed });
   };
 
   // Fetch cache size and audio output devices
@@ -112,6 +231,16 @@ export const SettingsScreen: React.FC = () => {
     if (window.electronAPI?.getAppVersion) {
       window.electronAPI.getAppVersion().then((ver) => {
         if (ver) setAppVersion(ver);
+      }).catch(() => {});
+    }
+
+    // 4. Song Request & OBS Overlay config via Electron IPC
+    if (window.electronAPI?.getSongRequestConfig) {
+      window.electronAPI.getSongRequestConfig().then((cfg) => {
+        if (cfg) {
+          setSrConfig(cfg);
+          setBlacklistInput((cfg.blacklistedKeywords || []).join(', '));
+        }
       }).catch(() => {});
     }
   }, [t.settings?.playback?.defaultDevice]);
@@ -748,55 +877,518 @@ export const SettingsScreen: React.FC = () => {
               </div>
 
               {settings.obsOverlayEnabled !== false && (
-                <div className="bg-black/[0.03] dark:bg-white/[0.04] border border-black/5 dark:border-white/10 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-pulse flex-shrink-0" />
-                    <code className="text-xs font-mono bg-black/5 dark:bg-white/10 px-2 py-1 rounded text-neutral-800 dark:text-neutral-200 select-all">
-                      http://localhost:19847
-                    </code>
-                    <span className="text-[11px] text-[#64748B] dark:text-white/50 hidden md:inline truncate">
-                      {t.settings?.playback?.obsOverlayHelp || 'In OBS, add a "Browser" source (460 × 120).'}
-                    </span>
+                <div className="space-y-3">
+                  <div className="bg-black/[0.03] dark:bg-white/[0.04] border border-black/5 dark:border-white/10 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-pulse flex-shrink-0" />
+                      <code className="text-xs font-mono bg-black/5 dark:bg-white/10 px-2 py-1 rounded text-neutral-800 dark:text-neutral-200 select-all">
+                        http://127.0.0.1:19847
+                      </code>
+                      <span className="text-[11px] text-[#64748B] dark:text-white/50 hidden md:inline truncate">
+                        In OBS, add a &quot;Browser&quot; source (480 × 150).
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleCopyObsUrl}
+                        className="flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-white/10 hover:bg-black/5 dark:hover:bg-white/15 border border-black/10 dark:border-white/15 rounded-lg text-xs font-medium transition-colors shadow-xs cursor-pointer"
+                      >
+                        {copiedObsUrl ? (
+                          <>
+                            <Check size={14} className="text-emerald-500" />
+                            <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                              {t.settings?.playback?.obsOverlayCopied || 'Copied!'}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={14} />
+                            <span>{t.settings?.playback?.obsOverlayCopyUrl || 'Copy URL'}</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.electronAPI?.openExternal) {
+                            window.electronAPI.openExternal('http://127.0.0.1:19847');
+                          } else {
+                            window.open('http://127.0.0.1:19847', '_blank');
+                          }
+                        }}
+                        className="p-1.5 text-[#64748B] dark:text-white/60 hover:text-black dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 rounded-lg transition-colors cursor-pointer"
+                        title="Open in browser"
+                      >
+                        <ExternalLink size={15} />
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="flex items-center gap-2 flex-shrink-0">
-                    <button
-                      type="button"
-                      onClick={handleCopyObsUrl}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-white/10 hover:bg-black/5 dark:hover:bg-white/15 border border-black/10 dark:border-white/15 rounded-lg text-xs font-medium transition-colors shadow-xs"
-                    >
-                      {copiedObsUrl ? (
-                        <>
-                          <Check size={14} className="text-emerald-500" />
-                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                            {t.settings?.playback?.obsOverlayCopied || 'Copied!'}
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy size={14} />
-                          <span>{t.settings?.playback?.obsOverlayCopyUrl || 'Copy URL'}</span>
-                        </>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (window.electronAPI?.openExternal) {
-                          window.electronAPI.openExternal('http://localhost:19847');
-                        } else {
-                          window.open('http://localhost:19847', '_blank');
-                        }
-                      }}
-                      className="p-1.5 text-[#64748B] dark:text-white/60 hover:text-black dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 rounded-lg transition-colors"
-                      title="Open in browser"
-                    >
-                      <ExternalLink size={15} />
-                    </button>
+                  <div className="flex items-center justify-between gap-4 pt-1">
+                    <div>
+                      <span className="text-xs font-semibold block">Overlay Theme</span>
+                      <p className="text-[11px] text-[#64748B] dark:text-white/60 mt-0.5">
+                        Switch live between retro 1-bit pixel art and minimal adaptive cover-tinted card (480 × 150).
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 bg-black/5 dark:bg-white/10 p-1 rounded-xl shrink-0">
+                      {([
+                        { id: '1bit', label: '1-Bit Pixel' },
+                        { id: 'adaptive', label: 'Minimal Adaptive' },
+                      ] as Array<{ id: ObsOverlayTheme; label: string }>).map((opt) => {
+                        const active = (srConfig?.obsTheme || '1bit') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => void updateSrConfig({ obsTheme: opt.id })}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                              active
+                                ? 'bg-white text-[#142347] dark:bg-white dark:text-black shadow-xs'
+                                : 'text-slate-600 dark:text-white/60 hover:text-black dark:hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               )}
+            </div>
+          </div>
+        </section>
+
+        <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
+          <div className="flex items-center justify-between gap-3 mb-4">
+            <div className="flex items-center gap-2.5">
+              <Terminal size={18} className="text-[#142347] dark:text-white" />
+              <h2 className="text-base font-bold">Streamer.bot Song Requests</h2>
+            </div>
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                srConfig?.enabled
+                  ? 'bg-[#142347] text-white border-[#142347] dark:bg-white dark:text-black dark:border-white'
+                  : 'bg-black/5 text-[#64748B] border-black/10 dark:bg-white/10 dark:text-white/60 dark:border-white/10'
+              }`}
+            >
+              {srConfig?.enabled ? 'Enabled' : 'Disabled'}
+            </span>
+          </div>
+
+          <div className="space-y-4 divide-y divide-black/5 dark:divide-white/10">
+            <div className="flex items-center justify-between gap-4 pt-1">
+              <div className="max-w-xl">
+                <span className="text-sm font-semibold block">Enable Song Requests API</span>
+                <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
+                  Accept Twitch Channel Point redemptions and !sr chat requests from Streamer.bot on localhost.
+                </p>
+              </div>
+              <button
+                type="button"
+                id="toggle-sr-enabled-btn"
+                onClick={() => void updateSrConfig({ enabled: !srConfig?.enabled })}
+                className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer shrink-0 ${
+                  srConfig?.enabled ? 'bg-[#142347] dark:bg-white' : 'bg-slate-300 dark:bg-white/20'
+                }`}
+              >
+                <div
+                  className={`w-5 h-5 rounded-full transition-transform transform shadow-sm ${
+                    srConfig?.enabled ? 'translate-x-6 bg-white dark:bg-black' : 'translate-x-0.5 bg-white dark:bg-zinc-300'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="pt-4 space-y-3">
+              <div className="bg-black/[0.03] dark:bg-white/[0.04] border border-black/5 dark:border-white/10 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B] dark:text-white/50 shrink-0">
+                    Endpoint
+                  </span>
+                  <code className="text-xs font-mono bg-black/5 dark:bg-white/10 px-2 py-1 rounded text-[#142347] dark:text-white truncate select-all">
+                    http://127.0.0.1:19847/api/sr/request
+                  </code>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopySrEndpoint}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-white/10 hover:bg-black/5 dark:hover:bg-white/15 border border-black/10 dark:border-white/15 rounded-lg text-xs font-medium transition-colors shadow-xs shrink-0 cursor-pointer"
+                >
+                  {copiedSrEndpoint ? (
+                    <>
+                      <Check size={14} className="text-emerald-500" />
+                      <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Copied!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy size={14} />
+                      <span>Copy Endpoint</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <span className="text-sm font-semibold block">Local API Token (X-Otofy-Token)</span>
+                  <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
+                    Required header for Streamer.bot requests so other local tools cannot queue tracks unauthenticated.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <input
+                    type={showSrToken ? 'text' : 'password'}
+                    readOnly
+                    value={srConfig?.apiToken || ''}
+                    className="w-44 bg-white/80 dark:bg-[#181820] border border-black/10 dark:border-white/15 rounded-xl px-3 py-1.5 text-xs font-mono focus:outline-none select-all"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowSrToken((prev) => !prev)}
+                    className="p-2 rounded-xl bg-black/5 dark:bg-white/10 hover:bg-black/10 dark:hover:bg-white/15 transition-colors cursor-pointer"
+                    title={showSrToken ? 'Hide token' : 'Show token'}
+                  >
+                    {showSrToken ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopySrToken}
+                    className="px-2.5 py-1.5 rounded-xl bg-black/5 dark:bg-white/10 hover:bg-black/10 dark:hover:bg-white/15 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                  >
+                    {copiedSrToken ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
+                    <span>{copiedSrToken ? 'Copied' : 'Copy'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRegenerateSrToken}
+                    disabled={isRegeneratingToken}
+                    className="px-2.5 py-1.5 rounded-xl bg-black/5 dark:bg-white/10 hover:bg-black/10 dark:hover:bg-white/15 text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                    title="Generate new token"
+                  >
+                    <RefreshCw size={13} className={isRegeneratingToken ? 'animate-spin' : ''} />
+                    <span>Regenerate</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <label className="block bg-black/[0.02] dark:bg-white/[0.03] border border-black/5 dark:border-white/10 rounded-xl p-3">
+                <span className="text-xs font-semibold block">Max Duration (min)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={60}
+                  value={Math.max(1, Math.round((srConfig?.maxDurationSec ?? 420) / 60))}
+                  onChange={(e) => {
+                    const mins = Math.max(1, Math.min(60, Number(e.target.value) || 7));
+                    void updateSrConfig({ maxDurationSec: mins * 60 });
+                  }}
+                  className="mt-1.5 w-full bg-white/80 dark:bg-[#181820] border border-black/10 dark:border-white/15 rounded-lg px-2.5 py-1.5 text-xs font-semibold focus:outline-none"
+                />
+              </label>
+
+              <label className="block bg-black/[0.02] dark:bg-white/[0.03] border border-black/5 dark:border-white/10 rounded-xl p-3">
+                <span className="text-xs font-semibold block">Max Queue Size</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={srConfig?.maxQueueSize ?? 20}
+                  onChange={(e) => {
+                    const size = Math.max(1, Math.min(100, Number(e.target.value) || 20));
+                    void updateSrConfig({ maxQueueSize: size });
+                  }}
+                  className="mt-1.5 w-full bg-white/80 dark:bg-[#181820] border border-black/10 dark:border-white/15 rounded-lg px-2.5 py-1.5 text-xs font-semibold focus:outline-none"
+                />
+              </label>
+
+              <label className="block bg-black/[0.02] dark:bg-white/[0.03] border border-black/5 dark:border-white/10 rounded-xl p-3">
+                <span className="text-xs font-semibold block">Max per Viewer</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={srConfig?.maxPerUser ?? 2}
+                  onChange={(e) => {
+                    const count = Math.max(1, Math.min(20, Number(e.target.value) || 2));
+                    void updateSrConfig({ maxPerUser: count });
+                  }}
+                  className="mt-1.5 w-full bg-white/80 dark:bg-[#181820] border border-black/10 dark:border-white/15 rounded-lg px-2.5 py-1.5 text-xs font-semibold focus:outline-none"
+                />
+              </label>
+            </div>
+
+            <div className="pt-4 flex items-center justify-between gap-4">
+              <div>
+                <span className="text-sm font-semibold block">Allowed Sources</span>
+                <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
+                  Choose which platforms viewers can request tracks from.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {(['YT', 'SC'] as const).map((src) => {
+                  const active = (srConfig?.allowedSources || ['YT', 'SC']).includes(src);
+                  return (
+                    <button
+                      key={src}
+                      type="button"
+                      onClick={() => handleToggleAllowedSource(src)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#142347] text-white border-[#142347] dark:bg-white dark:text-black dark:border-white'
+                          : 'bg-black/5 text-[#64748B] border-black/10 dark:bg-white/5 dark:text-white/50 dark:border-white/10'
+                      }`}
+                    >
+                      {src === 'YT' ? 'YouTube' : 'SoundCloud'}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="pt-4 flex items-center justify-between gap-4">
+              <div className="max-w-xl">
+                <span className="text-sm font-semibold block">Block Duplicate Tracks</span>
+                <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
+                  Reject requests that match the currently playing song or an already pending request.
+                </p>
+              </div>
+              <button
+                type="button"
+                id="toggle-sr-dedupe-btn"
+                onClick={() => void updateSrConfig({ allowDuplicates: !srConfig?.allowDuplicates })}
+                className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer shrink-0 ${
+                  !srConfig?.allowDuplicates ? 'bg-[#142347] dark:bg-white' : 'bg-slate-300 dark:bg-white/20'
+                }`}
+              >
+                <div
+                  className={`w-5 h-5 rounded-full transition-transform transform shadow-sm ${
+                    !srConfig?.allowDuplicates
+                      ? 'translate-x-6 bg-white dark:bg-black'
+                      : 'translate-x-0.5 bg-white dark:bg-zinc-300'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="pt-4 flex items-center justify-between gap-4">
+              <div className="max-w-xl">
+                <span className="text-sm font-semibold block">Immediate 3s Crossfade Interrupt</span>
+                <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
+                  Smoothly crossfade (3s) over background music on new requests, while queuing FIFO behind active viewer requests.
+                </p>
+              </div>
+              <button
+                type="button"
+                id="toggle-sr-crossfade-btn"
+                onClick={() =>
+                  void updateSrConfig({ interruptWithCrossfade: srConfig?.interruptWithCrossfade === false })
+                }
+                className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer shrink-0 ${
+                  srConfig?.interruptWithCrossfade !== false
+                    ? 'bg-[#142347] dark:bg-white'
+                    : 'bg-slate-300 dark:bg-white/20'
+                }`}
+              >
+                <div
+                  className={`w-5 h-5 rounded-full transition-transform transform shadow-sm ${
+                    srConfig?.interruptWithCrossfade !== false
+                      ? 'translate-x-6 bg-white dark:bg-black'
+                      : 'translate-x-0.5 bg-white dark:bg-zinc-300'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="pt-4 space-y-1.5">
+              <span className="text-sm font-semibold block">Blacklisted Keywords</span>
+              <p className="text-xs text-[#64748B] dark:text-white/60">
+                Comma-separated words or phrases to block automatically (checked against query, title, and artist).
+              </p>
+              <input
+                type="text"
+                value={blacklistInput}
+                onChange={(e) => setBlacklistInput(e.target.value)}
+                onBlur={commitBlacklistKeywords}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') commitBlacklistKeywords();
+                }}
+                placeholder="e.g. 10 hours, earrape, bass boosted"
+                className="w-full bg-white/80 dark:bg-[#181820] border border-black/10 dark:border-white/15 rounded-xl px-3 py-2 text-xs font-medium focus:outline-none focus:border-black/30 dark:focus:border-white/40"
+              />
+            </div>
+
+            <div className="pt-4 space-y-4 min-w-0">
+              <div className="flex flex-col gap-3 min-w-0">
+                <div className="min-w-0">
+                  <span className="text-sm font-semibold block">Streamer.bot C# Action Script &amp; OBS Dock</span>
+                  <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5 break-words">
+                    Handles Twitch Channel Point Redemptions (auto fulfill &amp; automatic point refund on reject/offline) and !sr chat commands with your token pre-filled.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    id="copy-streamerbot-cs-btn"
+                    onClick={handleCopyStreamerbotScript}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-[#142347] text-white dark:bg-white dark:text-black hover:opacity-90 transition-opacity flex items-center gap-2 cursor-pointer shadow-xs shrink-0"
+                  >
+                    {copiedSrScript ? <Check size={14} /> : <Code size={14} />}
+                    <span>{copiedSrScript ? 'Copied C# Script!' : 'Copy Streamer.bot C# Script'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    id="copy-obs-dock-url-btn"
+                    onClick={handleCopyObsDockUrl}
+                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-black/5 dark:bg-white/10 hover:bg-black/10 dark:hover:bg-white/15 border border-black/10 dark:border-white/15 transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs shrink-0"
+                  >
+                    {copiedObsDockUrl ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
+                    <span>
+                      {copiedObsDockUrl
+                        ? (language === 'ru' ? 'Скопировано!' : 'Copied Dock URL!')
+                        : 'Copy OBS Queue Dock URL'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    id="copy-streamerbot-refund-cs-btn"
+                    onClick={handleCopyRefundScript}
+                    className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-black/5 dark:bg-white/10 hover:bg-black/10 dark:hover:bg-white/15 border border-black/10 dark:border-white/15 transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs shrink-0"
+                  >
+                    {copiedRefundScript ? <Check size={14} className="text-emerald-500" /> : <RotateCcw size={14} />}
+                    <span>
+                      {copiedRefundScript
+                        ? (language === 'ru' ? 'Скрипт возврата скопирован!' : 'Copied Refund C#!')
+                        : 'Copy Refund Action C#'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Native 4-step setup guide (RU / EN) */}
+              <div className="bg-black/[0.03] dark:bg-white/[0.04] border border-black/5 dark:border-white/10 rounded-xl p-4 space-y-2.5 min-w-0 overflow-hidden break-words">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-[#142347] dark:text-white">
+                    {language === 'ru'
+                      ? 'Пошаговая настройка (4 простых шага)'
+                      : 'Quick Setup Guide (4 Simple Steps)'}
+                  </span>
+                </div>
+
+                {language === 'ru' ? (
+                  <ol className="space-y-2 text-xs text-[#475569] dark:text-white/75 leading-relaxed">
+                    <li className="flex items-start gap-2.5">
+                      <span className="w-5 h-5 rounded-full bg-[#142347] text-white dark:bg-white dark:text-black text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                        1
+                      </span>
+                      <span>
+                        Включи API выше и нажми <strong className="text-[#142347] dark:text-white">Copy Streamer.bot C# Script</strong>.
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <span className="w-5 h-5 rounded-full bg-[#142347] text-white dark:bg-white dark:text-black text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                        2
+                      </span>
+                      <span>
+                        <strong className="text-[#142347] dark:text-white">Streamer.bot → Actions</strong>: ПКМ →{' '}
+                        <strong className="text-[#142347] dark:text-white">Add</strong> (<code className="px-1 py-0.5 rounded bg-black/5 dark:bg-white/10 font-mono text-[11px]">Otofy Song Request</code>) →{' '}
+                        <strong className="text-[#142347] dark:text-white">Sub-Actions → Add → Core → C# → Execute C# Code</strong> →{' '}
+                        <code className="px-1 py-0.5 rounded bg-black/5 dark:bg-white/10 font-mono text-[11px]">Ctrl+A</code>,{' '}
+                        <code className="px-1 py-0.5 rounded bg-black/5 dark:bg-white/10 font-mono text-[11px]">Delete</code>,{' '}
+                        <code className="px-1 py-0.5 rounded bg-black/5 dark:bg-white/10 font-mono text-[11px]">Ctrl+V</code> → вкладка{' '}
+                        <strong className="text-[#142347] dark:text-white">References → Find Refs</strong> →{' '}
+                        <strong className="text-[#142347] dark:text-white">Save and Compile</strong>.
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <span className="w-5 h-5 rounded-full bg-[#142347] text-white dark:bg-white dark:text-black text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                        3
+                      </span>
+                      <span>
+                        <strong className="text-[#142347] dark:text-white">Triggers → Add → Twitch → Channel Reward → Reward Redemption</strong> → выбери награду (на Twitch включи{' '}
+                        <em>«Требовать ввести текст»</em>).
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <span className="w-5 h-5 rounded-full bg-[#142347] text-white dark:bg-white dark:text-black text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                        4
+                      </span>
+                      <span>
+                        <strong className="text-[#142347] dark:text-white">OBS Dock (очередь и скип):</strong> нажми{' '}
+                        <strong className="text-[#142347] dark:text-white">Copy OBS Queue Dock URL</strong> → в OBS открой{' '}
+                        <strong className="text-[#142347] dark:text-white">Docks → Custom Browser Docks</strong>, вставь ссылку.{' '}
+                        <em className="text-[#64748B] dark:text-white/60">
+                          (Для кнопки «Вернуть баллы»: включи в Streamer.bot{' '}
+                          <code className="px-1 py-0.5 rounded bg-black/5 dark:bg-white/10 font-mono text-[11px]">Servers/Clients → HTTP Server</code>{' '}
+                          на порту <code className="px-1 py-0.5 rounded bg-black/5 dark:bg-white/10 font-mono text-[11px]">7474</code> и добавь Action{' '}
+                          <code className="px-1 py-0.5 rounded bg-black/5 dark:bg-white/10 font-mono text-[11px]">Otofy Refund</code> через кнопку{' '}
+                          <strong className="text-[#142347] dark:text-white">Copy Refund Action C#</strong> выше.)
+                        </em>
+                      </span>
+                    </li>
+                  </ol>
+                ) : (
+                  <ol className="space-y-2 text-xs text-[#475569] dark:text-white/75 leading-relaxed">
+                    <li className="flex items-start gap-2.5">
+                      <span className="w-5 h-5 rounded-full bg-[#142347] text-white dark:bg-white dark:text-black text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                        1
+                      </span>
+                      <span>
+                        Turn ON the API toggle above and click <strong className="text-[#142347] dark:text-white">Copy Streamer.bot C# Script</strong>.
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <span className="w-5 h-5 rounded-full bg-[#142347] text-white dark:bg-white dark:text-black text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                        2
+                      </span>
+                      <span>
+                        <strong className="text-[#142347] dark:text-white">Streamer.bot → Actions</strong>: Right-click →{' '}
+                        <strong className="text-[#142347] dark:text-white">Add</strong> (<code className="px-1 py-0.5 rounded bg-black/5 dark:bg-white/10 font-mono text-[11px]">Otofy Song Request</code>) →{' '}
+                        <strong className="text-[#142347] dark:text-white">Sub-Actions → Add → Core → C# → Execute C# Code</strong> →{' '}
+                        <code className="px-1 py-0.5 rounded bg-black/5 dark:bg-white/10 font-mono text-[11px]">Ctrl+A</code>,{' '}
+                        <code className="px-1 py-0.5 rounded bg-black/5 dark:bg-white/10 font-mono text-[11px]">Delete</code>,{' '}
+                        <code className="px-1 py-0.5 rounded bg-black/5 dark:bg-white/10 font-mono text-[11px]">Ctrl+V</code> →{' '}
+                        <strong className="text-[#142347] dark:text-white">References → Find Refs</strong> →{' '}
+                        <strong className="text-[#142347] dark:text-white">Save and Compile</strong>.
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <span className="w-5 h-5 rounded-full bg-[#142347] text-white dark:bg-white dark:text-black text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                        3
+                      </span>
+                      <span>
+                        <strong className="text-[#142347] dark:text-white">Triggers → Add → Twitch → Channel Reward → Reward Redemption</strong> → pick your reward (enable{' '}
+                        <em>&ldquo;Require Viewer to Enter Text&rdquo;</em> on Twitch).
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <span className="w-5 h-5 rounded-full bg-[#142347] text-white dark:bg-white dark:text-black text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                        4
+                      </span>
+                      <span>
+                        <strong className="text-[#142347] dark:text-white">OBS Dock (queue &amp; skip):</strong> click{' '}
+                        <strong className="text-[#142347] dark:text-white">Copy OBS Queue Dock URL</strong> → in OBS open{' '}
+                        <strong className="text-[#142347] dark:text-white">Docks → Custom Browser Docks</strong> and paste the URL.{' '}
+                        <em className="text-[#64748B] dark:text-white/60">
+                          (For the Refund button: enable{' '}
+                          <code className="px-1 py-0.5 rounded bg-black/5 dark:bg-white/10 font-mono text-[11px]">Servers/Clients → HTTP Server</code>{' '}
+                          on port <code className="px-1 py-0.5 rounded bg-black/5 dark:bg-white/10 font-mono text-[11px]">7474</code> in Streamer.bot and add an{' '}
+                          <code className="px-1 py-0.5 rounded bg-black/5 dark:bg-white/10 font-mono text-[11px]">Otofy Refund</code> action using{' '}
+                          <strong className="text-[#142347] dark:text-white">Copy Refund Action C#</strong> above.)
+                        </em>
+                      </span>
+                    </li>
+                  </ol>
+                )}
+              </div>
             </div>
           </div>
         </section>

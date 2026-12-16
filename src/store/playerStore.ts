@@ -7,6 +7,13 @@ import { useSettingsStore } from './settingsStore';
 import { useDownloadStore } from './downloadStore';
 import { useNetworkStore } from './networkStore';
 import { useLibraryStore } from './libraryStore';
+import { isVisualSleep, subscribeVisualActivity } from '../utils/windowVisibility';
+
+const logPlaybackEvent = (event: string, detail?: string) => {
+  if (typeof window !== 'undefined') {
+    window.electronAPI?.logPlaybackEvent?.(event, detail);
+  }
+};
 
 interface PlayerState {
   activeTrack: Track | null;
@@ -57,6 +64,13 @@ interface PlayerActions {
   initAudioListeners: () => () => void;
   appendAutoplayTracks: () => Promise<void>;
   startTrackRadio: (track: Track) => Promise<void>;
+  enqueueSongRequest: (
+    track: Track,
+    options?: { interruptWithCrossfade?: boolean; crossfadeDurationSec?: number }
+  ) => Promise<void>;
+  removeSongRequestById: (trackId: string) => void;
+  playSongRequestNow: (trackId: string, crossfadeDurationSec?: number) => Promise<void>;
+  clearPendingSongRequests: () => void;
   getCachedTracks: () => Track[];
 }
 
@@ -65,6 +79,8 @@ export const cleanTrackId = (id: string): string => {
   if (id.startsWith('wave-') || id.startsWith('track-') || id.startsWith('local-') || id.startsWith('sp-')) {
     return '';
   }
+  const srMatch = id.match(/^sr-(?:yt|sc)-([^-]+)-/);
+  if (srMatch) return srMatch[1];
   if (id.startsWith('sc-') || id.startsWith('dm-sc-') || id.toLowerCase().includes('-sc-')) {
     const scMatch = id.match(/(\d+)$/);
     if (scMatch) return scMatch[1];
@@ -203,6 +219,26 @@ const resetShuffleHistory = (startingIndex?: number) => {
   shufflePlayedIndices = typeof startingIndex === 'number' && startingIndex >= 0 ? [startingIndex] : [];
 };
 
+const adjustShuffleOnInsert = (insertIdx: number) => {
+  shufflePlayedIndices = shufflePlayedIndices.map((idx) => (idx >= insertIdx ? idx + 1 : idx));
+  if (plannedNextShuffleIndex !== null && plannedNextShuffleIndex >= insertIdx) {
+    plannedNextShuffleIndex += 1;
+  }
+};
+
+const adjustShuffleOnRemove = (removedIdx: number) => {
+  shufflePlayedIndices = shufflePlayedIndices
+    .filter((idx) => idx !== removedIdx)
+    .map((idx) => (idx > removedIdx ? idx - 1 : idx));
+  if (plannedNextShuffleIndex !== null) {
+    if (plannedNextShuffleIndex === removedIdx) {
+      plannedNextShuffleIndex = null;
+    } else if (plannedNextShuffleIndex > removedIdx) {
+      plannedNextShuffleIndex -= 1;
+    }
+  }
+};
+
 const resetTrackHistoryState = (newTrackId?: string | null) => {
   hasLoggedCurrentTrackHistory = false;
   currentTrackHistoryId = newTrackId || null;
@@ -269,7 +305,15 @@ const syncDiscordPresence = (
 
   if (typeof window !== 'undefined' && window.electronAPI?.updateDiscordPresence) {
     if (!track || !isPlaying) {
-      window.electronAPI.updateDiscordPresence({ isPlaying: false }).catch(() => {});
+      window.electronAPI.updateDiscordPresence({
+        isPlaying: false,
+        title: track?.title || '',
+        artist: track?.artist || '',
+        artworkUrl: track?.artworkUrl || track?.thumbnail || '',
+        durationSec: durationSec || track?.durationSec || 0,
+        currentSec: currentSec || 0,
+        requestedBy: track?.requestedBy || '',
+      }).catch(() => {});
     } else {
       const dur =
         (Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0) ||
@@ -286,10 +330,72 @@ const syncDiscordPresence = (
         currentSec,
         isPlaying: true,
         artworkUrl: track.artworkUrl || track.thumbnail,
+        requestedBy: track.requestedBy || '',
         activityType: useSettingsStore.getState().discordPresenceMode === 'listening' ? 2 : 0,
       }).catch(() => {});
     }
   }
+};
+
+let srSnapshotTimer: ReturnType<typeof setTimeout> | null = null;
+let srEnqueueChain: Promise<void> = Promise.resolve();
+
+const pushSongRequestSnapshotNow = () => {
+  if (typeof window === 'undefined' || !window.electronAPI?.syncSongRequestQueueSnapshot) return;
+  const st = usePlayerStore.getState();
+  const active = st.activeTrack;
+  const nowPlaying = active
+    ? {
+        id: active.id,
+        sourceId: active.sourceId || cleanTrackId(active.id) || undefined,
+        title: active.title,
+        artist: active.artist,
+        durationSec: active.durationSec || parseDurationToSeconds(active.duration) || st.duration || 0,
+        isPlaying: st.isPlaying,
+        isSongRequest: Boolean(active.isSongRequest),
+        requestedBy: active.requestedBy,
+        artworkUrl: active.artworkUrl || active.thumbnail || undefined,
+        srRewardId: active.srRewardId,
+        srRedemptionId: active.srRedemptionId,
+      }
+    : null;
+
+  const startIdx = st.queueIndex >= 0 ? st.queueIndex + 1 : 0;
+  const pendingRequests = st.queue
+    .slice(startIdx)
+    .filter((t) => Boolean(t?.isSongRequest))
+    .map((t, idx) => ({
+      id: t.id,
+      sourceId: t.sourceId || cleanTrackId(t.id) || undefined,
+      title: t.title,
+      artist: t.artist,
+      durationSec: t.durationSec || parseDurationToSeconds(t.duration) || 0,
+      requestedBy: t.requestedBy || 'Viewer',
+      position: idx + 1,
+      artworkUrl: t.artworkUrl || t.thumbnail || undefined,
+      srRewardId: t.srRewardId,
+      srRedemptionId: t.srRedemptionId,
+    }));
+
+  window.electronAPI.syncSongRequestQueueSnapshot({
+    nowPlaying,
+    pendingRequests,
+  });
+};
+
+const scheduleSongRequestSnapshotSync = (immediate = false) => {
+  if (srSnapshotTimer) {
+    clearTimeout(srSnapshotTimer);
+    srSnapshotTimer = null;
+  }
+  if (immediate) {
+    pushSongRequestSnapshotNow();
+    return;
+  }
+  srSnapshotTimer = setTimeout(() => {
+    srSnapshotTimer = null;
+    pushSongRequestSnapshotNow();
+  }, 150);
 };
 
 let loadWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
@@ -325,12 +431,14 @@ const invalidatePoisonedStream = (track: Track | null | undefined) => {
 const syncTaskbarState = (override?: {
   track?: Track | null;
   isPlaying?: boolean;
+  isBuffering?: boolean;
   isLiked?: boolean;
 }) => {
   if (typeof window === 'undefined' || !window.electronAPI?.updateTaskbarState) return;
   const state = usePlayerStore.getState();
   const track = override?.track !== undefined ? override.track : state.activeTrack;
   const isPlaying = override?.isPlaying !== undefined ? override.isPlaying : state.isPlaying;
+  const isBuffering = override?.isBuffering !== undefined ? override.isBuffering : state.isBuffering;
   const isLiked =
     override?.isLiked !== undefined
       ? override.isLiked
@@ -349,6 +457,7 @@ const syncTaskbarState = (override?: {
   window.electronAPI.updateTaskbarState({
     hasTrack: Boolean(track),
     isPlaying: Boolean(track && isPlaying),
+    isBuffering: Boolean(track && isBuffering),
     isLiked,
     title: track?.title,
     artist: track?.artist,
@@ -551,7 +660,7 @@ const recoverAndPlayTrack = async (
         }));
         return 'recovered';
       } catch (playErr: any) {
-        if (isAbortError(playErr) || requestId !== currentPlayRequestId) {
+        if (requestId !== currentPlayRequestId) {
           return 'aborted';
         }
         console.warn('[Player] forceRefresh play failed, trying alternative source:', playErr);
@@ -582,14 +691,14 @@ const recoverAndPlayTrack = async (
         );
         return 'recovered';
       } catch (altPlayErr: any) {
-        if (isAbortError(altPlayErr) || requestId !== currentPlayRequestId) {
+        if (requestId !== currentPlayRequestId) {
           return 'aborted';
         }
         console.warn('[Player] Alternative source play failed:', altPlayErr);
       }
     }
   } catch (err: any) {
-    if (isAbortError(err) || requestId !== currentPlayRequestId) {
+    if (requestId !== currentPlayRequestId) {
       return 'aborted';
     }
     console.warn('[Player] Stream recovery error:', err);
@@ -855,6 +964,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
     }
 
     const initialDur = track.durationSec || parseDurationToSeconds(track.duration) || 0;
+    audioEngine.setIntentPlaying(true);
     set({
       activeTrack: track,
       isBuffering: true,
@@ -862,6 +972,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       currentTime: 0,
       duration: initialDur,
     });
+    syncTaskbarState({ track, isPlaying: Boolean(get().isPlaying), isBuffering: true });
 
     const handleFailureWithCircuitBreaker = async () => {
       clearLoadWatchdog();
@@ -891,12 +1002,13 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       notifyBotChallengeOrRepeatedErrors(() => {
         get().replayCurrentTrack();
       });
+      audioEngine.setIntentPlaying(false);
       set({
         isPlaying: false,
         isBuffering: false,
         playbackError: netMsg,
       });
-      syncTaskbarState({ track, isPlaying: false });
+      syncTaskbarState({ track, isPlaying: false, isBuffering: false });
     };
 
     const finalizePlayStart = () => {
@@ -924,7 +1036,8 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
         onSeek: (time) => get().seek(time),
       });
       audioEngine.setPlaybackState('playing');
-      syncTaskbarState({ track, isPlaying: true });
+      syncTaskbarState({ track, isPlaying: true, isBuffering: false });
+      logPlaybackEvent('play', `track="${track.title}" source=${track.source || 'YT'}`);
 
       const finalDur = track.durationSec || parseDurationToSeconds(track.duration) || get().duration || 0;
       syncDiscordPresence(track, true, 0, finalDur);
@@ -1000,7 +1113,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
         await handleFailureWithCircuitBreaker();
       }
     } catch (err: any) {
-      if (isAbortError(err) || requestId !== currentPlayRequestId) {
+      if (requestId !== currentPlayRequestId) {
         clearLoadWatchdog();
         return;
       }
@@ -1016,10 +1129,12 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
 
     try {
       if (audioEngine.element.src && !audioEngine.element.error && audioEngine.element.readyState >= 2) {
+        audioEngine.setIntentPlaying(true);
         await audioEngine.play();
         set({ isPlaying: true, isBuffering: false, playbackError: null });
         audioEngine.setPlaybackState('playing');
-        syncTaskbarState({ track: activeTrack, isPlaying: true });
+        syncTaskbarState({ track: activeTrack, isPlaying: true, isBuffering: false });
+        logPlaybackEvent('play', `resume track="${activeTrack.title}" source=${activeTrack.source || 'YT'}`);
         const finalDur = activeTrack.durationSec || parseDurationToSeconds(activeTrack.duration) || get().duration || 0;
         syncDiscordPresence(activeTrack, true, get().currentTime, finalDur);
       } else {
@@ -1265,7 +1380,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
   },
 
   nextTrack: async () => {
-    const { queue, queueIndex, isShuffle, repeatMode, activeTrack, playbackHistory } = get();
+    const { queue, queueIndex, queueSource, isShuffle, repeatMode, activeTrack, playbackHistory } = get();
     if (queue.length === 0) return;
 
     if (activeTrack) {
@@ -1274,48 +1389,106 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       set({ playbackHistory: nextHistory });
     }
 
+    // Remove finished viewer Song Request from queue[] so it never pollutes the streamer's playlist or Shuffle/Repeat All
+    const wasSongRequest = Boolean(activeTrack?.isSongRequest || queue[queueIndex]?.isSongRequest);
+    let workingQueue = queue;
+    let anchorIdx = queueIndex;
+    if (wasSongRequest) {
+      const srIdx =
+        queue[queueIndex]?.isSongRequest && (!activeTrack || queue[queueIndex].id === activeTrack.id)
+          ? queueIndex
+          : activeTrack?.isSongRequest
+          ? queue.findIndex((t) => t.id === activeTrack.id && t.isSongRequest)
+          : queue[queueIndex]?.isSongRequest
+          ? queueIndex
+          : -1;
+      if (srIdx >= 0) {
+        workingQueue = queue.filter((_, idx) => idx !== srIdx);
+        adjustShuffleOnRemove(srIdx);
+        anchorIdx = srIdx - 1;
+        persistLastQueue(workingQueue, anchorIdx, queueSource);
+        set({ queue: workingQueue, queueIndex: anchorIdx });
+        scheduleSongRequestSnapshotSync(true);
+      }
+    }
+
+    if (workingQueue.length === 0) {
+      if (repeatMode === 'off' && useSettingsStore.getState().autoplay) {
+        await get().appendAutoplayTracks();
+        const updatedQueue = get().queue;
+        if (updatedQueue.length > 0) {
+          await get().jumpToQueueIndex(0);
+          return;
+        }
+      }
+      persistLastQueue([], -1, queueSource);
+      set({ queue: [], queueIndex: -1, activeTrack: null, isPlaying: false, currentTime: 0 });
+      audioEngine.pause();
+      syncTaskbarState({ track: null, isPlaying: false, isLiked: false });
+      syncDiscordPresence(null, false, 0, 0);
+      scheduleSongRequestSnapshotSync(true);
+      return;
+    }
+
+    // Priority FIFO: always play consecutive viewer Song Requests immediately next regardless of Shuffle/Repeat
+    if (anchorIdx + 1 < workingQueue.length && workingQueue[anchorIdx + 1]?.isSongRequest) {
+      await get().jumpToQueueIndex(anchorIdx + 1);
+      return;
+    }
+
     const isAtEnd = isShuffle
-      ? shufflePlayedIndices.length >= queue.length
-      : queueIndex >= queue.length - 1;
+      ? shufflePlayedIndices.length >= workingQueue.length
+      : anchorIdx >= workingQueue.length - 1;
     if (isAtEnd) {
-      if (repeatMode === 'one') {
+      if (repeatMode === 'one' && !wasSongRequest) {
         await get().replayCurrentTrack();
+        return;
+      }
+      if (repeatMode === 'one' && wasSongRequest) {
+        const resumeIdx = Math.max(0, Math.min(anchorIdx, workingQueue.length - 1));
+        await get().jumpToQueueIndex(resumeIdx);
         return;
       }
 
       if (repeatMode === 'off' && useSettingsStore.getState().autoplay) {
         await get().appendAutoplayTracks();
         const updatedQueue = get().queue;
-        if (updatedQueue.length > queue.length) {
+        if (updatedQueue.length > workingQueue.length) {
           const nextIdx = isShuffle
-            ? consumeNextShuffleQueueIndex(updatedQueue.length, queueIndex)
-            : queueIndex + 1;
+            ? consumeNextShuffleQueueIndex(updatedQueue.length, anchorIdx)
+            : anchorIdx + 1;
           await get().jumpToQueueIndex(nextIdx);
           return;
         }
         // If autoplay could not load any tracks, stop cleanly at end of playlist
-        set({ isPlaying: false });
+        const stopIdx = Math.max(0, Math.min(anchorIdx, updatedQueue.length - 1));
+        persistLastQueue(updatedQueue, stopIdx, queueSource);
+        set({ queueIndex: stopIdx, isPlaying: false, currentTime: 0 });
         audioEngine.pause();
+        scheduleSongRequestSnapshotSync(true);
         return;
       }
 
       if (repeatMode === 'all') {
-        const nextIdx = isShuffle ? consumeNextShuffleQueueIndex(queue.length, queueIndex) : 0;
+        const nextIdx = isShuffle ? consumeNextShuffleQueueIndex(workingQueue.length, anchorIdx) : 0;
         await get().jumpToQueueIndex(nextIdx);
         return;
       }
 
       // repeatMode === 'off' or playlist ended: stop playback cleanly at the end!
-      set({ isPlaying: false, currentTime: 0 });
+      const stopIdx = Math.max(0, Math.min(anchorIdx, workingQueue.length - 1));
+      persistLastQueue(workingQueue, stopIdx, queueSource);
+      set({ queueIndex: stopIdx, isPlaying: false, currentTime: 0 });
       audioEngine.pause();
+      scheduleSongRequestSnapshotSync(true);
       return;
     }
 
     let nextIdx: number;
     if (isShuffle) {
-      nextIdx = consumeNextShuffleQueueIndex(queue.length, queueIndex);
+      nextIdx = consumeNextShuffleQueueIndex(workingQueue.length, anchorIdx);
     } else {
-      nextIdx = queueIndex + 1;
+      nextIdx = anchorIdx + 1;
     }
     await get().jumpToQueueIndex(nextIdx);
   },
@@ -1431,6 +1604,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
   removeFromQueue: (index: number) => {
     set((s) => {
       const nextQ = s.queue.filter((_, idx) => idx !== index);
+      adjustShuffleOnRemove(index);
       const nextIdx =
         index < s.queueIndex
           ? s.queueIndex - 1
@@ -1440,6 +1614,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       persistLastQueue(nextQ, nextIdx, s.queueSource);
       return { queue: nextQ, queueIndex: nextIdx };
     });
+    scheduleSongRequestSnapshotSync(true);
   },
 
   clearQueue: () => {
@@ -1448,6 +1623,373 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
     set({ queue: [], queueIndex: -1, activeTrack: null, isPlaying: false, isBuffering: false });
     audioEngine.pause();
     syncTaskbarState({ track: null, isPlaying: false, isLiked: false });
+    syncDiscordPresence(null, false, 0, 0);
+    scheduleSongRequestSnapshotSync(true);
+  },
+
+  enqueueSongRequest: (track, options) => {
+    const run = async () => {
+      const srTrack: Track = { ...track, isSongRequest: true };
+      const { queue, queueIndex, activeTrack, isPlaying, queueSource } = get();
+      const shouldInterrupt =
+        options?.interruptWithCrossfade !== false &&
+        isPlaying &&
+        Boolean(activeTrack) &&
+        !activeTrack?.isSongRequest;
+
+      const byLabel = srTrack.requestedBy ? `@${srTrack.requestedBy}` : 'Viewer';
+      useToastStore.getState().info(
+        `Song Request · ${byLabel}`,
+        `${srTrack.artist} — ${srTrack.title}`
+      );
+
+      if (shouldInterrupt && activeTrack) {
+        const requestId = ++currentPlayRequestId;
+        lastErrorHandledRequestId = 0;
+        clearLoadWatchdog();
+        if (currentPrefetchTimer) {
+          clearTimeout(currentPrefetchTimer);
+          currentPrefetchTimer = null;
+        }
+
+        const baseIdx = queueIndex >= 0 && queueIndex < queue.length ? queueIndex : 0;
+        const insertIdx = queue.length > 0 ? baseIdx + 1 : 0;
+        const nextQueue = [...queue];
+        nextQueue.splice(insertIdx, 0, srTrack);
+        adjustShuffleOnInsert(insertIdx);
+        persistLastQueue(nextQueue, queueIndex, queueSource);
+        set({ queue: nextQueue, isCrossfading: true });
+
+        const crossfadeSec = Math.max(0.5, Math.min(12, options?.crossfadeDurationSec ?? 3));
+
+        try {
+          const { url } = await resolveStreamUrl(srTrack);
+          if (requestId !== currentPlayRequestId) {
+            set({ isCrossfading: false });
+            return;
+          }
+          if (!url) {
+            set({ isCrossfading: false });
+            const latestIdx = get().queue.findIndex((t) => t.id === srTrack.id);
+            await get().jumpToQueueIndex(latestIdx >= 0 ? latestIdx : insertIdx);
+            return;
+          }
+
+          const prevTrack = get().activeTrack;
+          logPlaybackEvent(
+            'crossfade',
+            `sr-interrupt from="${prevTrack?.title || ''}" to="${srTrack.title}" dur=${crossfadeSec}s`
+          );
+          await audioEngine.crossfadeTo(url, crossfadeSec);
+          if (requestId !== currentPlayRequestId) {
+            set({ isCrossfading: false });
+            return;
+          }
+
+          if (prevTrack) {
+            commitTrackToHistory(prevTrack);
+            const nextHistory = [...get().playbackHistory, prevTrack];
+            if (nextHistory.length > 100) nextHistory.shift();
+            set({ playbackHistory: nextHistory });
+          }
+
+          persistLastActiveTrack(srTrack);
+          const latestQueue = get().queue;
+          const resolvedIdx = latestQueue.findIndex((t) => t.id === srTrack.id);
+          const finalIdx = resolvedIdx >= 0 ? resolvedIdx : insertIdx;
+          persistLastQueue(latestQueue, finalIdx, get().queueSource);
+
+          const audioDur =
+            Number.isFinite(audioEngine.duration) && audioEngine.duration > 0
+              ? audioEngine.duration
+              : 0;
+          const validDur =
+            audioDur || srTrack.durationSec || parseDurationToSeconds(srTrack.duration) || 0;
+
+          set((s) => ({
+            activeTrack: srTrack,
+            queueIndex: finalIdx,
+            currentTime: 0,
+            duration: validDur,
+            isPlaying: true,
+            isBuffering: false,
+            playbackError: null,
+            cachedTracks: upsertCachedTrack(s.cachedTracks, srTrack, url),
+          }));
+
+          resetTrackHistoryState(srTrack.id);
+          commitTrackToHistory(srTrack);
+          lastPositionSync = 0;
+          lastDiscordSync = 0;
+
+          audioEngine.setMediaSessionMetadata({
+            title: srTrack.title,
+            artist: srTrack.artist,
+            album: srTrack.album || 'Otofy',
+            artworkUrl: srTrack.artworkUrl,
+          });
+          audioEngine.setMediaSessionHandlers({
+            onPlay: () => get().play(),
+            onPause: () => get().pause(),
+            onNext: () => get().nextTrack(),
+            onPrev: () => get().prevTrack(),
+            onSeek: (time) => get().seek(time),
+          });
+          audioEngine.setPlaybackState('playing');
+          syncTaskbarState({ track: srTrack, isPlaying: true, isBuffering: false });
+          syncDiscordPresence(srTrack, true, 0, validDur);
+          scheduleSongRequestSnapshotSync(true);
+
+          setTimeout(() => {
+            if (requestId === currentPlayRequestId && get().isCrossfading) {
+              set({ isCrossfading: false });
+            }
+          }, Math.round(crossfadeSec * 1000));
+        } catch (err) {
+          console.warn('[Player] SR crossfade interrupt failed, falling back:', err);
+          invalidatePoisonedStream(srTrack);
+          set({ isCrossfading: false });
+          if (requestId === currentPlayRequestId) {
+            const latestIdx = get().queue.findIndex((t) => t.id === srTrack.id);
+            await get().jumpToQueueIndex(latestIdx >= 0 ? latestIdx : insertIdx);
+          }
+        }
+        return;
+      }
+
+      if (!isPlaying || !activeTrack) {
+        let nextQueue: Track[];
+        if (queue.length === 0) {
+          nextQueue = [srTrack];
+        } else {
+          const baseIdx = queueIndex >= 0 && queueIndex < queue.length ? queueIndex : queue.length - 1;
+          nextQueue = [...queue];
+          nextQueue.splice(baseIdx + 1, 0, srTrack);
+        }
+        await get().playTrack(srTrack, nextQueue, queueSource || 'single');
+        scheduleSongRequestSnapshotSync(true);
+        return;
+      }
+
+      // Case C: another viewer's Song Request is active (or crossfade interrupt disabled) -> FIFO SR slot
+      let insertIdx = Math.max(0, queueIndex + 1);
+      while (insertIdx < queue.length && queue[insertIdx]?.isSongRequest) {
+        insertIdx++;
+      }
+      const nextQueue = [...queue];
+      nextQueue.splice(insertIdx, 0, srTrack);
+      adjustShuffleOnInsert(insertIdx);
+      persistLastQueue(nextQueue, queueIndex, queueSource);
+      set({ queue: nextQueue });
+      scheduleSongRequestSnapshotSync(true);
+    };
+
+    const nextTask = srEnqueueChain.then(run, run);
+    srEnqueueChain = nextTask.catch(() => {});
+    return nextTask;
+  },
+
+  removeSongRequestById: (trackId: string) => {
+    const { queue, queueIndex, activeTrack, queueSource } = get();
+    const targetIdx = queue.findIndex((t) => t.id === trackId && t.isSongRequest);
+    if (targetIdx < 0) return;
+    if (targetIdx === queueIndex && activeTrack?.id === trackId) {
+      void get().nextTrack();
+      return;
+    }
+    const nextQueue = queue.filter((_, idx) => idx !== targetIdx);
+    adjustShuffleOnRemove(targetIdx);
+    const nextIdx =
+      targetIdx < queueIndex
+        ? queueIndex - 1
+        : Math.min(queueIndex, nextQueue.length - 1);
+    persistLastQueue(nextQueue, nextIdx, queueSource);
+    set({ queue: nextQueue, queueIndex: nextIdx });
+    scheduleSongRequestSnapshotSync(true);
+  },
+
+  clearPendingSongRequests: () => {
+    const { queue, queueIndex, activeTrack, queueSource } = get();
+    let nextIdx = queueIndex;
+    const nextQueue = [...queue];
+    for (let i = nextQueue.length - 1; i >= 0; i--) {
+      const item = nextQueue[i];
+      const isCurrentActive = i === nextIdx && activeTrack?.id === item?.id;
+      if (item?.isSongRequest && !isCurrentActive) {
+        nextQueue.splice(i, 1);
+        adjustShuffleOnRemove(i);
+        if (i < nextIdx) {
+          nextIdx -= 1;
+        }
+      }
+    }
+    if (nextQueue.length === 0) {
+      nextIdx = -1;
+    } else if (nextIdx >= nextQueue.length) {
+      nextIdx = nextQueue.length - 1;
+    }
+    persistLastQueue(nextQueue, nextIdx, queueSource);
+    set({ queue: nextQueue, queueIndex: nextIdx });
+    scheduleSongRequestSnapshotSync(true);
+  },
+
+  playSongRequestNow: (trackId: string, crossfadeDurationSec = 3) => {
+    const run = async () => {
+      const { queue, queueIndex, activeTrack, isPlaying, queueSource } = get();
+      const targetIdx = queue.findIndex((t) => t.id === trackId);
+      if (targetIdx < 0) return;
+
+      const targetTrack = queue[targetIdx];
+      if (targetIdx === queueIndex && activeTrack?.id === targetTrack.id) {
+        if (!isPlaying) {
+          await get().play();
+        }
+        return;
+      }
+
+      const workingQueue = [...queue];
+      let anchorIdx = queueIndex;
+
+      workingQueue.splice(targetIdx, 1);
+      adjustShuffleOnRemove(targetIdx);
+      if (targetIdx < anchorIdx) {
+        anchorIdx -= 1;
+      }
+
+      if (activeTrack?.isSongRequest) {
+        const activeSrIdx = workingQueue.findIndex(
+          (t) => t.id === activeTrack.id && t.isSongRequest
+        );
+        if (activeSrIdx >= 0) {
+          workingQueue.splice(activeSrIdx, 1);
+          adjustShuffleOnRemove(activeSrIdx);
+          anchorIdx = activeSrIdx - 1;
+        }
+      }
+
+      const insertIdx =
+        workingQueue.length > 0 ? Math.max(0, Math.min(anchorIdx + 1, workingQueue.length)) : 0;
+      workingQueue.splice(insertIdx, 0, targetTrack);
+      adjustShuffleOnInsert(insertIdx);
+
+      if (isPlaying && activeTrack) {
+        const requestId = ++currentPlayRequestId;
+        lastErrorHandledRequestId = 0;
+        clearLoadWatchdog();
+        if (currentPrefetchTimer) {
+          clearTimeout(currentPrefetchTimer);
+          currentPrefetchTimer = null;
+        }
+
+        const holdIdx = workingQueue.length > 1 ? Math.max(0, Math.min(anchorIdx, workingQueue.length - 1)) : insertIdx;
+        persistLastQueue(workingQueue, holdIdx, queueSource);
+        set({ queue: workingQueue, queueIndex: holdIdx, isCrossfading: true });
+
+        const crossfadeSec = Math.max(0.5, Math.min(12, crossfadeDurationSec || 3));
+        try {
+          const { url } = await resolveStreamUrl(targetTrack);
+          if (requestId !== currentPlayRequestId) {
+            set({ isCrossfading: false });
+            return;
+          }
+          if (!url) {
+            set({ isCrossfading: false });
+            const latestIdx = get().queue.findIndex((t) => t.id === targetTrack.id);
+            await get().jumpToQueueIndex(latestIdx >= 0 ? latestIdx : insertIdx);
+            return;
+          }
+
+          const prevTrack = get().activeTrack;
+          logPlaybackEvent(
+            'crossfade',
+            `sr-play-now from="${prevTrack?.title || ''}" to="${targetTrack.title}" dur=${crossfadeSec}s`
+          );
+          await audioEngine.crossfadeTo(url, crossfadeSec);
+          if (requestId !== currentPlayRequestId) {
+            set({ isCrossfading: false });
+            return;
+          }
+
+          if (prevTrack) {
+            commitTrackToHistory(prevTrack);
+            const nextHistory = [...get().playbackHistory, prevTrack];
+            if (nextHistory.length > 100) nextHistory.shift();
+            set({ playbackHistory: nextHistory });
+          }
+
+          persistLastActiveTrack(targetTrack);
+          const latestQueue = get().queue;
+          const resolvedIdx = latestQueue.findIndex((t) => t.id === targetTrack.id);
+          const finalIdx = resolvedIdx >= 0 ? resolvedIdx : insertIdx;
+          persistLastQueue(latestQueue, finalIdx, get().queueSource);
+
+          const audioDur =
+            Number.isFinite(audioEngine.duration) && audioEngine.duration > 0
+              ? audioEngine.duration
+              : 0;
+          const validDur =
+            audioDur || targetTrack.durationSec || parseDurationToSeconds(targetTrack.duration) || 0;
+
+          set((s) => ({
+            activeTrack: targetTrack,
+            queueIndex: finalIdx,
+            currentTime: 0,
+            duration: validDur,
+            isPlaying: true,
+            isBuffering: false,
+            playbackError: null,
+            cachedTracks: upsertCachedTrack(s.cachedTracks, targetTrack, url),
+          }));
+
+          resetTrackHistoryState(targetTrack.id);
+          commitTrackToHistory(targetTrack);
+          lastPositionSync = 0;
+          lastDiscordSync = 0;
+
+          audioEngine.setMediaSessionMetadata({
+            title: targetTrack.title,
+            artist: targetTrack.artist,
+            album: targetTrack.album || 'Otofy',
+            artworkUrl: targetTrack.artworkUrl,
+          });
+          audioEngine.setMediaSessionHandlers({
+            onPlay: () => get().play(),
+            onPause: () => get().pause(),
+            onNext: () => get().nextTrack(),
+            onPrev: () => get().prevTrack(),
+            onSeek: (time) => get().seek(time),
+          });
+          audioEngine.setPlaybackState('playing');
+          syncTaskbarState({ track: targetTrack, isPlaying: true, isBuffering: false });
+          syncDiscordPresence(targetTrack, true, 0, validDur);
+          scheduleSongRequestSnapshotSync(true);
+
+          setTimeout(() => {
+            if (requestId === currentPlayRequestId && get().isCrossfading) {
+              set({ isCrossfading: false });
+            }
+          }, Math.round(crossfadeSec * 1000));
+        } catch (err) {
+          console.warn('[Player] SR play-now crossfade failed, falling back:', err);
+          invalidatePoisonedStream(targetTrack);
+          set({ isCrossfading: false });
+          if (requestId === currentPlayRequestId) {
+            const latestIdx = get().queue.findIndex((t) => t.id === targetTrack.id);
+            await get().jumpToQueueIndex(latestIdx >= 0 ? latestIdx : insertIdx);
+          }
+        }
+        return;
+      }
+
+      persistLastQueue(workingQueue, insertIdx, queueSource);
+      set({ queue: workingQueue });
+      await get().jumpToQueueIndex(insertIdx);
+      scheduleSongRequestSnapshotSync(true);
+    };
+
+    const nextTask = srEnqueueChain.then(run, run);
+    srEnqueueChain = nextTask.catch(() => {});
+    return nextTask;
   },
 
   initAudioListeners: () => {
@@ -1475,41 +2017,49 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
         }
         if (get().isBuffering) {
           set({ isBuffering: false });
+          syncTaskbarState({ isBuffering: false });
         }
       }
 
+      const sleep = isVisualSleep();
       const rawDur = target.duration;
       let dur = get().duration;
       if (Number.isFinite(rawDur) && rawDur > 0) {
         dur = rawDur;
-        if (get().duration !== rawDur) {
-          set({ currentTime: current, duration: rawDur });
-        } else {
-          set({ currentTime: current });
+        if (!sleep) {
+          if (get().duration !== rawDur) {
+            set({ currentTime: current, duration: rawDur });
+          } else {
+            set({ currentTime: current });
+          }
         }
       } else {
         const active = get().activeTrack;
         const fallback = active?.durationSec || parseDurationToSeconds(active?.duration) || dur || 0;
         if (fallback > 0 && dur !== fallback) {
           dur = fallback;
-          set({ currentTime: current, duration: fallback });
-        } else {
+          if (!sleep) {
+            set({ currentTime: current, duration: fallback });
+          }
+        } else if (!sleep) {
           set({ currentTime: current });
         }
       }
 
       const active = get().activeTrack;
 
-      // Sync SMTC position throttled (~1s interval)
-      if (Math.abs(current - lastPositionSync) >= 1) {
-        lastPositionSync = current;
-        audioEngine.updateMediaSessionPosition(current, dur, get().isPlaying);
-      }
+      if (!sleep) {
+        // Sync SMTC position throttled (~1s interval)
+        if (Math.abs(current - lastPositionSync) >= 1) {
+          lastPositionSync = current;
+          audioEngine.updateMediaSessionPosition(current, dur, get().isPlaying);
+        }
 
-      // Sync Discord Presence throttled (~5s interval)
-      if (Math.abs(current - lastDiscordSync) >= 5 && get().isPlaying) {
-        lastDiscordSync = current;
-        syncDiscordPresence(active, true, current, dur);
+        // Sync Discord Presence throttled (~5s interval)
+        if (Math.abs(current - lastDiscordSync) >= 5 && get().isPlaying) {
+          lastDiscordSync = current;
+          syncDiscordPresence(active, true, current, dur);
+        }
       }
 
       // Crossfade Trigger Logic
@@ -1535,9 +2085,13 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
         get().appendAutoplayTracks();
       }
 
+      const hasUpcomingSongRequest =
+        queueIndex + 1 < queue.length && Boolean(queue[queueIndex + 1]?.isSongRequest);
+      const activeIsSongRequest = Boolean(active?.isSongRequest);
+
       if (
         crossfadeEnabled &&
-        repeatMode !== 'one' &&
+        (repeatMode !== 'one' || hasUpcomingSongRequest || activeIsSongRequest) &&
         dur > crossfadeDuration + crossfadeDuration &&
         timeRemaining <= crossfadeDuration &&
         timeRemaining > 0 &&
@@ -1545,7 +2099,9 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
         queue.length > 0
       ) {
         let nextIdx: number | null = null;
-        if (isShuffle) {
+        if (hasUpcomingSongRequest) {
+          nextIdx = queueIndex + 1;
+        } else if (isShuffle) {
           nextIdx = peekNextShuffleQueueIndex(queue.length, queueIndex);
         } else if (queueIndex < queue.length - 1) {
           nextIdx = queueIndex + 1;
@@ -1570,6 +2126,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
                 }
                 if (url) {
                   const prevTrack = get().activeTrack;
+                  logPlaybackEvent('crossfade', `from="${prevTrack?.title || ''}" to="${nextTrack.title}" dur=${crossfadeDuration}s`);
                   await audioEngine.crossfadeTo(url, crossfadeDuration);
                   if (crossfadeReqId !== currentPlayRequestId) {
                     set({ isCrossfading: false });
@@ -1582,20 +2139,48 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
                     if (nextHistory.length > 100) nextHistory.shift();
                     set({ playbackHistory: nextHistory });
                   }
+
+                  let updatedQueue = get().queue;
+                  let updatedNextIdx = updatedQueue.findIndex((t) => t.id === nextTrack.id);
+                  if (updatedNextIdx < 0) {
+                    updatedNextIdx = nextIdx as number;
+                  }
+
+                  if (prevTrack?.isSongRequest) {
+                    const prevSrIdx = updatedQueue.findIndex(
+                      (t) => t.id === prevTrack.id && t.isSongRequest
+                    );
+                    if (prevSrIdx >= 0) {
+                      updatedQueue = updatedQueue.filter((_, idx) => idx !== prevSrIdx);
+                      adjustShuffleOnRemove(prevSrIdx);
+                      if (updatedNextIdx > prevSrIdx) {
+                        updatedNextIdx -= 1;
+                      }
+                    }
+                  }
+
+                  updatedNextIdx = Math.max(0, Math.min(updatedNextIdx, updatedQueue.length - 1));
                   persistLastActiveTrack(nextTrack);
+                  persistLastQueue(updatedQueue, updatedNextIdx, get().queueSource);
+
                   const validNextDur = nextTrack.durationSec || parseDurationToSeconds(nextTrack.duration) || 0;
                   set((s) => ({
+                    queue: updatedQueue,
                     activeTrack: nextTrack,
-                    queueIndex: nextIdx as number,
+                    queueIndex: updatedNextIdx,
                     currentTime: 0,
                     duration: validNextDur,
                     isPlaying: true,
                     isBuffering: false,
                     cachedTracks: upsertCachedTrack(s.cachedTracks, nextTrack, url),
                   }));
+                  scheduleSongRequestSnapshotSync(true);
 
-                  if (isShuffle) {
-                    consumeNextShuffleQueueIndex(queue.length, nextIdx as number);
+                  if (isShuffle && !hasUpcomingSongRequest) {
+                    plannedNextShuffleIndex = null;
+                    if (!shufflePlayedIndices.includes(updatedNextIdx)) {
+                      shufflePlayedIndices.push(updatedNextIdx);
+                    }
                   }
                   // Reset history tracking for new track
                   resetTrackHistoryState(nextTrack.id);
@@ -1625,16 +2210,25 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
                   invalidatePoisonedStream(nextTrack);
                   set({ isCrossfading: false });
                   if (crossfadeReqId === currentPlayRequestId) {
-                    await get().jumpToQueueIndex(nextIdx as number);
+                    if (get().activeTrack?.isSongRequest) {
+                      await get().nextTrack();
+                    } else {
+                      await get().jumpToQueueIndex(nextIdx as number);
+                    }
                   }
                 }
               })
               .catch(async (err) => {
                 console.warn('[Player] Crossfade failed, falling back to standard track switch:', err);
+                logPlaybackEvent('crossfade', `fallback track="${nextTrack.title}" reason=${err?.message || 'unknown'}`);
                 invalidatePoisonedStream(nextTrack);
                 set({ isCrossfading: false });
                 if (crossfadeReqId === currentPlayRequestId) {
-                  await get().jumpToQueueIndex(nextIdx as number);
+                  if (get().activeTrack?.isSongRequest) {
+                    await get().nextTrack();
+                  } else {
+                    await get().jumpToQueueIndex(nextIdx as number);
+                  }
                 }
               });
           }
@@ -1678,11 +2272,13 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       if (isCrossfading) return; // Handled by crossfade transition
 
       const active = get().activeTrack;
+      logPlaybackEvent('ended', `track="${active?.title || ''}" repeat=${repeatMode}`);
       if (active) {
         commitTrackToHistory(active);
       }
 
-      if (repeatMode === 'one') {
+      const nextInQueue = get().queue[get().queueIndex + 1];
+      if (repeatMode === 'one' && !active?.isSongRequest && !nextInQueue?.isSongRequest) {
         await get().replayCurrentTrack();
       } else {
         await get().nextTrack();
@@ -1725,6 +2321,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       lastErrorHandledRequestId = reqId;
 
       const currentTrack = get().activeTrack;
+      logPlaybackEvent('stalled', `media-or-fatal-error track="${currentTrack?.title || ''}"`);
       if (currentTrack) {
         invalidatePoisonedStream(currentTrack);
         delete (currentTrack as any)._fallbackTried;
@@ -1759,6 +2356,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       const target = e.target as HTMLAudioElement;
       if (target === audioEngine.activeAudioElement) {
         set({ isBuffering: true });
+        syncTaskbarState({ isBuffering: true });
         const stalledReqId = currentPlayRequestId;
         const stalledTrack = get().activeTrack;
         if (stalledTrack && !loadWatchdogTimer && get().isPlaying && !get().isCrossfading) {
@@ -1774,6 +2372,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
               return;
             }
             console.warn(`[Player] Buffering watchdog expired (12s) for "${stalledTrack.title}"`);
+            logPlaybackEvent('stalled', `buffering-watchdog-12s track="${stalledTrack.title}"`);
             handleMediaOrFatalError(audioEngine.activeAudioElement);
           }, 12000);
         }
@@ -1784,6 +2383,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       const target = e.target as HTMLAudioElement;
       if (target === audioEngine.activeAudioElement) {
         set({ isBuffering: false });
+        syncTaskbarState({ isBuffering: false });
         if (!target.paused && target.readyState >= 3) {
           clearLoadWatchdog();
         }
@@ -1839,6 +2439,9 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
     let removePlayerCommandListener: (() => void) | undefined;
     let removeTaskbarActionListener: (() => void) | undefined;
     let removeObsClientsListener: (() => void) | undefined;
+    let removeSrEnqueueListener: (() => void) | undefined;
+    let removeSrControlListener: (() => void) | undefined;
+    let removeSrSnapshotSub: (() => void) | undefined;
 
     const triggerDebouncedNav = (dir: 'next' | 'prev') => {
       const now = Date.now();
@@ -1869,6 +2472,65 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
             stopObsSpectrumLoop();
           }
         });
+      }
+      if (window.electronAPI.onSongRequestEnqueue) {
+        removeSrEnqueueListener = window.electronAPI.onSongRequestEnqueue((payload) => {
+          if (!payload?.track) return;
+          void get().enqueueSongRequest(payload.track, {
+            interruptWithCrossfade: payload.interruptWithCrossfade,
+            crossfadeDurationSec: payload.crossfadeDurationSec,
+          });
+        });
+      }
+      if (window.electronAPI.onSongRequestControl) {
+        removeSrControlListener = window.electronAPI.onSongRequestControl((payload) => {
+          const action = typeof payload === 'string' ? payload : payload?.action;
+          switch (action) {
+            case 'skip':
+              void get().nextTrack();
+              break;
+            case 'pause':
+              get().pause();
+              break;
+            case 'resume':
+              void get().play();
+              break;
+            case 'remove':
+              if (typeof payload !== 'string' && payload?.trackId) {
+                get().removeSongRequestById(payload.trackId);
+              }
+              break;
+            case 'play-now':
+              if (typeof payload !== 'string' && payload?.trackId) {
+                void get().playSongRequestNow(payload.trackId, payload.crossfadeDurationSec);
+              }
+              break;
+            case 'clear':
+              get().clearPendingSongRequests();
+              break;
+          }
+        });
+      }
+      if (window.electronAPI.syncSongRequestQueueSnapshot) {
+        let prevActive = get().activeTrack;
+        let prevPlaying = get().isPlaying;
+        let prevQueue = get().queue;
+        let prevIdx = get().queueIndex;
+        removeSrSnapshotSub = usePlayerStore.subscribe((state) => {
+          if (
+            state.activeTrack !== prevActive ||
+            state.isPlaying !== prevPlaying ||
+            state.queue !== prevQueue ||
+            state.queueIndex !== prevIdx
+          ) {
+            prevActive = state.activeTrack;
+            prevPlaying = state.isPlaying;
+            prevQueue = state.queue;
+            prevIdx = state.queueIndex;
+            scheduleSongRequestSnapshotSync(false);
+          }
+        });
+        scheduleSongRequestSnapshotSync(true);
       }
       if (window.electronAPI.onMediaKey) {
         removeMediaKeyListener = window.electronAPI.onMediaKey((key: string) => {
@@ -1937,7 +2599,116 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
 
     syncTaskbarState();
 
+    // Instant single resync of store currentTime & duration when returning from Visual Sleep
+    const removeVisualActivityListener = subscribeVisualActivity((active) => {
+      if (!active) return;
+      const ct = audioEngine.currentTime || 0;
+      const dur = audioEngine.duration || get().duration;
+      const curState = get();
+      if (Math.abs(curState.currentTime - ct) > 0.05 || (dur > 0 && curState.duration !== dur)) {
+        set({
+          currentTime: ct,
+          ...(dur > 0 && curState.duration !== dur ? { duration: dur } : {}),
+        });
+      }
+    });
+
+    // Lightweight mid-playback & stuck-buffering watchdog (reads AudioEngine property directly every 4s)
+    let lastSampledTime = -1;
+    let lastAdvanceAt = Date.now();
+    let bufferingSince: number | null = null;
+    let stallEscalationCount = 0;
+    let isWatchdogRecovering = false;
+
+    const midPlaybackWatchdogInterval = setInterval(() => {
+      const st = get();
+      const now = Date.now();
+
+      // Catch permanently stranded buffering spinner (e.g. hung recovery / crossfade transition with no active loadWatchdog)
+      if (st.isBuffering && !st.playbackError) {
+        if (bufferingSince === null) {
+          bufferingSince = now;
+        } else if (now - bufferingSince >= 22000 && !loadWatchdogTimer && recoveringRequestId === 0 && !isWatchdogRecovering) {
+          bufferingSince = now;
+          isWatchdogRecovering = true;
+          lastErrorHandledRequestId = 0;
+          logPlaybackEvent(
+            'watchdog-triggered',
+            `stuck-buffering track="${st.activeTrack?.title || ''}" ct=${(audioEngine.currentTime || 0).toFixed(2)}`
+          );
+          void handleMediaOrFatalError(audioEngine.activeAudioElement).finally(() => {
+            isWatchdogRecovering = false;
+          });
+          return;
+        }
+      } else {
+        bufferingSince = null;
+      }
+
+      if (
+        !st.isPlaying ||
+        st.isBuffering ||
+        st.isCrossfading ||
+        st.isSeeking ||
+        isWatchdogRecovering ||
+        audioEngine.paused ||
+        audioEngine.isElementUnloading(audioEngine.activeAudioElement)
+      ) {
+        lastSampledTime = audioEngine.currentTime;
+        lastAdvanceAt = now;
+        stallEscalationCount = 0;
+        return;
+      }
+
+      const ct = audioEngine.currentTime;
+      if (!Number.isFinite(ct)) {
+        lastAdvanceAt = now;
+        return;
+      }
+
+      if (Math.abs(ct - lastSampledTime) > 0.05) {
+        lastSampledTime = ct;
+        lastAdvanceAt = now;
+        stallEscalationCount = 0;
+        return;
+      }
+
+      if (now - lastAdvanceAt < 10000) return;
+
+      const dur = audioEngine.duration || st.duration || 0;
+      const active = st.activeTrack;
+      logPlaybackEvent(
+        'watchdog-triggered',
+        `track="${active?.title || ''}" ct=${ct.toFixed(2)} dur=${dur.toFixed(2)} step=${stallEscalationCount}`
+      );
+
+      if (dur > 0 && dur - ct <= 1.0) {
+        lastAdvanceAt = now;
+        stallEscalationCount = 0;
+        void (st.repeatMode === 'one' && !st.activeTrack?.isSongRequest
+          ? get().replayCurrentTrack()
+          : get().nextTrack());
+        return;
+      }
+
+      if (stallEscalationCount === 0) {
+        stallEscalationCount = 1;
+        lastAdvanceAt = now;
+        void audioEngine.resumeContextIfPlaying();
+        return;
+      }
+
+      isWatchdogRecovering = true;
+      stallEscalationCount = 0;
+      lastAdvanceAt = now;
+      void handleMediaOrFatalError(audioEngine.activeAudioElement).finally(() => {
+        isWatchdogRecovering = false;
+      });
+    }, 4000);
+
     return () => {
+      clearInterval(midPlaybackWatchdogInterval);
+      removeVisualActivityListener();
       clearLoadWatchdog();
       audioEngine.setOnFatalMediaError(null);
       audioEngine.removeEventListener('timeupdate', onTimeUpdate);
@@ -1953,6 +2724,13 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       removePlayerCommandListener?.();
       removeTaskbarActionListener?.();
       removeObsClientsListener?.();
+      removeSrEnqueueListener?.();
+      removeSrControlListener?.();
+      removeSrSnapshotSub?.();
+      if (srSnapshotTimer) {
+        clearTimeout(srSnapshotTimer);
+        srSnapshotTimer = null;
+      }
       removeAuthSessionListener?.();
       stopObsSpectrumLoop();
     };

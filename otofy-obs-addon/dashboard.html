@@ -1,0 +1,1240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Otofy // Song Requests Dock</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    :root {
+      --bg: #000000;
+      --surface: #0a0a0c;
+      --surface-2: #121216;
+      --border: rgba(255, 255, 255, 0.12);
+      --border-strong: rgba(255, 255, 255, 0.24);
+      --text: #ffffff;
+      --text-dim: rgba(255, 255, 255, 0.62);
+      --text-muted: rgba(255, 255, 255, 0.38);
+      --accent: #ffffff;
+      --accent-ink: #000000;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
+      font-size: 12px;
+      line-height: 1.35;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .dock {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      width: 100%;
+      background: var(--bg);
+    }
+
+    /* Header */
+    .header {
+      flex-shrink: 0;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    .header-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .brand-title {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .sse-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      color: var(--text-dim);
+      flex-shrink: 0;
+    }
+
+    .sse-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--warn);
+    }
+
+    .sse-pill.live .sse-dot {
+      background: var(--ok);
+      box-shadow: 0 0 6px rgba(34, 197, 94, 0.7);
+    }
+
+    .sse-pill.offline .sse-dot {
+      background: var(--danger);
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 6px 9px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+      white-space: nowrap;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: #1c1c22;
+      border-color: var(--border-strong);
+    }
+
+    .btn:active:not(:disabled) {
+      opacity: 0.85;
+    }
+
+    .btn:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border-color: var(--accent);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: #e5e5e5;
+      border-color: #e5e5e5;
+    }
+
+    .btn-warn {
+      background: rgba(245, 158, 11, 0.14);
+      border-color: rgba(245, 158, 11, 0.45);
+      color: #fbbf24;
+    }
+
+    .btn-warn:hover:not(:disabled) {
+      background: rgba(245, 158, 11, 0.24);
+      border-color: rgba(245, 158, 11, 0.7);
+    }
+
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.12);
+      border-color: rgba(239, 68, 68, 0.35);
+      color: #f87171;
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      background: rgba(239, 68, 68, 0.22);
+      border-color: rgba(239, 68, 68, 0.65);
+    }
+
+    .btn-sm {
+      padding: 4px 7px;
+      font-size: 10.5px;
+      border-radius: 6px;
+    }
+
+    .btn-grow {
+      flex: 1;
+    }
+
+    /* Banners (auth / disabled / toast) */
+    .notice {
+      flex-shrink: 0;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 11px;
+      color: var(--text-dim);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .notice.error {
+      background: rgba(239, 68, 68, 0.1);
+      color: #fca5a5;
+    }
+
+    .notice.warn {
+      background: rgba(245, 158, 11, 0.1);
+      color: #fcd34d;
+    }
+
+    .notice[hidden] {
+      display: none !important;
+    }
+
+    .token-row {
+      display: flex;
+      gap: 6px;
+    }
+
+    .input {
+      width: 100%;
+      min-width: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      padding: 7px 10px;
+      font-size: 11.5px;
+      outline: none;
+    }
+
+    .input:focus {
+      border-color: rgba(255, 255, 255, 0.45);
+    }
+
+    .input::placeholder {
+      color: var(--text-muted);
+    }
+
+    /* Now Playing Card */
+    .now-playing {
+      flex-shrink: 0;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .section-label {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .np-main {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .art-box {
+      width: 48px;
+      height: 48px;
+      border-radius: 8px;
+      overflow: hidden;
+      flex-shrink: 0;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-muted);
+    }
+
+    .art-box.sm {
+      width: 36px;
+      height: 36px;
+      border-radius: 6px;
+    }
+
+    .art-box img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .np-meta {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .np-title-line {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .np-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+
+    .np-artist {
+      font-size: 11px;
+      color: var(--text-dim);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .req-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      color: var(--text);
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      white-space: nowrap;
+      max-width: 170px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex-shrink: 0;
+    }
+
+    .req-badge.own {
+      background: rgba(255, 255, 255, 0.05);
+      border-color: rgba(255, 255, 255, 0.12);
+      color: var(--text-muted);
+    }
+
+    .progress-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .progress-times {
+      display: flex;
+      justify-content: space-between;
+      font-size: 10px;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-muted);
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 3px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 100%;
+      background: #ffffff;
+      transform-origin: left center;
+      transform: scaleX(0);
+    }
+
+    .np-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    /* Queue list */
+    .queue-section {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
+    }
+
+    .queue-header {
+      flex-shrink: 0;
+      padding: 8px 12px 6px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .queue-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 6px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .queue-list::-webkit-scrollbar {
+      width: 5px;
+    }
+
+    .queue-list::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .queue-list::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.16);
+      border-radius: 999px;
+    }
+
+    .queue-empty {
+      padding: 28px 12px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 11.5px;
+    }
+
+    .q-item {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .q-item-top {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .q-pos {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--text-muted);
+      width: 18px;
+      text-align: center;
+      flex-shrink: 0;
+    }
+
+    .q-meta {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .q-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .q-sub {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      font-size: 10.5px;
+      color: var(--text-dim);
+    }
+
+    .q-artist {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .q-dur {
+      font-variant-numeric: tabular-nums;
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .q-item-bottom {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .q-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      margin-left: auto;
+    }
+
+    /* Quick Add Footer */
+    .quick-add {
+      flex-shrink: 0;
+      padding: 8px 10px 10px;
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .quick-add-form {
+      display: flex;
+      gap: 6px;
+    }
+
+    .toast {
+      font-size: 10.5px;
+      padding: 5px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-dim);
+    }
+
+    .toast.ok {
+      border-color: rgba(34, 197, 94, 0.4);
+      color: #86efac;
+    }
+
+    .toast.err {
+      border-color: rgba(239, 68, 68, 0.4);
+      color: #fca5a5;
+    }
+
+    .toast[hidden] {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <div class="dock">
+    <!-- Header -->
+    <header class="header">
+      <div class="header-top">
+        <div class="brand">
+          <span class="brand-title">OTOFY // SONG REQUESTS</span>
+        </div>
+        <div class="sse-pill" id="sse-pill">
+          <span class="sse-dot"></span>
+          <span id="sse-label">CONNECTING</span>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="btn btn-grow" id="toggle-accepting-btn">Pause Requests</button>
+        <button type="button" class="btn btn-danger" id="clear-queue-btn" disabled>Clear Queue</button>
+      </div>
+    </header>
+
+    <!-- Auth / API status notices -->
+    <div class="notice error" id="auth-notice" hidden>
+      <span id="auth-notice-text">Missing or invalid Otofy token. Copy the OBS Queue Dock URL from Otofy Settings or paste your token below.</span>
+      <form class="token-row" id="token-form">
+        <input type="password" class="input" id="token-input" placeholder="Paste X-Otofy-Token..." autocomplete="off" />
+        <button type="submit" class="btn btn-primary">Connect</button>
+      </form>
+    </div>
+
+    <div class="notice warn" id="disabled-notice" hidden>
+      <span>Song Requests API is disabled in Otofy Settings.</span>
+    </div>
+
+    <!-- Now Playing -->
+    <section class="now-playing">
+      <div class="section-label">
+        <span>NOW PLAYING</span>
+        <span class="req-badge" id="np-req-badge" hidden></span>
+      </div>
+
+      <div class="np-main">
+        <div class="art-box" id="np-art-box"></div>
+        <div class="np-meta">
+          <div class="np-title-line">
+            <span class="np-title" id="np-title">Standby</span>
+          </div>
+          <div class="np-artist" id="np-artist">Waiting for playback in Otofy</div>
+        </div>
+      </div>
+
+      <div class="progress-wrap">
+        <div class="progress-times">
+          <span id="np-time-cur">0:00</span>
+          <span id="np-time-dur">0:00</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="np-progress-fill"></div>
+        </div>
+      </div>
+
+      <div class="np-controls">
+        <button type="button" class="btn btn-primary btn-grow" id="np-play-pause-btn" disabled>Play</button>
+        <button type="button" class="btn btn-grow" id="np-skip-btn" disabled>Skip</button>
+        <button type="button" class="btn btn-danger" id="np-skip-refund-btn" hidden>Skip &amp; Refund</button>
+      </div>
+    </section>
+
+    <!-- Queue List -->
+    <section class="queue-section">
+      <div class="queue-header">
+        <div class="section-label">
+          <span id="queue-count-label">VIEWER REQUESTS (0)</span>
+        </div>
+      </div>
+      <div class="queue-list" id="queue-list">
+        <div class="queue-empty">No pending song requests.</div>
+      </div>
+    </section>
+
+    <!-- Quick Add -->
+    <footer class="quick-add">
+      <div class="toast" id="dock-toast" hidden></div>
+      <form class="quick-add-form" id="quick-add-form">
+        <input
+          type="text"
+          class="input"
+          id="quick-add-input"
+          placeholder="Add song name or YT / SC / Spotify link..."
+          autocomplete="off"
+        />
+        <button type="submit" class="btn btn-primary" id="quick-add-btn">Add</button>
+      </form>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      const params = new URLSearchParams(window.location.search);
+      const TOKEN_STORAGE_KEY = 'otofy_sr_dock_token';
+      let apiToken = (params.get('token') || '').trim();
+      if (apiToken) {
+        try { localStorage.setItem(TOKEN_STORAGE_KEY, apiToken); } catch {}
+      } else {
+        try { apiToken = (localStorage.getItem(TOKEN_STORAGE_KEY) || '').trim(); } catch {}
+      }
+
+      const serverOrigin = window.location.protocol.startsWith('http')
+        ? window.location.origin
+        : 'http://127.0.0.1:19847';
+
+      const ssePillEl = document.getElementById('sse-pill');
+      const sseLabelEl = document.getElementById('sse-label');
+      const toggleAcceptingBtn = document.getElementById('toggle-accepting-btn');
+      const clearQueueBtn = document.getElementById('clear-queue-btn');
+      const authNoticeEl = document.getElementById('auth-notice');
+      const authNoticeTextEl = document.getElementById('auth-notice-text');
+      const tokenFormEl = document.getElementById('token-form');
+      const tokenInputEl = document.getElementById('token-input');
+      const disabledNoticeEl = document.getElementById('disabled-notice');
+
+      const npArtBoxEl = document.getElementById('np-art-box');
+      const npTitleEl = document.getElementById('np-title');
+      const npArtistEl = document.getElementById('np-artist');
+      const npReqBadgeEl = document.getElementById('np-req-badge');
+      const npTimeCurEl = document.getElementById('np-time-cur');
+      const npTimeDurEl = document.getElementById('np-time-dur');
+      const npProgressFillEl = document.getElementById('np-progress-fill');
+      const npPlayPauseBtn = document.getElementById('np-play-pause-btn');
+      const npSkipBtn = document.getElementById('np-skip-btn');
+      const npSkipRefundBtn = document.getElementById('np-skip-refund-btn');
+
+      const queueCountLabelEl = document.getElementById('queue-count-label');
+      const queueListEl = document.getElementById('queue-list');
+      const dockToastEl = document.getElementById('dock-toast');
+      const quickAddFormEl = document.getElementById('quick-add-form');
+      const quickAddInputEl = document.getElementById('quick-add-input');
+      const quickAddBtn = document.getElementById('quick-add-btn');
+
+      let nowPlayingState = {
+        title: '',
+        artist: '',
+        isPlaying: false,
+        currentSec: 0,
+        durationSec: 0,
+        artworkUrl: '',
+        requestedBy: '',
+        updatedAt: Date.now(),
+      };
+      let lastServerTime = Date.now();
+      let srSnapshot = {
+        enabled: true,
+        acceptingRequests: true,
+        nowPlaying: null,
+        pendingRequests: [],
+      };
+      let toastTimer = null;
+      let lastRenderedNpArtUrl = '';
+
+      function formatTime(sec) {
+        if (!Number.isFinite(sec) || sec <= 0) return '0:00';
+        const m = Math.floor(sec / 60);
+        const s = Math.floor(sec % 60);
+        return m + ':' + String(s).padStart(2, '0');
+      }
+
+      function resolveArtSrc(url) {
+        if (!url) return '';
+        if (url.startsWith('http') || url.startsWith('otofy-art://')) {
+          return serverOrigin + '/api/art?url=' + encodeURIComponent(url);
+        }
+        return url;
+      }
+
+      function createMusicNoteSvg() {
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(svgNS, 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('width', '18');
+        svg.setAttribute('height', '18');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '1.8');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        const p = document.createElementNS(svgNS, 'path');
+        p.setAttribute('d', 'M9 18V5l12-2v13');
+        const c1 = document.createElementNS(svgNS, 'circle');
+        c1.setAttribute('cx', '6');
+        c1.setAttribute('cy', '18');
+        c1.setAttribute('r', '3');
+        const c2 = document.createElementNS(svgNS, 'circle');
+        c2.setAttribute('cx', '18');
+        c2.setAttribute('cy', '16');
+        c2.setAttribute('r', '3');
+        svg.appendChild(p);
+        svg.appendChild(c1);
+        svg.appendChild(c2);
+        return svg;
+      }
+
+      function renderArtInto(container, artUrl) {
+        container.textContent = '';
+        const src = resolveArtSrc(artUrl);
+        if (!src) {
+          container.appendChild(createMusicNoteSvg());
+          return;
+        }
+        const img = document.createElement('img');
+        img.alt = 'Cover';
+        img.src = src;
+        img.onerror = function () {
+          container.textContent = '';
+          container.appendChild(createMusicNoteSvg());
+        };
+        container.appendChild(img);
+      }
+
+      function showToast(msg, kind) {
+        if (!dockToastEl) return;
+        if (toastTimer) clearTimeout(toastTimer);
+        dockToastEl.textContent = msg;
+        dockToastEl.className = 'toast' + (kind === 'ok' ? ' ok' : kind === 'err' ? ' err' : '');
+        dockToastEl.hidden = false;
+        toastTimer = setTimeout(function () {
+          dockToastEl.hidden = true;
+        }, 3800);
+      }
+
+      function setSseStatus(status) {
+        if (!ssePillEl || !sseLabelEl) return;
+        ssePillEl.classList.remove('live', 'offline');
+        if (status === 'live') {
+          ssePillEl.classList.add('live');
+          sseLabelEl.textContent = 'LIVE';
+        } else if (status === 'offline') {
+          ssePillEl.classList.add('offline');
+          sseLabelEl.textContent = 'OFFLINE';
+        } else {
+          sseLabelEl.textContent = 'RECONNECTING';
+        }
+      }
+
+      async function apiCall(path, method, body) {
+        if (!apiToken) {
+          authNoticeEl.hidden = false;
+          return { ok: false, reason: 'unauthorized', message: 'API token is required.' };
+        }
+        const opts = {
+          method: method || 'GET',
+          headers: {
+            'X-Otofy-Token': apiToken,
+          },
+          cache: 'no-store',
+        };
+        if (body !== undefined) {
+          opts.headers['Content-Type'] = 'application/json';
+          opts.body = JSON.stringify(body);
+        }
+        const res = await fetch(serverOrigin + path, opts);
+        let data = {};
+        try {
+          data = await res.json();
+        } catch {}
+        if (res.status === 401) {
+          authNoticeEl.hidden = false;
+          authNoticeTextEl.textContent = 'Invalid X-Otofy-Token. Re-copy the OBS Dock URL from Otofy Settings or paste the current token.';
+        } else {
+          authNoticeEl.hidden = true;
+        }
+        if (res.status === 503 || data.reason === 'disabled') {
+          srSnapshot.enabled = false;
+          renderHeader();
+        }
+        return data;
+      }
+
+      function renderProgress() {
+        const dur = Number(nowPlayingState.durationSec || (srSnapshot.nowPlaying && srSnapshot.nowPlaying.durationSec) || 0);
+        let cur = Number(nowPlayingState.currentSec || 0);
+        if (nowPlayingState.isPlaying && dur > 0) {
+          const elapsed = (Date.now() - lastServerTime) / 1000;
+          cur = Math.min(dur, Math.max(0, cur + elapsed));
+        }
+        npTimeCurEl.textContent = formatTime(cur);
+        npTimeDurEl.textContent = formatTime(dur);
+        const ratio = dur > 0 ? Math.max(0, Math.min(1, cur / dur)) : 0;
+        npProgressFillEl.style.transform = 'scaleX(' + ratio + ')';
+      }
+
+      function renderHeader() {
+        const accepting = srSnapshot.acceptingRequests !== false;
+        const enabled = srSnapshot.enabled !== false;
+        disabledNoticeEl.hidden = enabled;
+
+        toggleAcceptingBtn.disabled = !enabled || !apiToken;
+        if (accepting) {
+          toggleAcceptingBtn.textContent = 'Pause Requests';
+          toggleAcceptingBtn.className = 'btn btn-grow';
+        } else {
+          toggleAcceptingBtn.textContent = 'Resume Requests';
+          toggleAcceptingBtn.className = 'btn btn-warn btn-grow';
+        }
+
+        const pendingCount = Array.isArray(srSnapshot.pendingRequests) ? srSnapshot.pendingRequests.length : 0;
+        clearQueueBtn.disabled = !enabled || !apiToken || pendingCount === 0;
+      }
+
+      function renderNowPlaying() {
+        const snapNp = srSnapshot.nowPlaying;
+        const hasTrack = Boolean((nowPlayingState.title && nowPlayingState.title.trim()) || (snapNp && snapNp.title));
+        const title = (snapNp && snapNp.title) || nowPlayingState.title || 'Standby';
+        const artist = (snapNp && snapNp.artist) || nowPlayingState.artist || 'Waiting for playback in Otofy';
+        const isPlaying = snapNp ? Boolean(snapNp.isPlaying) : Boolean(nowPlayingState.isPlaying);
+        const requestedBy = (snapNp && snapNp.isSongRequest && snapNp.requestedBy)
+          ? snapNp.requestedBy
+          : nowPlayingState.requestedBy;
+        const artUrl = (snapNp && snapNp.artworkUrl) || nowPlayingState.artworkUrl || '';
+        const redemptionId = snapNp && (snapNp.srRedemptionId || snapNp.redemptionId);
+
+        npTitleEl.textContent = hasTrack ? title : 'Standby';
+        npArtistEl.textContent = hasTrack ? artist : 'Waiting for playback in Otofy';
+
+        const isViewerRequest = Boolean(snapNp && snapNp.isSongRequest);
+        if (hasTrack && isViewerRequest) {
+          const cleanReq = (requestedBy || 'Viewer').replace(/^@+/, '');
+          npReqBadgeEl.textContent = 'SONG REQUEST · @' + cleanReq;
+          npReqBadgeEl.className = 'req-badge';
+          npReqBadgeEl.hidden = false;
+        } else if (hasTrack) {
+          npReqBadgeEl.textContent = 'MY MUSIC';
+          npReqBadgeEl.className = 'req-badge own';
+          npReqBadgeEl.hidden = false;
+        } else {
+          npReqBadgeEl.textContent = '';
+          npReqBadgeEl.hidden = true;
+        }
+
+        const effectiveArt = hasTrack ? artUrl : '';
+        if (effectiveArt !== lastRenderedNpArtUrl) {
+          lastRenderedNpArtUrl = effectiveArt;
+          renderArtInto(npArtBoxEl, effectiveArt);
+        }
+
+        const controlsEnabled = Boolean(hasTrack && apiToken && srSnapshot.enabled !== false);
+        npPlayPauseBtn.disabled = !controlsEnabled;
+        npPlayPauseBtn.textContent = isPlaying ? 'Pause' : 'Play';
+        npSkipBtn.disabled = !controlsEnabled;
+
+        if (controlsEnabled && snapNp && snapNp.isSongRequest && redemptionId) {
+          npSkipRefundBtn.hidden = false;
+          npSkipRefundBtn.disabled = false;
+        } else {
+          npSkipRefundBtn.hidden = true;
+        }
+
+        renderProgress();
+      }
+
+      function renderQueue() {
+        const list = Array.isArray(srSnapshot.pendingRequests) ? srSnapshot.pendingRequests : [];
+        queueCountLabelEl.textContent = 'VIEWER REQUESTS (' + list.length + ')';
+        queueListEl.textContent = '';
+
+        if (list.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'queue-empty';
+          empty.textContent = 'No pending song requests.';
+          queueListEl.appendChild(empty);
+          return;
+        }
+
+        list.forEach(function (item, index) {
+          const card = document.createElement('div');
+          card.className = 'q-item';
+
+          const top = document.createElement('div');
+          top.className = 'q-item-top';
+
+          const pos = document.createElement('span');
+          pos.className = 'q-pos';
+          pos.textContent = '#' + (item.position || index + 1);
+
+          const art = document.createElement('div');
+          art.className = 'art-box sm';
+          renderArtInto(art, item.artworkUrl || '');
+
+          const meta = document.createElement('div');
+          meta.className = 'q-meta';
+
+          const title = document.createElement('div');
+          title.className = 'q-title';
+          title.textContent = item.title || 'Unknown Track';
+
+          const sub = document.createElement('div');
+          sub.className = 'q-sub';
+
+          const artist = document.createElement('span');
+          artist.className = 'q-artist';
+          artist.textContent = item.artist || 'Unknown Artist';
+
+          const dur = document.createElement('span');
+          dur.className = 'q-dur';
+          dur.textContent = formatTime(item.durationSec || 0);
+
+          sub.appendChild(artist);
+          sub.appendChild(dur);
+          meta.appendChild(title);
+          meta.appendChild(sub);
+
+          top.appendChild(pos);
+          top.appendChild(art);
+          top.appendChild(meta);
+
+          const bottom = document.createElement('div');
+          bottom.className = 'q-item-bottom';
+
+          const reqBadge = document.createElement('span');
+          reqBadge.className = 'req-badge';
+          reqBadge.textContent = '@' + String(item.requestedBy || 'Viewer').replace(/^@+/, '');
+
+          const actions = document.createElement('div');
+          actions.className = 'q-actions';
+
+          const playNowBtn = document.createElement('button');
+          playNowBtn.type = 'button';
+          playNowBtn.className = 'btn btn-primary btn-sm';
+          playNowBtn.textContent = 'Play Now';
+          playNowBtn.onclick = async function () {
+            playNowBtn.disabled = true;
+            const res = await apiCall('/api/sr/play-now', 'POST', { trackId: item.id });
+            if (res && res.ok) {
+              showToast('Playing "' + item.title + '" now', 'ok');
+            } else {
+              playNowBtn.disabled = false;
+              showToast((res && res.message) || 'Failed to play track', 'err');
+            }
+          };
+
+          const removeBtn = document.createElement('button');
+          removeBtn.type = 'button';
+          removeBtn.className = 'btn btn-sm';
+          removeBtn.textContent = 'Remove';
+          removeBtn.onclick = async function () {
+            removeBtn.disabled = true;
+            const res = await apiCall('/api/sr/remove', 'POST', { trackId: item.id, refund: false });
+            if (res && res.ok) {
+              showToast('Removed "' + item.title + '"', 'ok');
+            } else {
+              removeBtn.disabled = false;
+              showToast((res && res.message) || 'Failed to remove track', 'err');
+            }
+          };
+
+          actions.appendChild(playNowBtn);
+          actions.appendChild(removeBtn);
+
+          if (item.srRedemptionId || item.redemptionId) {
+            const refundBtn = document.createElement('button');
+            refundBtn.type = 'button';
+            refundBtn.className = 'btn btn-danger btn-sm';
+            refundBtn.textContent = 'Refund';
+            refundBtn.onclick = async function () {
+              refundBtn.disabled = true;
+              const res = await apiCall('/api/sr/remove', 'POST', { trackId: item.id, refund: true });
+              if (res && res.ok) {
+                if (res.refunded) {
+                  showToast('Removed & refunded @' + item.requestedBy, 'ok');
+                } else {
+                  showToast('Removed (refund warning: ' + (res.refundError || 'port 7474 unreachable') + ')', 'err');
+                }
+              } else {
+                refundBtn.disabled = false;
+                showToast((res && res.message) || 'Failed to refund track', 'err');
+              }
+            };
+            actions.appendChild(refundBtn);
+          }
+
+          bottom.appendChild(reqBadge);
+          bottom.appendChild(actions);
+
+          card.appendChild(top);
+          card.appendChild(bottom);
+          queueListEl.appendChild(card);
+        });
+      }
+
+      function renderAll() {
+        renderHeader();
+        renderNowPlaying();
+        renderQueue();
+      }
+
+      async function hydrateInitialState() {
+        try {
+          const npRes = await fetch(serverOrigin + '/api/nowplaying', { cache: 'no-store' });
+          if (npRes.ok) {
+            const npData = await npRes.json();
+            applyNowPlayingState(npData);
+          }
+        } catch {}
+
+        if (!apiToken) {
+          authNoticeEl.hidden = false;
+          renderAll();
+          return;
+        }
+        const qData = await apiCall('/api/sr/queue', 'GET');
+        if (qData && qData.ok) {
+          srSnapshot = {
+            enabled: qData.enabled !== false,
+            acceptingRequests: qData.acceptingRequests !== false,
+            nowPlaying: qData.nowPlaying || null,
+            pendingRequests: Array.isArray(qData.pendingRequests) ? qData.pendingRequests : [],
+          };
+        }
+        renderAll();
+      }
+
+      function applyNowPlayingState(data) {
+        if (!data) return;
+        nowPlayingState = {
+          title: data.title || '',
+          artist: data.artist || '',
+          isPlaying: Boolean(data.isPlaying),
+          currentSec: Number(data.currentSec || 0),
+          durationSec: Number(data.durationSec || 0),
+          artworkUrl: data.artworkUrl || '',
+          requestedBy: data.requestedBy || '',
+          updatedAt: Number(data.updatedAt || Date.now()),
+        };
+        lastServerTime = Date.now();
+        renderNowPlaying();
+      }
+
+      function initSse() {
+        try {
+          const sse = new EventSource(serverOrigin + '/api/events');
+          sse.onopen = function () {
+            setSseStatus('live');
+          };
+          sse.onmessage = function (evt) {
+            setSseStatus('live');
+            try {
+              applyNowPlayingState(JSON.parse(evt.data));
+            } catch {}
+          };
+          sse.addEventListener('sr_queue', function (evt) {
+            setSseStatus('live');
+            try {
+              const data = JSON.parse(evt.data);
+              srSnapshot = {
+                enabled: data.enabled !== false,
+                acceptingRequests: data.acceptingRequests !== false,
+                nowPlaying: data.nowPlaying || null,
+                pendingRequests: Array.isArray(data.pendingRequests) ? data.pendingRequests : [],
+              };
+              renderAll();
+            } catch {}
+          });
+          sse.onerror = function () {
+            setSseStatus(sse.readyState === 2 ? 'offline' : 'reconnecting');
+          };
+        } catch {
+          setSseStatus('offline');
+        }
+      }
+
+      toggleAcceptingBtn.addEventListener('click', async function () {
+        toggleAcceptingBtn.disabled = true;
+        const res = await apiCall('/api/sr/toggle-accepting', 'POST', {});
+        if (res && res.ok) {
+          srSnapshot.acceptingRequests = Boolean(res.acceptingRequests);
+          showToast(
+            srSnapshot.acceptingRequests ? 'Song requests resumed' : 'Song requests paused',
+            'ok'
+          );
+          renderHeader();
+        } else {
+          showToast((res && res.message) || 'Failed to toggle requests', 'err');
+          renderHeader();
+        }
+      });
+
+      clearQueueBtn.addEventListener('click', async function () {
+        clearQueueBtn.disabled = true;
+        const res = await apiCall('/api/sr/clear', 'POST', {});
+        if (res && res.ok) {
+          showToast('Cleared pending song requests', 'ok');
+        } else {
+          showToast((res && res.message) || 'Failed to clear queue', 'err');
+        }
+        renderHeader();
+      });
+
+      npPlayPauseBtn.addEventListener('click', async function () {
+        const isPlaying = srSnapshot.nowPlaying ? Boolean(srSnapshot.nowPlaying.isPlaying) : Boolean(nowPlayingState.isPlaying);
+        const res = await apiCall(isPlaying ? '/api/sr/pause' : '/api/sr/resume', 'POST', {});
+        if (!res || !res.ok) {
+          showToast((res && res.message) || 'Playback command failed', 'err');
+        }
+      });
+
+      npSkipBtn.addEventListener('click', async function () {
+        const res = await apiCall('/api/sr/skip', 'POST', { refund: false });
+        if (res && res.ok) {
+          showToast('Skipped track', 'ok');
+        } else {
+          showToast((res && res.message) || 'Skip failed', 'err');
+        }
+      });
+
+      npSkipRefundBtn.addEventListener('click', async function () {
+        npSkipRefundBtn.disabled = true;
+        const res = await apiCall('/api/sr/skip', 'POST', { refund: true });
+        if (res && res.ok) {
+          if (res.refunded) {
+            showToast('Skipped & refunded channel points', 'ok');
+          } else {
+            showToast('Skipped (refund warning: ' + (res.refundError || 'port 7474 unreachable') + ')', 'err');
+          }
+        } else {
+          npSkipRefundBtn.disabled = false;
+          showToast((res && res.message) || 'Skip & Refund failed', 'err');
+        }
+      });
+
+      quickAddFormEl.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        const query = (quickAddInputEl.value || '').trim();
+        if (!query) return;
+        quickAddBtn.disabled = true;
+        quickAddBtn.textContent = '...';
+        try {
+          const res = await apiCall('/api/sr/request', 'POST', {
+            query: query,
+            requestedBy: 'Streamer',
+          });
+          if (res && res.ok) {
+            quickAddInputEl.value = '';
+            showToast(res.message || 'Track added', 'ok');
+          } else {
+            showToast((res && res.message) || 'Could not add track', 'err');
+          }
+        } finally {
+          quickAddBtn.disabled = false;
+          quickAddBtn.textContent = 'Add';
+        }
+      });
+
+      tokenFormEl.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        const val = (tokenInputEl.value || '').trim();
+        if (!val) return;
+        apiToken = val;
+        try { localStorage.setItem(TOKEN_STORAGE_KEY, apiToken); } catch {}
+        tokenInputEl.value = '';
+        await hydrateInitialState();
+      });
+
+      setInterval(renderProgress, 250);
+      renderArtInto(npArtBoxEl, '');
+      initSse();
+      void hydrateInitialState();
+    })();
+  </script>
+</body>
+</html>

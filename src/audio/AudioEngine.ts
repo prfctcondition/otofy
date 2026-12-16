@@ -1,5 +1,6 @@
 import Hls from 'hls.js';
 import { EQ_BANDS, type EqPreset } from './presets';
+import { isVisualSleep } from '../utils/windowVisibility';
 
 interface Deck {
   id: 'A' | 'B';
@@ -10,6 +11,7 @@ interface Deck {
   hlsCleanup: (() => void) | null;
   isUnloading: boolean;
   unloadToken: number;
+  onFatalAbort: ((err: Error) => void) | null;
 }
 
 export interface MediaSessionMetadataInput {
@@ -121,6 +123,10 @@ export class AudioEngine {
   private isLoadingTrack = false;
   private abortActiveCrossfadePrep: ((reason?: string) => void) | null = null;
   private idleSuspendTimer: ReturnType<typeof setTimeout> | null = null;
+  private wantsPlaying = false;
+  private lastAutoResumeAt = 0;
+  private deviceChangeHandler: (() => void) | null = null;
+  private contextStateHandler: (() => void) | null = null;
   private onFatalMediaError: ((audio: HTMLAudioElement, message?: string) => void) | null = null;
   private mediaSessionHandlers: MediaSessionHandlersInput = {};
   private mediaSessionHandlersRegistered = false;
@@ -135,6 +141,7 @@ export class AudioEngine {
       hlsCleanup: null,
       isUnloading: false,
       unloadToken: 0,
+      onFatalAbort: null,
     };
     this.deckB = {
       id: 'B',
@@ -145,10 +152,65 @@ export class AudioEngine {
       hlsCleanup: null,
       isUnloading: false,
       unloadToken: 0,
+      onFatalAbort: null,
     };
 
     this.configureAudioElement(this.deckA.audio);
     this.configureAudioElement(this.deckB.audio);
+
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.addEventListener) {
+      this.deviceChangeHandler = () => {
+        this.logRareEvent(
+          'audio.devicechange',
+          `wantsPlaying=${this.wantsPlaying} ctx=${this.ctx?.state ?? 'none'}`
+        );
+        if (this.wantsPlaying) {
+          void this.resumeContextIfPlaying();
+        }
+      };
+      try {
+        navigator.mediaDevices.addEventListener('devicechange', this.deviceChangeHandler);
+      } catch {}
+    }
+  }
+
+  private logRareEvent(event: string, detail?: string): void {
+    if (typeof window !== 'undefined') {
+      window.electronAPI?.logPlaybackEvent?.(event, detail);
+    }
+  }
+
+  public setIntentPlaying(playing: boolean): void {
+    this.wantsPlaying = playing;
+    if (playing) {
+      this.cancelIdleSuspend();
+    }
+  }
+
+  public async resumeContextIfPlaying(): Promise<boolean> {
+    if (!this.wantsPlaying || !this.ctx || this.ctx.state === 'closed') return false;
+    const now = Date.now();
+    if (now - this.lastAutoResumeAt < 1500) return false;
+    this.lastAutoResumeAt = now;
+
+    let resumed = false;
+    try {
+      const state = this.ctx.state as string;
+      if (state === 'suspended' || state === 'interrupted') {
+        this.cancelIdleSuspend();
+        await this.ctx.resume();
+        resumed = true;
+        this.logRareEvent('AudioContext.auto-resume', `from=${state} to=${this.ctx.state}`);
+      }
+      const el = this.activeAudioElement;
+      if (this.wantsPlaying && el.paused && !el.ended && (el.currentSrc || el.src || this.deckA.hls || this.deckB.hls)) {
+        await el.play().catch(() => {});
+        resumed = true;
+      }
+    } catch (err: any) {
+      this.logRareEvent('AudioContext.auto-resume-failed', err?.message || String(err));
+    }
+    return resumed;
   }
 
   public setOnFatalMediaError(handler: ((audio: HTMLAudioElement, message?: string) => void) | null): void {
@@ -220,7 +282,8 @@ export class AudioEngine {
     this.cancelIdleSuspend();
     await this.initialize();
     const ctx = this.ensureContext();
-    if (ctx.state === 'suspended') {
+    const state = ctx.state as string;
+    if (state === 'suspended' || state === 'interrupted') {
       await ctx.resume();
     }
     return ctx;
@@ -267,18 +330,17 @@ export class AudioEngine {
 
       const failFatal = (reason: string) => {
         if (deck.hls !== hls || deck.isUnloading) return;
+        this.logRareEvent('hls-fatal', reason);
+        const abortPlay = deck.onFatalAbort;
+        deck.onFatalAbort = null;
+        if (abortPlay) {
+          abortPlay(new Error(reason));
+        }
         deck.isUnloading = false;
         deck.audio.dispatchEvent(new Event('error'));
         this.onFatalMediaError?.(deck.audio, reason);
         if (deck.hls === hls) {
-          const token = ++deck.unloadToken;
-          deck.isUnloading = true;
-          this.destroyHlsInstance(deck);
-          queueMicrotask(() => {
-            if (deck.unloadToken === token) {
-              deck.isUnloading = false;
-            }
-          });
+          this.stopAndUnloadDeck(deck);
         }
       };
 
@@ -330,6 +392,7 @@ export class AudioEngine {
   private stopAndUnloadDeck(deck: Deck): void {
     const token = ++deck.unloadToken;
     deck.isUnloading = true;
+    deck.onFatalAbort = null;
     this.destroyHlsInstance(deck);
     if (this.ctx && deck.gain) {
       try {
@@ -375,7 +438,16 @@ export class AudioEngine {
   private ensureContext(): AudioContext {
     if (!this.ctx || this.ctx.state === 'closed') {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      this.ctx = new AudioCtx();
+      const ctx: AudioContext = new AudioCtx();
+      this.ctx = ctx;
+      this.contextStateHandler = () => {
+        const state = ctx.state as string;
+        this.logRareEvent('AudioContext.state', `state=${state} wantsPlaying=${this.wantsPlaying}`);
+        if (this.wantsPlaying && (state === 'suspended' || state === 'interrupted')) {
+          void this.resumeContextIfPlaying();
+        }
+      };
+      ctx.addEventListener('statechange', this.contextStateHandler);
     }
     return this.ctx;
   }
@@ -532,7 +604,66 @@ export class AudioEngine {
     }
   }
 
+  private playDeckWithGuard(deck: Deck, timeoutMs: number = 12000): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        deck.audio.removeEventListener('error', onAudioError);
+        if (deck.onFatalAbort === onFatalAbort) {
+          deck.onFatalAbort = null;
+        }
+      };
+
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+
+      const succeed = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve();
+      };
+
+      const onFatalAbort = (err: Error) => {
+        fail(err);
+      };
+
+      const onAudioError = () => {
+        if (this.isElementUnloading(deck.audio)) return;
+        const mediaErr = deck.audio.error;
+        const msg = mediaErr?.message || `Media error code ${mediaErr?.code ?? 'unknown'}`;
+        fail(new Error(`Audio deck error: ${msg}`));
+      };
+
+      deck.onFatalAbort = onFatalAbort;
+      deck.audio.addEventListener('error', onAudioError);
+      timer = setTimeout(() => {
+        fail(new Error(`Deck ${deck.id} play() timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+
+      deck.audio
+        .play()
+        .then(succeed)
+        .catch((err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err || 'Playback failed');
+          const outErr = err instanceof Error ? err : new Error(message);
+          fail(outErr);
+        });
+    });
+  }
+
   async play(): Promise<void> {
+    this.wantsPlaying = true;
     const ctx = await this.ensureAudioContextResumed();
 
     // Ensure active deck gain is never stuck at 0 when no crossfade is active
@@ -542,10 +673,11 @@ export class AudioEngine {
       active.gain.gain.setValueAtTime(1.0, ctx.currentTime);
     }
 
-    await this.activeAudioElement.play();
+    await this.playDeckWithGuard(active, 12000);
   }
 
   pause(): void {
+    this.wantsPlaying = false;
     if (this.crossfadeCleanupTimer || this.isCrossfadePreparing) {
       this.clearCrossfadeTimer();
       const active = this.activeDeckId === 'A' ? this.deckA : this.deckB;
@@ -627,6 +759,9 @@ export class AudioEngine {
           timer = null;
         }
         incoming.audio.removeEventListener('error', onAudioError);
+        if (incoming.onFatalAbort === onFatalAbort) {
+          incoming.onFatalAbort = null;
+        }
         if (this.abortActiveCrossfadePrep === abortHandler) {
           this.abortActiveCrossfadePrep = null;
         }
@@ -636,6 +771,10 @@ export class AudioEngine {
         if (settled) return;
         settled = true;
         cleanup();
+        const active = this.activeDeckId === 'A' ? this.deckA : this.deckB;
+        if (incoming !== active) {
+          this.stopAndUnloadDeck(incoming);
+        }
         reject(err);
       };
 
@@ -644,6 +783,10 @@ export class AudioEngine {
         settled = true;
         cleanup();
         resolve();
+      };
+
+      const onFatalAbort = (err: Error) => {
+        fail(err);
       };
 
       const onAudioError = () => {
@@ -657,6 +800,7 @@ export class AudioEngine {
         fail(new Error(reason));
       };
 
+      incoming.onFatalAbort = onFatalAbort;
       this.abortActiveCrossfadePrep = abortHandler;
       incoming.audio.addEventListener('error', onAudioError);
 
@@ -692,6 +836,7 @@ export class AudioEngine {
    * Smoothly crossfades from current active deck to the incoming deck over durationSec.
    */
   async crossfadeTo(nextTrackUrl: string, durationSec: number): Promise<void> {
+    this.wantsPlaying = true;
     this.cancelIdleSuspend();
     this.clearCrossfadeTimer();
     const token = this.activeCrossfadeToken;
@@ -721,7 +866,8 @@ export class AudioEngine {
         throw new Error('Crossfade superseded');
       }
 
-      if (ctx.state === 'suspended') {
+      const state = ctx.state as string;
+      if (state === 'suspended' || state === 'interrupted') {
         await ctx.resume();
       }
 
@@ -903,7 +1049,7 @@ export class AudioEngine {
 
   // Analyser data for visualizations (reuses pre-allocated buffer to avoid GC pressure)
   getFrequencyData(): Uint8Array {
-    if (!this.analyserNode) return this.emptyFreqData;
+    if (!this.analyserNode || isVisualSleep()) return this.emptyFreqData;
     if (!this.visualizerFreqData || this.visualizerFreqData.length !== this.analyserNode.frequencyBinCount) {
       this.visualizerFreqData = new Uint8Array(this.analyserNode.frequencyBinCount);
     }
@@ -924,7 +1070,7 @@ export class AudioEngine {
 
   // Multi-band audio energy analysis for dynamic living ambient background (zero-allocation)
   getAudioEnergy(): { bass: number; mid: number; high: number; overall: number } {
-    if (!this.analyserNode || this.activeAudioElement.paused) {
+    if (!this.analyserNode || this.activeAudioElement.paused || isVisualSleep()) {
       return { bass: 0, mid: 0, high: 0, overall: 0 };
     }
     if (!this.energyFreqData) {
@@ -1120,6 +1266,7 @@ export class AudioEngine {
   }
 
   destroy(): void {
+    this.wantsPlaying = false;
     this.cancelIdleSuspend();
     this.clearCrossfadeTimer();
     this.isCrossfadePreparing = false;
@@ -1127,6 +1274,18 @@ export class AudioEngine {
     this.onFatalMediaError = null;
     this.mediaSessionHandlers = {};
     this.mediaSessionHandlersRegistered = false;
+    if (this.deviceChangeHandler && typeof navigator !== 'undefined' && navigator.mediaDevices?.removeEventListener) {
+      try {
+        navigator.mediaDevices.removeEventListener('devicechange', this.deviceChangeHandler);
+      } catch {}
+    }
+    this.deviceChangeHandler = null;
+    if (this.ctx && this.contextStateHandler) {
+      try {
+        this.ctx.removeEventListener('statechange', this.contextStateHandler);
+      } catch {}
+    }
+    this.contextStateHandler = null;
     this.stopAndUnloadDeck(this.deckA);
     this.stopAndUnloadDeck(this.deckB);
     if (this.ctx && this.ctx.state !== 'closed') {
