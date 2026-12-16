@@ -457,6 +457,33 @@
       gap: 7px;
     }
 
+    .q-item.is-sr {
+      background: #101014;
+      border-color: rgba(255, 255, 255, 0.26);
+    }
+
+    .sr-count-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+      border: 1px solid rgba(255, 255, 255, 0.26);
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      white-space: nowrap;
+    }
+
+    .queue-more-note {
+      padding: 6px 8px 4px;
+      text-align: center;
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+
     .q-item-top {
       display: flex;
       align-items: center;
@@ -584,7 +611,7 @@
       </div>
       <div class="header-actions">
         <button type="button" class="btn btn-grow" id="toggle-accepting-btn">Pause Requests</button>
-        <button type="button" class="btn btn-danger" id="clear-queue-btn" disabled>Clear Queue</button>
+        <button type="button" class="btn btn-danger" id="clear-queue-btn" title="Clear pending viewer song requests (keeps your playlist)" disabled>Clear Requests</button>
       </div>
     </header>
 
@@ -639,11 +666,12 @@
     <section class="queue-section">
       <div class="queue-header">
         <div class="section-label">
-          <span id="queue-count-label">VIEWER REQUESTS (0)</span>
+          <span id="queue-count-label">QUEUE (0)</span>
+          <span class="sr-count-pill" id="queue-sr-pill" hidden></span>
         </div>
       </div>
       <div class="queue-list" id="queue-list">
-        <div class="queue-empty">No pending song requests.</div>
+        <div class="queue-empty">Queue is empty.</div>
       </div>
     </section>
 
@@ -702,6 +730,7 @@
       const npSkipRefundBtn = document.getElementById('np-skip-refund-btn');
 
       const queueCountLabelEl = document.getElementById('queue-count-label');
+      const queueSrPillEl = document.getElementById('queue-sr-pill');
       const queueListEl = document.getElementById('queue-list');
       const dockToastEl = document.getElementById('dock-toast');
       const quickAddFormEl = document.getElementById('quick-add-form');
@@ -724,6 +753,8 @@
         acceptingRequests: true,
         nowPlaying: null,
         pendingRequests: [],
+        upcomingTracks: [],
+        totalUpcoming: 0,
       };
       let toastTimer = null;
       let lastRenderedNpArtUrl = '';
@@ -875,6 +906,7 @@
 
         const pendingCount = Array.isArray(srSnapshot.pendingRequests) ? srSnapshot.pendingRequests.length : 0;
         clearQueueBtn.disabled = !enabled || !apiToken || pendingCount === 0;
+        clearQueueBtn.textContent = pendingCount > 0 ? 'Clear Requests (' + pendingCount + ')' : 'Clear Requests';
       }
 
       function renderNowPlaying() {
@@ -929,21 +961,46 @@
       }
 
       function renderQueue() {
-        const list = Array.isArray(srSnapshot.pendingRequests) ? srSnapshot.pendingRequests : [];
-        queueCountLabelEl.textContent = 'VIEWER REQUESTS (' + list.length + ')';
+        const pendingList = Array.isArray(srSnapshot.pendingRequests) ? srSnapshot.pendingRequests : [];
+        const hasUpcomingArray = Array.isArray(srSnapshot.upcomingTracks);
+        const list = hasUpcomingArray
+          ? srSnapshot.upcomingTracks
+          : pendingList.map(function (item) {
+              return Object.assign({}, item, { isSongRequest: true });
+            });
+        const totalUpcoming =
+          typeof srSnapshot.totalUpcoming === 'number' && Number.isFinite(srSnapshot.totalUpcoming)
+            ? srSnapshot.totalUpcoming
+            : list.length;
+        const srCount = pendingList.length > 0
+          ? pendingList.length
+          : list.filter(function (item) { return Boolean(item && item.isSongRequest); }).length;
+
+        queueCountLabelEl.textContent = 'QUEUE (' + totalUpcoming + ')';
+        if (queueSrPillEl) {
+          if (srCount > 0) {
+            queueSrPillEl.textContent = srCount + ' SR';
+            queueSrPillEl.hidden = false;
+          } else {
+            queueSrPillEl.textContent = '';
+            queueSrPillEl.hidden = true;
+          }
+        }
+
         queueListEl.textContent = '';
 
         if (list.length === 0) {
           const empty = document.createElement('div');
           empty.className = 'queue-empty';
-          empty.textContent = 'No pending song requests.';
+          empty.textContent = 'Queue is empty.';
           queueListEl.appendChild(empty);
           return;
         }
 
         list.forEach(function (item, index) {
+          const isSr = Boolean(item && item.isSongRequest);
           const card = document.createElement('div');
-          card.className = 'q-item';
+          card.className = isSr ? 'q-item is-sr' : 'q-item';
 
           const top = document.createElement('div');
           top.className = 'q-item-top';
@@ -987,8 +1044,13 @@
           bottom.className = 'q-item-bottom';
 
           const reqBadge = document.createElement('span');
-          reqBadge.className = 'req-badge';
-          reqBadge.textContent = '@' + String(item.requestedBy || 'Viewer').replace(/^@+/, '');
+          if (isSr) {
+            reqBadge.className = 'req-badge';
+            reqBadge.textContent = '@' + String(item.requestedBy || 'Viewer').replace(/^@+/, '');
+          } else {
+            reqBadge.className = 'req-badge own';
+            reqBadge.textContent = 'MY MUSIC';
+          }
 
           const actions = document.createElement('div');
           actions.className = 'q-actions';
@@ -1026,7 +1088,7 @@
           actions.appendChild(playNowBtn);
           actions.appendChild(removeBtn);
 
-          if (item.srRedemptionId || item.redemptionId) {
+          if (isSr && (item.srRedemptionId || item.redemptionId)) {
             const refundBtn = document.createElement('button');
             refundBtn.type = 'button';
             refundBtn.className = 'btn btn-danger btn-sm';
@@ -1036,7 +1098,7 @@
               const res = await apiCall('/api/sr/remove', 'POST', { trackId: item.id, refund: true });
               if (res && res.ok) {
                 if (res.refunded) {
-                  showToast('Removed & refunded @' + item.requestedBy, 'ok');
+                  showToast('Removed & refunded @' + (item.requestedBy || 'Viewer'), 'ok');
                 } else {
                   showToast('Removed (refund warning: ' + (res.refundError || 'port 7474 unreachable') + ')', 'err');
                 }
@@ -1055,6 +1117,13 @@
           card.appendChild(bottom);
           queueListEl.appendChild(card);
         });
+
+        if (totalUpcoming > list.length) {
+          const moreNote = document.createElement('div');
+          moreNote.className = 'queue-more-note';
+          moreNote.textContent = 'Showing next ' + list.length + ' of ' + totalUpcoming + ' upcoming tracks';
+          queueListEl.appendChild(moreNote);
+        }
       }
 
       function renderAll() {
@@ -1084,6 +1153,8 @@
             acceptingRequests: qData.acceptingRequests !== false,
             nowPlaying: qData.nowPlaying || null,
             pendingRequests: Array.isArray(qData.pendingRequests) ? qData.pendingRequests : [],
+            upcomingTracks: Array.isArray(qData.upcomingTracks) ? qData.upcomingTracks : [],
+            totalUpcoming: typeof qData.totalUpcoming === 'number' ? qData.totalUpcoming : undefined,
           };
         }
         renderAll();
@@ -1126,6 +1197,8 @@
                 acceptingRequests: data.acceptingRequests !== false,
                 nowPlaying: data.nowPlaying || null,
                 pendingRequests: Array.isArray(data.pendingRequests) ? data.pendingRequests : [],
+                upcomingTracks: Array.isArray(data.upcomingTracks) ? data.upcomingTracks : [],
+                totalUpcoming: typeof data.totalUpcoming === 'number' ? data.totalUpcoming : undefined,
               };
               renderAll();
             } catch {}

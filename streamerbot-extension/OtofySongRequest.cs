@@ -11,8 +11,8 @@ public class CPHInline
     private const string OtofyEndpoint = "http://127.0.0.1:19847/api/sr/request";
     private const string OtofyToken = "YOUR_OTOFY_TOKEN_HERE";
     private const string ReplyLanguage = "en"; // "ru" or "en"
-    // Set to false (and keep "Skip Reward Requests Queue" unchecked on Twitch) if you use manual "Otofy Refund" from the OBS Dock.
-    private const bool AutoFulfillOnAccept = true;
+    // Kept false by default (and keep "Skip Reward Requests Queue" unchecked on Twitch) so redemptions stay UNFULFILLED and can be refunded from the OBS Dock.
+    private const bool AutoFulfillOnAccept = false;
 
     private class OtofyTrackDto
     {
@@ -170,7 +170,13 @@ public class CPHInline
     private void CancelRedemptionIfNeeded(bool isRedemption, string rewardId, string redemptionId)
     {
         if (!isRedemption) return;
-        try { CPH.TwitchRedemptionCancel(rewardId, redemptionId); }
+        try
+        {
+            if (!CPH.TwitchRedemptionCancel(rewardId, redemptionId))
+            {
+                CPH.LogWarn("OtofySongRequest: TwitchRedemptionCancel returned false. Twitch API only allows cancelling UNFULFILLED rewards created inside Streamer.bot itself (Platforms -> Twitch -> Channel Point Rewards -> Add), not rewards created on the Twitch web dashboard.");
+            }
+        }
         catch (Exception ex) { CPH.LogWarn("Refund error: " + ex.Message); }
     }
 

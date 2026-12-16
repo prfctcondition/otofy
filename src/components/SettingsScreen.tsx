@@ -1229,7 +1229,7 @@ export const SettingsScreen: React.FC = () => {
                 <div className="min-w-0">
                   <span className="text-sm font-semibold block">Streamer.bot C# Action Script &amp; OBS Dock</span>
                   <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5 break-words">
-                    Handles Twitch Channel Point Redemptions (auto fulfill &amp; automatic point refund on reject/offline) and !sr chat commands with your token pre-filled.
+                    Handles Twitch Channel Point Redemptions (keeps redemptions refundable for OBS Dock &amp; auto-refunds on reject/offline) and !sr chat commands with your token pre-filled.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -1313,8 +1313,16 @@ export const SettingsScreen: React.FC = () => {
                         3
                       </span>
                       <span>
-                        <strong className="text-[#142347] dark:text-white">Triggers → Add → Twitch → Channel Reward → Reward Redemption</strong> → выбери награду (на Twitch включи{' '}
-                        <em>«Требовать ввести текст»</em>).
+                        <strong className="text-[#142347] dark:text-white">Triggers → Add → Twitch → Channel Reward → Reward Redemption</strong> → выбери награду (включи{' '}
+                        <em>«Требовать ввести текст»</em>).{' '}
+                        <em className="text-[#64748B] dark:text-white/60">
+                          Важно: чтобы работал автоматический и ручной возврат баллов, награда должна быть создана внутри{' '}
+                          <strong className="text-[#142347] dark:text-white">Streamer.bot</strong> (
+                          <code className="px-1 py-0.5 rounded bg-black/5 dark:bg-white/10 font-mono text-[11px]">
+                            Platforms → Twitch → Channel Point Rewards → Add
+                          </code>
+                          ), так как Twitch API запрещает ботам отменять награды, созданные на сайте Twitch.
+                        </em>
                       </span>
                     </li>
                     <li className="flex items-start gap-2.5">
@@ -1366,7 +1374,15 @@ export const SettingsScreen: React.FC = () => {
                       </span>
                       <span>
                         <strong className="text-[#142347] dark:text-white">Triggers → Add → Twitch → Channel Reward → Reward Redemption</strong> → pick your reward (enable{' '}
-                        <em>&ldquo;Require Viewer to Enter Text&rdquo;</em> on Twitch).
+                        <em>&ldquo;Require Viewer to Enter Text&rdquo;</em>).{' '}
+                        <em className="text-[#64748B] dark:text-white/60">
+                          Important: for automatic and manual point refunds to work on Twitch, the Channel Point reward must be created inside{' '}
+                          <strong className="text-[#142347] dark:text-white">Streamer.bot</strong> (
+                          <code className="px-1 py-0.5 rounded bg-black/5 dark:bg-white/10 font-mono text-[11px]">
+                            Platforms → Twitch → Channel Point Rewards → Add
+                          </code>
+                          ), because Twitch&apos;s API blocks bots from cancelling rewards created on the Twitch website.
+                        </em>
                       </span>
                     </li>
                     <li className="flex items-start gap-2.5">

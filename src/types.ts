@@ -101,6 +101,20 @@ export interface SongRequestQueueSnapshot {
     srRewardId?: string;
     srRedemptionId?: string;
   }>;
+  upcomingTracks?: Array<{
+    id: string;
+    sourceId?: string;
+    title: string;
+    artist: string;
+    durationSec: number;
+    artworkUrl?: string;
+    isSongRequest: boolean;
+    requestedBy?: string;
+    srRewardId?: string;
+    srRedemptionId?: string;
+    position: number;
+  }>;
+  totalUpcoming?: number;
   acceptingRequests?: boolean;
 }
 

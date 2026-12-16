@@ -16,6 +16,7 @@ import {
   Clock,
   Radio,
   ExternalLink,
+  Link2,
 } from 'lucide-react';
 import { Track, Playlist } from '../types';
 import repo from '../db/repository';
@@ -101,10 +102,11 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
   onToggleLike,
   onSelectArtist,
 }) => {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const menuRef = useRef<HTMLDivElement>(null);
   const [showPlaylistsSubmenu, setShowPlaylistsSubmenu] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [containingPlaylistIds, setContainingPlaylistIds] = useState<Set<string>>(new Set());
 
   const activeTracks = selectedTracks && selectedTracks.length > 1 ? selectedTracks : [track];
@@ -332,6 +334,24 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
     setTimeout(() => {
       onClose();
     }, 800);
+  };
+
+  const handleCopyLink = () => {
+    const url = getTrackCanonicalUrl(track);
+    if (url) {
+      navigator.clipboard.writeText(url).catch(() => {});
+      setCopiedLink(true);
+      useToastStore.getState().success(
+        language === 'ru' ? 'Ссылка скопирована' : 'Link copied',
+        url,
+        2500
+      );
+      setTimeout(() => {
+        onClose();
+      }, 450);
+    } else {
+      onClose();
+    }
   };
 
   return (
@@ -713,6 +733,26 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
         >
           <ExternalLink size={15} className="text-[#64748B] dark:text-white/70" />
           <span>{t.menu.openInBrowser}</span>
+        </button>
+      )}
+
+      {/* Copy Link (Single track only) */}
+      {!isMulti && (
+        <button
+          onClick={handleCopyLink}
+          className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-black/[0.05] dark:hover:bg-white/10 transition-colors text-left cursor-pointer"
+        >
+          {copiedLink ? (
+            <>
+              <Check size={15} className="text-[#142347] dark:text-white" />
+              <span className="text-[#142347] dark:text-white font-bold">{t.menu.copied}</span>
+            </>
+          ) : (
+            <>
+              <Link2 size={15} className="text-[#64748B] dark:text-white/70" />
+              <span>{language === 'ru' ? 'Скопировать ссылку' : 'Copy Link'}</span>
+            </>
+          )}
         </button>
       )}
 

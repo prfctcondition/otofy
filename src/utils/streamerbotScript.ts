@@ -18,8 +18,8 @@ public class CPHInline
     private const string OtofyEndpoint = "http://127.0.0.1:19847/api/sr/request";
     private const string OtofyToken = "${safeToken}";
     private const string ReplyLanguage = "${safeLang}"; // "ru" or "en"
-    // Set to false (and keep "Skip Reward Requests Queue" unchecked on Twitch) if you use manual "Otofy Refund" from the OBS Dock.
-    private const bool AutoFulfillOnAccept = true;
+    // Kept false by default (and keep "Skip Reward Requests Queue" unchecked on Twitch) so redemptions stay UNFULFILLED and can be refunded from the OBS Dock.
+    private const bool AutoFulfillOnAccept = false;
 
     private class OtofyTrackDto
     {
@@ -177,7 +177,13 @@ public class CPHInline
     private void CancelRedemptionIfNeeded(bool isRedemption, string rewardId, string redemptionId)
     {
         if (!isRedemption) return;
-        try { CPH.TwitchRedemptionCancel(rewardId, redemptionId); }
+        try
+        {
+            if (!CPH.TwitchRedemptionCancel(rewardId, redemptionId))
+            {
+                CPH.LogWarn("OtofySongRequest: TwitchRedemptionCancel returned false. Twitch API only allows cancelling UNFULFILLED rewards created inside Streamer.bot itself (Platforms -> Twitch -> Channel Point Rewards -> Add), not rewards created on the Twitch web dashboard.");
+            }
+        }
         catch (Exception ex) { CPH.LogWarn("Refund error: " + ex.Message); }
     }
 
@@ -198,7 +204,7 @@ export function buildStreamerbotRefundScript(
   return `// Otofy Refund Action for Streamer.bot
 // Create an Action named "Otofy Refund" -> Sub-Actions -> Core -> C# -> Execute C# Code -> Save and Compile.
 // Also enable Servers/Clients -> HTTP Server on port 7474 in Streamer.bot.
-// Note: Twitch only allows refunding UNFULFILLED redemptions (set AutoFulfillOnAccept = false in Otofy Song Request if you want manual refunds after queueing).
+// Note: Twitch only allows refunding UNFULFILLED redemptions for Channel Point rewards created inside Streamer.bot itself (AutoFulfillOnAccept = false by default).
 using System;
 
 public class CPHInline
@@ -238,7 +244,7 @@ public class CPHInline
         }
         else
         {
-            CPH.LogWarn("OtofyRefund: TwitchRedemptionCancel returned false (redemption may already be fulfilled on Twitch).");
+            CPH.LogWarn("OtofyRefund: TwitchRedemptionCancel returned false. Twitch API only allows cancelling UNFULFILLED redemptions for Channel Point rewards created inside Streamer.bot itself (Platforms -> Twitch -> Channel Point Rewards -> Add), not rewards created on the Twitch web dashboard (or the redemption may already be fulfilled).");
         }
 
         return refunded;

@@ -78,6 +78,20 @@ export interface SongRequestQueueSnapshot {
     srRewardId?: string;
     srRedemptionId?: string;
   }>;
+  upcomingTracks?: Array<{
+    id: string;
+    sourceId?: string;
+    title: string;
+    artist: string;
+    durationSec: number;
+    artworkUrl?: string;
+    isSongRequest: boolean;
+    requestedBy?: string;
+    srRewardId?: string;
+    srRedemptionId?: string;
+    position: number;
+  }>;
+  totalUpcoming?: number;
   acceptingRequests?: boolean;
 }
 
@@ -394,6 +408,8 @@ class SongRequestService {
   private queueSnapshot: SongRequestQueueSnapshot = {
     nowPlaying: null,
     pendingRequests: [],
+    upcomingTracks: [],
+    totalUpcoming: 0,
   };
   private optimisticNowPlaying: {
     id: string;
@@ -629,9 +645,16 @@ class SongRequestService {
 
   public updateQueueSnapshot(snapshot: SongRequestQueueSnapshot): void {
     if (!snapshot || typeof snapshot !== 'object') return;
+    const upcomingTracks = Array.isArray(snapshot.upcomingTracks) ? snapshot.upcomingTracks : [];
+    const totalUpcoming =
+      typeof snapshot.totalUpcoming === 'number' && Number.isFinite(snapshot.totalUpcoming)
+        ? Math.max(upcomingTracks.length, Math.round(snapshot.totalUpcoming))
+        : upcomingTracks.length;
     this.queueSnapshot = {
       nowPlaying: snapshot.nowPlaying || null,
       pendingRequests: Array.isArray(snapshot.pendingRequests) ? snapshot.pendingRequests : [],
+      upcomingTracks,
+      totalUpcoming,
     };
     this.pruneOptimistic();
     this.emitQueueChanged();
@@ -647,6 +670,54 @@ class SongRequestService {
       ...entry.item,
       position: basePending.length + idx + 1,
     }));
+
+    const baseUpcoming = Array.isArray(this.queueSnapshot.upcomingTracks)
+      ? this.queueSnapshot.upcomingTracks
+      : [];
+    const baseUpcomingIds = new Set(baseUpcoming.map((item) => item.id));
+    const optimisticUpcomingExtras = this.optimisticPending
+      .filter((entry) => !baseUpcomingIds.has(entry.item.id))
+      .map((entry) => ({
+        id: entry.item.id,
+        sourceId: entry.item.sourceId,
+        title: entry.item.title,
+        artist: entry.item.artist,
+        durationSec: entry.item.durationSec,
+        artworkUrl: entry.item.artworkUrl,
+        isSongRequest: true,
+        requestedBy: entry.item.requestedBy,
+        srRewardId: entry.item.srRewardId,
+        srRedemptionId: entry.item.srRedemptionId,
+        position: 0,
+      }));
+
+    let combinedUpcoming: NonNullable<SongRequestQueueSnapshot['upcomingTracks']>;
+    if (optimisticUpcomingExtras.length > 0) {
+      const firstNonSrIdx = baseUpcoming.findIndex((item) => !item.isSongRequest);
+      if (firstNonSrIdx >= 0) {
+        combinedUpcoming = [
+          ...baseUpcoming.slice(0, firstNonSrIdx),
+          ...optimisticUpcomingExtras,
+          ...baseUpcoming.slice(firstNonSrIdx),
+        ];
+      } else {
+        combinedUpcoming = [...baseUpcoming, ...optimisticUpcomingExtras];
+      }
+    } else {
+      combinedUpcoming = [...baseUpcoming];
+    }
+
+    const upcomingTracks = combinedUpcoming.slice(0, 60).map((item, idx) => ({
+      ...item,
+      isSongRequest: Boolean(item.isSongRequest),
+      position: idx + 1,
+    }));
+    const baseTotal =
+      typeof this.queueSnapshot.totalUpcoming === 'number'
+        ? this.queueSnapshot.totalUpcoming
+        : baseUpcoming.length;
+    const totalUpcoming = baseTotal + optimisticUpcomingExtras.length;
+
     const effectiveNowPlaying = this.optimisticNowPlaying
       ? {
           id: this.optimisticNowPlaying.id,
@@ -667,6 +738,8 @@ class SongRequestService {
     return {
       nowPlaying: effectiveNowPlaying,
       pendingRequests: [...basePending, ...optimisticExtras],
+      upcomingTracks,
+      totalUpcoming,
       acceptingRequests: this.config.acceptingRequests,
     };
   }
@@ -1303,12 +1376,17 @@ class SongRequestService {
     }
 
     const snap = this.getQueueSnapshot();
-    const target = snap.pendingRequests.find((p) => p.id === cleanId);
+    const upcomingList = Array.isArray(snap.upcomingTracks) ? snap.upcomingTracks : [];
+    const targetFromUpcoming = upcomingList.find((item) => item.id === cleanId);
+    const targetFromPending = snap.pendingRequests.find((p) => p.id === cleanId);
+    const target =
+      targetFromUpcoming ||
+      (targetFromPending ? { ...targetFromPending, isSongRequest: true } : undefined);
     if (!target) {
       return {
         ok: false,
         reason: 'not_found',
-        message: 'Pending song request not found in queue.',
+        message: 'Track not found in upcoming queue.',
       };
     }
 
@@ -1330,25 +1408,37 @@ class SongRequestService {
     }
 
     this.optimisticPending = this.optimisticPending.filter((entry) => entry.item.id !== cleanId);
+    const prevUpcoming = this.queueSnapshot.upcomingTracks || [];
+    const nextUpcoming = prevUpcoming.filter((item) => item.id !== cleanId);
+    const prevTotal =
+      typeof this.queueSnapshot.totalUpcoming === 'number'
+        ? this.queueSnapshot.totalUpcoming
+        : prevUpcoming.length;
     this.queueSnapshot = {
       ...this.queueSnapshot,
       pendingRequests: this.queueSnapshot.pendingRequests.filter((item) => item.id !== cleanId),
+      upcomingTracks: nextUpcoming,
+      totalUpcoming: Math.max(0, prevTotal - 1),
     };
     this.emitQueueChanged();
 
     let refunded = false;
     let refundError: string | undefined;
-    if (refund && target.srRewardId && target.srRedemptionId) {
-      const refundRes = await this.triggerStreamerbotRefund({
-        rewardId: target.srRewardId,
-        redemptionId: target.srRedemptionId,
-        user: target.requestedBy || 'Viewer',
-        trackTitle: target.artist ? `${target.artist} - ${target.title}` : target.title,
-      });
-      refunded = refundRes.refunded;
-      refundError = refundRes.refundError;
-    } else if (refund) {
-      refundError = 'No Twitch Channel Point redemption ID attached to this track.';
+    if (refund) {
+      if (target.isSongRequest && target.srRewardId && target.srRedemptionId) {
+        const refundRes = await this.triggerStreamerbotRefund({
+          rewardId: target.srRewardId,
+          redemptionId: target.srRedemptionId,
+          user: target.requestedBy || 'Viewer',
+          trackTitle: target.artist ? `${target.artist} - ${target.title}` : target.title,
+        });
+        refunded = refundRes.refunded;
+        refundError = refundRes.refundError;
+      } else {
+        refundError = target.isSongRequest
+          ? 'No Twitch Channel Point redemption ID attached to this track.'
+          : 'Channel point refunds are only available for viewer song requests.';
+      }
     }
 
     return {
@@ -1381,12 +1471,15 @@ class SongRequestService {
     }
 
     const snap = this.getQueueSnapshot();
-    const target = snap.pendingRequests.find((p) => p.id === cleanId);
+    const upcomingList = Array.isArray(snap.upcomingTracks) ? snap.upcomingTracks : [];
+    const target =
+      upcomingList.find((item) => item.id === cleanId) ||
+      snap.pendingRequests.find((p) => p.id === cleanId);
     if (!target) {
       return {
         ok: false,
         reason: 'not_found',
-        message: 'Pending song request not found in queue.',
+        message: 'Track not found in upcoming queue.',
       };
     }
 
@@ -1452,9 +1545,18 @@ class SongRequestService {
     }
 
     this.optimisticPending = [];
+    const prevUpcoming = this.queueSnapshot.upcomingTracks || [];
+    const remainingUpcoming = prevUpcoming.filter((item) => !item.isSongRequest);
+    const removedUpcomingCount = prevUpcoming.length - remainingUpcoming.length;
+    const prevTotal =
+      typeof this.queueSnapshot.totalUpcoming === 'number'
+        ? this.queueSnapshot.totalUpcoming
+        : prevUpcoming.length;
     this.queueSnapshot = {
       ...this.queueSnapshot,
       pendingRequests: [],
+      upcomingTracks: remainingUpcoming,
+      totalUpcoming: Math.max(0, prevTotal - Math.max(count, removedUpcomingCount)),
     };
     this.emitQueueChanged();
 

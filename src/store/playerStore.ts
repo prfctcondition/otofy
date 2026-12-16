@@ -147,6 +147,7 @@ let lastDiscordSync = 0;
 let lastPrevClickTime = 0;
 let shufflePlayedIndices: number[] = [];
 let plannedNextShuffleIndex: number | null = null;
+let resumeIndexAfterSongRequests: number | null = null;
 
 const MAX_CACHED_TRACKS = 50;
 
@@ -224,6 +225,9 @@ const adjustShuffleOnInsert = (insertIdx: number) => {
   if (plannedNextShuffleIndex !== null && plannedNextShuffleIndex >= insertIdx) {
     plannedNextShuffleIndex += 1;
   }
+  if (resumeIndexAfterSongRequests !== null && resumeIndexAfterSongRequests >= insertIdx) {
+    resumeIndexAfterSongRequests += 1;
+  }
 };
 
 const adjustShuffleOnRemove = (removedIdx: number) => {
@@ -236,6 +240,9 @@ const adjustShuffleOnRemove = (removedIdx: number) => {
     } else if (plannedNextShuffleIndex > removedIdx) {
       plannedNextShuffleIndex -= 1;
     }
+  }
+  if (resumeIndexAfterSongRequests !== null && removedIdx < resumeIndexAfterSongRequests) {
+    resumeIndexAfterSongRequests -= 1;
   }
 };
 
@@ -361,8 +368,8 @@ const pushSongRequestSnapshotNow = () => {
     : null;
 
   const startIdx = st.queueIndex >= 0 ? st.queueIndex + 1 : 0;
-  const pendingRequests = st.queue
-    .slice(startIdx)
+  const allUpcoming = st.queue.slice(startIdx);
+  const pendingRequests = allUpcoming
     .filter((t) => Boolean(t?.isSongRequest))
     .map((t, idx) => ({
       id: t.id,
@@ -377,9 +384,25 @@ const pushSongRequestSnapshotNow = () => {
       srRedemptionId: t.srRedemptionId,
     }));
 
+  const upcomingTracks = allUpcoming.slice(0, 60).map((t, idx) => ({
+    id: t.id,
+    sourceId: t.sourceId || cleanTrackId(t.id) || undefined,
+    title: t.title,
+    artist: t.artist,
+    durationSec: t.durationSec || parseDurationToSeconds(t.duration) || 0,
+    artworkUrl: t.artworkUrl || t.thumbnail || undefined,
+    isSongRequest: Boolean(t.isSongRequest),
+    ...(t.isSongRequest ? { requestedBy: t.requestedBy || 'Viewer' } : {}),
+    srRewardId: t.srRewardId,
+    srRedemptionId: t.srRedemptionId,
+    position: idx + 1,
+  }));
+
   window.electronAPI.syncSongRequestQueueSnapshot({
     nowPlaying,
     pendingRequests,
+    upcomingTracks,
+    totalUpcoming: allUpcoming.length,
   });
 };
 
@@ -942,12 +965,18 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       const idx = queue.findIndex((t) => t.id === track.id);
       resolvedIndex = idx >= 0 ? idx : 0;
       resetShuffleHistory(resolvedIndex);
+      if (!track.isSongRequest) {
+        resumeIndexAfterSongRequests = null;
+      }
       set({ queue: newQueue, queueIndex: resolvedIndex, queueSource: resolvedSource });
     } else {
       const idx = state.queue.findIndex((t) => t.id === track.id);
       if (idx >= 0) {
         resolvedIndex = idx;
         set({ queueIndex: idx, queueSource: resolvedSource });
+      }
+      if (!track.isSongRequest) {
+        resumeIndexAfterSongRequests = null;
       }
     }
     persistLastQueue(newQueue, resolvedIndex, resolvedSource);
@@ -1089,7 +1118,13 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
           const { queue: currentQueue, queueIndex: curIdx, isShuffle: shuffle } = get();
           if (currentQueue.length > 1) {
             let nextIdx: number;
-            if (shuffle) {
+            if (curIdx + 1 < currentQueue.length && currentQueue[curIdx + 1]?.isSongRequest) {
+              nextIdx = curIdx + 1;
+            } else if (get().activeTrack?.isSongRequest) {
+              const resumeIdx =
+                resumeIndexAfterSongRequests !== null ? resumeIndexAfterSongRequests : curIdx + 1;
+              nextIdx = resumeIdx >= 0 && resumeIdx < currentQueue.length ? resumeIdx : 0;
+            } else if (shuffle) {
               nextIdx = peekNextShuffleQueueIndex(currentQueue.length, curIdx);
             } else {
               nextIdx = curIdx + 1;
@@ -1413,6 +1448,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
     }
 
     if (workingQueue.length === 0) {
+      resumeIndexAfterSongRequests = null;
       if (repeatMode === 'off' && useSettingsStore.getState().autoplay) {
         await get().appendAutoplayTracks();
         const updatedQueue = get().queue;
@@ -1432,7 +1468,72 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
 
     // Priority FIFO: always play consecutive viewer Song Requests immediately next regardless of Shuffle/Repeat
     if (anchorIdx + 1 < workingQueue.length && workingQueue[anchorIdx + 1]?.isSongRequest) {
+      if (!wasSongRequest && resumeIndexAfterSongRequests === null) {
+        let nextPlaylistIdx = anchorIdx + 1;
+        while (nextPlaylistIdx < workingQueue.length && workingQueue[nextPlaylistIdx]?.isSongRequest) {
+          nextPlaylistIdx++;
+        }
+        resumeIndexAfterSongRequests = nextPlaylistIdx;
+      }
       await get().jumpToQueueIndex(anchorIdx + 1);
+      return;
+    }
+
+    // When advancing off an isSongRequest track back to the streamer's own playlist,
+    // resume linearly at the preserved playlist index (never randomize on transition even if isShuffle === true).
+    if (wasSongRequest) {
+      const targetResumeIdx =
+        resumeIndexAfterSongRequests !== null ? resumeIndexAfterSongRequests : anchorIdx + 1;
+      resumeIndexAfterSongRequests = null;
+      plannedNextShuffleIndex = null;
+
+      if (targetResumeIdx >= 0 && targetResumeIdx < workingQueue.length) {
+        if (isShuffle && !shufflePlayedIndices.includes(targetResumeIdx)) {
+          shufflePlayedIndices.push(targetResumeIdx);
+        }
+        await get().jumpToQueueIndex(targetResumeIdx);
+        return;
+      }
+
+      if (repeatMode === 'one') {
+        const resumeIdx = Math.max(0, Math.min(anchorIdx, workingQueue.length - 1));
+        await get().jumpToQueueIndex(resumeIdx);
+        return;
+      }
+
+      const hasUnplayedShuffledTracks = isShuffle && shufflePlayedIndices.length < workingQueue.length;
+      if (repeatMode === 'all' || hasUnplayedShuffledTracks) {
+        if (isShuffle && !shufflePlayedIndices.includes(0)) {
+          shufflePlayedIndices.push(0);
+        }
+        await get().jumpToQueueIndex(0);
+        return;
+      }
+
+      if (repeatMode === 'off' && useSettingsStore.getState().autoplay) {
+        await get().appendAutoplayTracks();
+        const updatedQueue = get().queue;
+        if (updatedQueue.length > workingQueue.length) {
+          const nextIdx = workingQueue.length;
+          if (isShuffle && !shufflePlayedIndices.includes(nextIdx)) {
+            shufflePlayedIndices.push(nextIdx);
+          }
+          await get().jumpToQueueIndex(nextIdx);
+          return;
+        }
+        const stopIdx = Math.max(0, Math.min(anchorIdx, updatedQueue.length - 1));
+        persistLastQueue(updatedQueue, stopIdx, queueSource);
+        set({ queueIndex: stopIdx, isPlaying: false, currentTime: 0 });
+        audioEngine.pause();
+        scheduleSongRequestSnapshotSync(true);
+        return;
+      }
+
+      const stopIdx = Math.max(0, Math.min(anchorIdx, workingQueue.length - 1));
+      persistLastQueue(workingQueue, stopIdx, queueSource);
+      set({ queueIndex: stopIdx, isPlaying: false, currentTime: 0 });
+      audioEngine.pause();
+      scheduleSongRequestSnapshotSync(true);
       return;
     }
 
@@ -1619,6 +1720,8 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
 
   clearQueue: () => {
     clearLoadWatchdog();
+    resumeIndexAfterSongRequests = null;
+    resetShuffleHistory();
     persistLastQueue([], -1);
     set({ queue: [], queueIndex: -1, activeTrack: null, isPlaying: false, isBuffering: false });
     audioEngine.pause();
@@ -1654,6 +1757,13 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
 
         const baseIdx = queueIndex >= 0 && queueIndex < queue.length ? queueIndex : 0;
         const insertIdx = queue.length > 0 ? baseIdx + 1 : 0;
+        if (queue.length > 0 && resumeIndexAfterSongRequests === null) {
+          let nextPlaylistIdx = insertIdx;
+          while (nextPlaylistIdx < queue.length && queue[nextPlaylistIdx]?.isSongRequest) {
+            nextPlaylistIdx++;
+          }
+          resumeIndexAfterSongRequests = nextPlaylistIdx;
+        }
         const nextQueue = [...queue];
         nextQueue.splice(insertIdx, 0, srTrack);
         adjustShuffleOnInsert(insertIdx);
@@ -1758,15 +1868,27 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       }
 
       if (!isPlaying || !activeTrack) {
-        let nextQueue: Track[];
         if (queue.length === 0) {
-          nextQueue = [srTrack];
-        } else {
-          const baseIdx = queueIndex >= 0 && queueIndex < queue.length ? queueIndex : queue.length - 1;
-          nextQueue = [...queue];
-          nextQueue.splice(baseIdx + 1, 0, srTrack);
+          resumeIndexAfterSongRequests = null;
+          await get().playTrack(srTrack, [srTrack], queueSource || 'single');
+          scheduleSongRequestSnapshotSync(true);
+          return;
         }
-        await get().playTrack(srTrack, nextQueue, queueSource || 'single');
+        const baseIdx = queueIndex >= 0 && queueIndex < queue.length ? queueIndex : queue.length - 1;
+        const insertIdx = baseIdx + 1;
+        if (resumeIndexAfterSongRequests === null) {
+          let nextPlaylistIdx = insertIdx;
+          while (nextPlaylistIdx < queue.length && queue[nextPlaylistIdx]?.isSongRequest) {
+            nextPlaylistIdx++;
+          }
+          resumeIndexAfterSongRequests = nextPlaylistIdx;
+        }
+        const nextQueue = [...queue];
+        nextQueue.splice(insertIdx, 0, srTrack);
+        adjustShuffleOnInsert(insertIdx);
+        persistLastQueue(nextQueue, insertIdx, queueSource || 'single');
+        set({ queue: nextQueue, queueIndex: insertIdx, queueSource: queueSource || 'single' });
+        await get().playTrack(srTrack);
         scheduleSongRequestSnapshotSync(true);
         return;
       }
@@ -1775,6 +1897,13 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       let insertIdx = Math.max(0, queueIndex + 1);
       while (insertIdx < queue.length && queue[insertIdx]?.isSongRequest) {
         insertIdx++;
+      }
+      if (resumeIndexAfterSongRequests === null && queue.length > 0) {
+        let nextPlaylistIdx = insertIdx;
+        while (nextPlaylistIdx < queue.length && queue[nextPlaylistIdx]?.isSongRequest) {
+          nextPlaylistIdx++;
+        }
+        resumeIndexAfterSongRequests = nextPlaylistIdx;
       }
       const nextQueue = [...queue];
       nextQueue.splice(insertIdx, 0, srTrack);
@@ -1791,7 +1920,10 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
 
   removeSongRequestById: (trackId: string) => {
     const { queue, queueIndex, activeTrack, queueSource } = get();
-    const targetIdx = queue.findIndex((t) => t.id === trackId && t.isSongRequest);
+    let targetIdx = queue.findIndex((t, idx) => idx > queueIndex && t.id === trackId);
+    if (targetIdx < 0) {
+      targetIdx = queue.findIndex((t) => t.id === trackId);
+    }
     if (targetIdx < 0) return;
     if (targetIdx === queueIndex && activeTrack?.id === trackId) {
       void get().nextTrack();
@@ -1835,8 +1967,11 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
 
   playSongRequestNow: (trackId: string, crossfadeDurationSec = 3) => {
     const run = async () => {
-      const { queue, queueIndex, activeTrack, isPlaying, queueSource } = get();
-      const targetIdx = queue.findIndex((t) => t.id === trackId);
+      const { queue, queueIndex, activeTrack, isPlaying, queueSource, isShuffle } = get();
+      let targetIdx = queue.findIndex((t, idx) => idx > queueIndex && t.id === trackId);
+      if (targetIdx < 0) {
+        targetIdx = queue.findIndex((t) => t.id === trackId);
+      }
       if (targetIdx < 0) return;
 
       const targetTrack = queue[targetIdx];
@@ -1869,6 +2004,20 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
 
       const insertIdx =
         workingQueue.length > 0 ? Math.max(0, Math.min(anchorIdx + 1, workingQueue.length)) : 0;
+
+      if (targetTrack.isSongRequest) {
+        if (!activeTrack?.isSongRequest && resumeIndexAfterSongRequests === null && workingQueue.length > 0) {
+          let nextPlaylistIdx = Math.max(0, anchorIdx + 1);
+          while (nextPlaylistIdx < workingQueue.length && workingQueue[nextPlaylistIdx]?.isSongRequest) {
+            nextPlaylistIdx++;
+          }
+          resumeIndexAfterSongRequests = nextPlaylistIdx;
+        }
+      } else {
+        resumeIndexAfterSongRequests = null;
+        plannedNextShuffleIndex = null;
+      }
+
       workingQueue.splice(insertIdx, 0, targetTrack);
       adjustShuffleOnInsert(insertIdx);
 
@@ -1962,6 +2111,12 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
           audioEngine.setPlaybackState('playing');
           syncTaskbarState({ track: targetTrack, isPlaying: true, isBuffering: false });
           syncDiscordPresence(targetTrack, true, 0, validDur);
+          if (isShuffle && !targetTrack.isSongRequest) {
+            plannedNextShuffleIndex = null;
+            if (!shufflePlayedIndices.includes(finalIdx)) {
+              shufflePlayedIndices.push(finalIdx);
+            }
+          }
           scheduleSongRequestSnapshotSync(true);
 
           setTimeout(() => {
@@ -2069,8 +2224,22 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       const timeRemaining = dur - current;
       const { isCrossfading, queue, queueIndex, isShuffle, repeatMode, isAutoplayLoading } = get();
 
+      const hasUpcomingSongRequest =
+        queueIndex + 1 < queue.length && Boolean(queue[queueIndex + 1]?.isSongRequest);
+      const activeIsSongRequest = Boolean(active?.isSongRequest);
+      const srResumeIdx = activeIsSongRequest
+        ? resumeIndexAfterSongRequests !== null
+          ? resumeIndexAfterSongRequests
+          : queueIndex + 1
+        : null;
+
       // Proactive Autoplay Prefetch when approaching the end of queue
-      const isQueueNearlyFinished = isShuffle
+      const isQueueNearlyFinished = activeIsSongRequest
+        ? !hasUpcomingSongRequest &&
+          srResumeIdx !== null &&
+          srResumeIdx >= queue.length &&
+          (!isShuffle || shufflePlayedIndices.length >= queue.length)
+        : isShuffle
         ? shufflePlayedIndices.length >= queue.length
         : queueIndex >= queue.length - 1;
 
@@ -2085,10 +2254,6 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
         get().appendAutoplayTracks();
       }
 
-      const hasUpcomingSongRequest =
-        queueIndex + 1 < queue.length && Boolean(queue[queueIndex + 1]?.isSongRequest);
-      const activeIsSongRequest = Boolean(active?.isSongRequest);
-
       if (
         crossfadeEnabled &&
         (repeatMode !== 'one' || hasUpcomingSongRequest || activeIsSongRequest) &&
@@ -2101,6 +2266,18 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
         let nextIdx: number | null = null;
         if (hasUpcomingSongRequest) {
           nextIdx = queueIndex + 1;
+        } else if (activeIsSongRequest) {
+          const resumeIdx = srResumeIdx !== null ? srResumeIdx : queueIndex + 1;
+          if (resumeIdx >= 0 && resumeIdx < queue.length) {
+            nextIdx = resumeIdx;
+          } else if (
+            (repeatMode === 'all' || (isShuffle && shufflePlayedIndices.length < queue.length)) &&
+            queue.length > 1
+          ) {
+            nextIdx = 0;
+          } else if (repeatMode === 'off' && settings.autoplay && queueIndex + 1 < queue.length) {
+            nextIdx = queueIndex + 1;
+          }
         } else if (isShuffle) {
           nextIdx = peekNextShuffleQueueIndex(queue.length, queueIndex);
         } else if (queueIndex < queue.length - 1) {
@@ -2160,6 +2337,18 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
                   }
 
                   updatedNextIdx = Math.max(0, Math.min(updatedNextIdx, updatedQueue.length - 1));
+                  if (!nextTrack.isSongRequest) {
+                    resumeIndexAfterSongRequests = null;
+                  } else if (!prevTrack?.isSongRequest && resumeIndexAfterSongRequests === null) {
+                    let nextPlaylistIdx = updatedNextIdx + 1;
+                    while (
+                      nextPlaylistIdx < updatedQueue.length &&
+                      updatedQueue[nextPlaylistIdx]?.isSongRequest
+                    ) {
+                      nextPlaylistIdx++;
+                    }
+                    resumeIndexAfterSongRequests = nextPlaylistIdx;
+                  }
                   persistLastActiveTrack(nextTrack);
                   persistLastQueue(updatedQueue, updatedNextIdx, get().queueSource);
 
@@ -2176,7 +2365,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
                   }));
                   scheduleSongRequestSnapshotSync(true);
 
-                  if (isShuffle && !hasUpcomingSongRequest) {
+                  if (isShuffle && !nextTrack.isSongRequest) {
                     plannedNextShuffleIndex = null;
                     if (!shufflePlayedIndices.includes(updatedNextIdx)) {
                       shufflePlayedIndices.push(updatedNextIdx);
@@ -2685,7 +2874,8 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       if (dur > 0 && dur - ct <= 1.0) {
         lastAdvanceAt = now;
         stallEscalationCount = 0;
-        void (st.repeatMode === 'one' && !st.activeTrack?.isSongRequest
+        const nextInQueue = st.queue[st.queueIndex + 1];
+        void (st.repeatMode === 'one' && !st.activeTrack?.isSongRequest && !nextInQueue?.isSongRequest
           ? get().replayCurrentTrack()
           : get().nextTrack());
         return;
