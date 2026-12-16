@@ -290,9 +290,23 @@ export const useDownloadStore = create<DownloadState & DownloadActions>()((set, 
     if (!window.electronAPI?.showDownloadedFile) return;
     const current = get().downloads[track.id];
     const res = await window.electronAPI.showDownloadedFile({
-      filePath: current?.filePath,
+      filePath: current?.filePath || (track as any)?.filePath,
       track,
     });
+    if (res?.success && res.filePath) {
+      set((s) => ({
+        downloads: {
+          ...s.downloads,
+          [track.id]: {
+            ...(s.downloads[track.id] || { progress: 100, status: 'completed' as const }),
+            status: 'completed',
+            progress: 100,
+            filePath: res.filePath,
+          },
+        },
+      }));
+      return;
+    }
     if (res?.notFound) {
       checkedStatusIds.delete(track.id);
       set((s) => {

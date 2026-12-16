@@ -23,6 +23,8 @@ import {
   Check,
 } from 'lucide-react';
 import { PlaceholderArtwork } from './PlaceholderArtwork';
+import { CoverLightboxModal } from './CoverLightboxModal';
+import { CoverContextMenu } from './CoverContextMenu';
 import { ArtistLinks } from './ArtistLinks';
 import { useShallow } from 'zustand/react/shallow';
 import { PlaybackProgressBar } from './PlaybackProgressBar';
@@ -102,6 +104,12 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
   );
 
   const [isDraggingVolume, setIsDraggingVolume] = useState(false);
+  const [isCoverPreviewOpen, setIsCoverPreviewOpen] = useState(false);
+  const [coverMenu, setCoverMenu] = useState<{ open: boolean; x: number; y: number }>({
+    open: false,
+    x: 0,
+    y: 0,
+  });
   const volumeSliderRef = useRef<HTMLDivElement>(null);
 
   const dlStatus = useDownloadStore((s) =>
@@ -188,7 +196,25 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
         }}
         className="flex items-center gap-2 sm:gap-3 min-w-0 w-full max-w-full overflow-hidden cursor-context-menu"
       >
-        <div className="relative group shrink-0 rounded-lg p-0.5 bg-white/70 dark:bg-white/10 border border-white dark:border-white/10 shadow-sm">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (activeTrack.artworkUrl) {
+              setIsCoverPreviewOpen(true);
+            }
+          }}
+          onContextMenu={(e) => {
+            if (!activeTrack.artworkUrl) return;
+            e.preventDefault();
+            e.stopPropagation();
+            setCoverMenu({ open: true, x: e.clientX, y: e.clientY });
+          }}
+          title={activeTrack.artworkUrl ? activeTrack.title : undefined}
+          className={`relative group shrink-0 rounded-lg p-0.5 bg-white/70 dark:bg-white/10 border border-white dark:border-white/10 shadow-sm transition-transform ${
+            activeTrack.artworkUrl ? 'cursor-pointer hover:scale-[1.04] active:scale-95' : 'cursor-default'
+          }`}
+        >
           <PlaceholderArtwork
             icon={activeTrack.iconName}
             imageUrl={activeTrack.artworkUrl}
@@ -199,7 +225,7 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
             size={52}
             rounded="rounded-md"
           />
-        </div>
+        </button>
 
         <div className="flex-1 min-w-0 pr-1 overflow-hidden flex flex-col justify-center">
           <div className="flex items-center gap-1.5 min-w-0">
@@ -437,6 +463,21 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
         >
           {isFullscreenLyrics ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
         </button>
+        <CoverLightboxModal
+          isOpen={isCoverPreviewOpen}
+          imageUrl={activeTrack.artworkUrl}
+          title={activeTrack.title}
+          subtitle={activeTrack.artist}
+          onClose={() => setIsCoverPreviewOpen(false)}
+        />
+        <CoverContextMenu
+          isOpen={coverMenu.open}
+          x={coverMenu.x}
+          y={coverMenu.y}
+          imageUrl={activeTrack.artworkUrl}
+          suggestedName={`${activeTrack.artist} - ${activeTrack.title}`}
+          onClose={() => setCoverMenu((prev) => ({ ...prev, open: false }))}
+        />
       </div>
     </footer>
   );

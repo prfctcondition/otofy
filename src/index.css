@@ -377,3 +377,42 @@ body.theme-switching *::after {
   z-index: 9999;
 }
 
+/* Living Cover Stage subtle organic float (pure GPU translate3d + rotate) */
+@keyframes otofy-cover-float {
+  0% {
+    transform: translate3d(0, 0px, 0) rotate(-0.35deg);
+  }
+  33% {
+    transform: translate3d(2px, -7px, 0) rotate(0.45deg);
+  }
+  66% {
+    transform: translate3d(-2px, -3px, 0) rotate(-0.25deg);
+  }
+  100% {
+    transform: translate3d(0, 0px, 0) rotate(-0.35deg);
+  }
+}
+
+.otofy-cover-floating {
+  animation: otofy-cover-float 11s ease-in-out infinite;
+  will-change: transform;
+}
+
+.otofy-lyrics-scroll-mask {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    black 11%,
+    black 88%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    black 11%,
+    black 88%,
+    transparent 100%
+  );
+}
+
+

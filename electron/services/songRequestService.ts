@@ -1035,8 +1035,11 @@ class SongRequestService {
 
       const candidate = resolved.track;
 
-      // Enrich missing YouTube duration via getBasicInfo so maxDurationSec & OBS progress bar always have accurate duration
-      if (candidate.source === 'YT' && (!candidate.durationSec || candidate.durationSec <= 0)) {
+      // Enrich missing YouTube duration or generic/Topic artist ("Release", "Unknown Artist") via getBasicInfo
+      const needsArtistEnrich =
+        !candidate.artist ||
+        /^(release|unknown artist|unknown|various artists|topic)$/i.test(candidate.artist.trim());
+      if (candidate.source === 'YT' && (!candidate.durationSec || candidate.durationSec <= 0 || needsArtistEnrich)) {
         try {
           const yt = await innertubeService.getInnertube();
           const info: any = await Promise.race([
@@ -1051,9 +1054,39 @@ class SongRequestService {
             };
           }
           const exactDur = Number(info?.basic_info?.duration || 0);
-          if (Number.isFinite(exactDur) && exactDur > 0) {
+          if (Number.isFinite(exactDur) && exactDur > 0 && (!candidate.durationSec || candidate.durationSec <= 0)) {
             candidate.durationSec = Math.round(exactDur);
             candidate.duration = formatDuration(candidate.durationSec);
+          }
+
+          if (needsArtistEnrich && info?.basic_info) {
+            const desc = String(info.basic_info.short_description || '');
+            // Parse YouTube auto-generated Art Track description:
+            // "Provided to YouTube by ...\n\nTrack Title · Artist 1 · Artist 2"
+            const lines = desc.split(/\r?\n/).map((l: string) => l.trim()).filter(Boolean);
+            const artTrackLine = lines.find((l: string) => l.includes(' · ') && !/^provided to youtube/i.test(l));
+            if (artTrackLine) {
+              const parts = artTrackLine.split(' · ').map((p: string) => p.trim()).filter(Boolean);
+              if (parts.length >= 2) {
+                const parsedTitle = parts[0];
+                const parsedArtists = parts.slice(1).join(', ');
+                if (parsedArtists) {
+                  candidate.artist = parsedArtists;
+                }
+                if (parsedTitle && (!candidate.title || candidate.title === 'Untitled')) {
+                  candidate.title = parsedTitle;
+                }
+              }
+            } else if (info.basic_info.author) {
+              const cleaned = cleanArtistAndTitle(
+                info.basic_info.title || candidate.title,
+                info.basic_info.author
+              );
+              if (cleaned.artist && !/^(release|unknown artist|topic)$/i.test(cleaned.artist)) {
+                candidate.artist = cleaned.artist;
+                if (cleaned.title) candidate.title = cleaned.title;
+              }
+            }
           }
         } catch {}
       }

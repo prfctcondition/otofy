@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('music:resolve-stream', { trackId, source, title, artist, excludeIds, durationSec, forceRefresh }),
   invalidateStreamCache: (trackId: string, source: string) =>
     ipcRenderer.invoke('music:invalidate-stream', { trackId, source }),
+  resolveTrackUrl: (trackId: string, source: string) =>
+    ipcRenderer.invoke('music:resolve-track-url', { trackId, source }),
   searchMusic: (query: string, source?: 'YT' | 'SC' | 'ALL', filterMode?: 'clean' | 'raw') =>
     ipcRenderer.invoke('music:search', { query, source, filterMode }),
   updateDiscordPresence: (payload: any) =>
@@ -221,6 +223,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   clearCache: () => ipcRenderer.invoke('app:clear-cache'),
   getCoverCacheStats: () => ipcRenderer.invoke('cache:getCoverStats'),
   clearCoverCache: () => ipcRenderer.invoke('cache:clearCovers'),
+  copyCoverToClipboard: (url: string) => ipcRenderer.invoke('cover:copy-to-clipboard', { url }),
+  saveCoverToDisk: (url: string, suggestedName?: string) =>
+    ipcRenderer.invoke('cover:save-to-disk', { url, suggestedName }),
   getDownloadsPath: () => ipcRenderer.invoke('storage:get-downloads-path'),
   selectDownloadsFolder: () => ipcRenderer.invoke('storage:select-downloads-folder'),
   openFolder: (folderPath?: string) => ipcRenderer.invoke('storage:open-folder', folderPath),

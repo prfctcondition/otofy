@@ -45,6 +45,29 @@ const getTrackCanonicalUrl = (track: Track): string => {
   return `https://www.youtube.com/results?search_query=${encodeURIComponent(`${track.artist} - ${track.title}`)}`;
 };
 
+const resolveTrackCanonicalUrl = async (track: Track): Promise<string> => {
+  if (track.source === 'SC') {
+    if (track.externalUrl && !track.externalUrl.includes('/search?')) {
+      return track.externalUrl;
+    }
+    if (track.sourceId && track.sourceId.startsWith('http')) {
+      return track.sourceId;
+    }
+    const cleanId = cleanTrackId(track.sourceId || track.id);
+    if (cleanId && /^\d+$/.test(cleanId) && window.electronAPI?.resolveTrackUrl) {
+      try {
+        const permalink = await window.electronAPI.resolveTrackUrl(cleanId, 'SC');
+        if (permalink) {
+          track.externalUrl = permalink;
+          void repo.putTrack({ ...track, externalUrl: permalink }).catch(() => {});
+          return permalink;
+        }
+      } catch {}
+    }
+  }
+  return getTrackCanonicalUrl(track);
+};
+
 interface TrackContextMenuProps {
   track: Track;
   selectedTracks?: Track[];
@@ -336,8 +359,8 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
     }, 800);
   };
 
-  const handleCopyLink = () => {
-    const url = getTrackCanonicalUrl(track);
+  const handleCopyLink = async () => {
+    const url = await resolveTrackCanonicalUrl(track);
     if (url) {
       navigator.clipboard.writeText(url).catch(() => {});
       setCopiedLink(true);
@@ -718,8 +741,8 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
       {/* Open Link in Browser (Single track only) */}
       {!isMulti && (
         <button
-          onClick={() => {
-            const url = getTrackCanonicalUrl(track);
+          onClick={async () => {
+            const url = await resolveTrackCanonicalUrl(track);
             if (url) {
               if (window.electronAPI?.openExternal) {
                 window.electronAPI.openExternal(url);

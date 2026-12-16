@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, session, Tray, Menu, nativeImage, dialog, shell, protocol, net, powerSaveBlocker } from 'electron';
+import { app, BrowserWindow, ipcMain, session, Tray, Menu, nativeImage, dialog, shell, protocol, net, powerSaveBlocker, clipboard } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import dns from 'dns';
@@ -732,6 +732,17 @@ ipcMain.handle(
       return ytResolver.invalidateStreamCache(trackId);
     }
     return false;
+  }
+);
+
+ipcMain.handle(
+  'music:resolve-track-url',
+  async (_event, { trackId, source }: { trackId: string; source: string }) => {
+    const normalizedSource = source?.toUpperCase();
+    if (normalizedSource === 'SC' || source?.toLowerCase() === 'soundcloud') {
+      return await scResolver.getTrackPermalink(trackId);
+    }
+    return null;
   }
 );
 
@@ -1731,34 +1742,28 @@ ipcMain.handle(
   async (_event, payload: { filePath?: string; track?: TrackMetadata }) => {
     const downloadsPath = getDefaultDownloadsPath();
     let targetPath = payload?.filePath;
-
-    if (!targetPath && payload?.track) {
-      const status = downloadService.checkTrackDownloaded(payload.track, downloadsPath);
-      if (status.downloaded && status.filePath) {
-        targetPath = status.filePath;
-      } else {
-        const expectedMp3 = path.join(downloadsPath, downloadService.getExpectedFilename(payload.track, 'mp3'));
-        try {
-          await fs.promises.access(expectedMp3);
-          targetPath = expectedMp3;
-        } catch {}
-        if (!targetPath) {
-          const expectedFlac = path.join(downloadsPath, downloadService.getExpectedFilename(payload.track, 'flac'));
-          try {
-            await fs.promises.access(expectedFlac);
-            targetPath = expectedFlac;
-          } catch {}
-        }
-      }
-    }
-
     let targetExists = false;
+
     if (targetPath) {
       try {
         await fs.promises.access(targetPath);
         targetExists = true;
-      } catch {}
+      } catch {
+        targetPath = undefined;
+      }
     }
+
+    if (!targetExists && payload?.track) {
+      const status = downloadService.checkTrackDownloaded(payload.track, downloadsPath);
+      if (status.downloaded && status.filePath) {
+        targetPath = status.filePath;
+        try {
+          await fs.promises.access(targetPath);
+          targetExists = true;
+        } catch {}
+      }
+    }
+
     if (targetPath && targetExists) {
       shell.showItemInFolder(path.resolve(targetPath));
       return { success: true, filePath: targetPath };
@@ -1777,6 +1782,103 @@ ipcMain.handle('download:get-tracks', async () => {
   const downloadsPath = getDefaultDownloadsPath();
   return downloadService.getDownloadedTracks(downloadsPath);
 });
+
+async function resolveFullCoverAsset(rawUrl: string): Promise<{ buffer: Buffer; contentType: string } | null> {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith('data:image/')) {
+    const match = trimmed.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (!match) return null;
+    return { contentType: match[1], buffer: Buffer.from(match[2], 'base64') };
+  }
+
+  let lookupUrl: string | undefined = trimmed;
+  let lookupHash: string | undefined;
+  if (trimmed.startsWith('otofy-art://')) {
+    try {
+      const parsed = new URL(trimmed);
+      const parts = parsed.pathname.replace(/^\/+/, '').split('/');
+      lookupHash = parts[1] || undefined;
+      lookupUrl = parsed.searchParams.get('url') || undefined;
+    } catch {
+      lookupUrl = undefined;
+    }
+  }
+
+  const cached = await getCachedCover({ tier: 'full', url: lookupUrl, hash: lookupHash });
+  if (cached?.buffer && cached.buffer.byteLength > 0) {
+    return { buffer: cached.buffer, contentType: cached.contentType || 'image/jpeg' };
+  }
+  return null;
+}
+
+ipcMain.handle('cover:copy-to-clipboard', async (_event, { url }: { url: string }) => {
+  try {
+    const asset = await resolveFullCoverAsset(url);
+    if (!asset) {
+      return { success: false, error: 'Could not load cover image.' };
+    }
+    const img = nativeImage.createFromBuffer(asset.buffer);
+    if (img.isEmpty()) {
+      return { success: false, error: 'Unsupported cover image format.' };
+    }
+    clipboard.writeImage(img);
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to copy cover image.' };
+  }
+});
+
+ipcMain.handle(
+  'cover:save-to-disk',
+  async (_event, { url, suggestedName }: { url: string; suggestedName?: string }) => {
+    try {
+      const asset = await resolveFullCoverAsset(url);
+      if (!asset) {
+        return { success: false, error: 'Could not load cover image.' };
+      }
+
+      const ct = asset.contentType.toLowerCase();
+      const ext = ct.includes('png') ? 'png' : ct.includes('webp') ? 'webp' : 'jpg';
+      const safeBase = (suggestedName || 'cover')
+        .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80) || 'cover';
+
+      const defaultPath = path.join(app.getPath('pictures'), `${safeBase}.${ext}`);
+      const saveRes = await dialog.showSaveDialog(mainWindow ?? undefined as any, {
+        title: 'Save Cover Artwork',
+        defaultPath,
+        filters: [
+          { name: 'Image', extensions: [ext, 'png', 'jpg', 'jpeg', 'webp'] },
+          { name: 'All Files', extensions: ['*'] },
+        ],
+      });
+
+      if (saveRes.canceled || !saveRes.filePath) {
+        return { success: false, canceled: true };
+      }
+
+      let outBuffer = asset.buffer;
+      const chosenExt = path.extname(saveRes.filePath).toLowerCase();
+      if (chosenExt === '.png' && !ct.includes('png')) {
+        const img = nativeImage.createFromBuffer(asset.buffer);
+        if (!img.isEmpty()) outBuffer = img.toPNG();
+      } else if ((chosenExt === '.jpg' || chosenExt === '.jpeg') && !ct.includes('jpeg') && !ct.includes('jpg')) {
+        const img = nativeImage.createFromBuffer(asset.buffer);
+        if (!img.isEmpty()) outBuffer = img.toJPEG(95);
+      }
+
+      await fs.promises.writeFile(saveRes.filePath, outBuffer);
+      return { success: true, filePath: saveRes.filePath };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Failed to save cover image.' };
+    }
+  }
+);
 
 let cachedUserProfile: { username: string; avatarUrl: string | null } | null = null;
 

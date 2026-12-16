@@ -535,6 +535,9 @@
     const loadedImg = loaded ? loaded.img : null;
 
     const shouldCircularReveal = Boolean(revealFromHidden || !overlayVisible || activeTheme === 'adaptive' || themeChanged);
+    if (!overlayVisible) {
+      overlayRevealedAt = Date.now();
+    }
     overlayVisible = true;
 
     if (shouldCircularReveal) {
@@ -697,14 +700,60 @@
     renderProgressOnly(estimated, durationSec);
   }, 250);
 
-  // 3.5-Minute Periodic Self-Promo Marquee
+  // 3.5-Minute Periodic Self-Promo Marquee (pause-safe & OBS scene-switch persistent)
   const PROMO_INTERVAL_MS = 210000;
   const PROMO_DURATION_MS = 15500;
+  const PROMO_MIN_VISIBLE_COMMIT_MS = 6000;
+  const PROMO_STORAGE_ACCUM_KEY = 'otofy_obs_promo_accum_ms';
+  const PROMO_STORAGE_TS_KEY = 'otofy_obs_promo_ts';
+  const PROMO_STORAGE_MAX_AGE_MS = 2 * 60 * 60 * 1000; // 2 hours
+
+  let promoAccumMs = 0;
+  let promoShowing = false;
+  let promoStartedAt = 0;
+  let promoLastTickAt = Date.now();
+  let promoLastPersistAt = 0;
+  let overlayRevealedAt = 0;
+
+  // Restore accumulated active playback time across OBS Browser Source reloads / scene switches
+  try {
+    const savedTs = Number(localStorage.getItem(PROMO_STORAGE_TS_KEY) || 0);
+    const savedAccum = Number(localStorage.getItem(PROMO_STORAGE_ACCUM_KEY) || 0);
+    if (
+      Number.isFinite(savedAccum) &&
+      savedAccum > 0 &&
+      savedTs > 0 &&
+      Date.now() - savedTs < PROMO_STORAGE_MAX_AGE_MS
+    ) {
+      promoAccumMs = Math.min(savedAccum, PROMO_INTERVAL_MS);
+    }
+  } catch {}
+
+  function persistPromoAccum(force) {
+    const now = Date.now();
+    if (!force && now - promoLastPersistAt < 5000) return;
+    promoLastPersistAt = now;
+    try {
+      localStorage.setItem(PROMO_STORAGE_ACCUM_KEY, String(Math.floor(promoAccumMs)));
+      localStorage.setItem(PROMO_STORAGE_TS_KEY, String(now));
+    } catch {}
+  }
 
   function hidePromoBar() {
     if (promoHideTimer) {
       clearTimeout(promoHideTimer);
       promoHideTimer = null;
+    }
+    if (promoShowing) {
+      // Only reset the 3.5-min counter if the marquee was actually visible long enough to be read.
+      // If a brief pause or track transition interrupted it right at the start, keep the counter so it replays on resume.
+      const shownFor = Date.now() - promoStartedAt;
+      if (shownFor >= PROMO_MIN_VISIBLE_COMMIT_MS) {
+        promoAccumMs = 0;
+        persistPromoAccum(true);
+      }
+      promoShowing = false;
+      promoStartedAt = 0;
     }
     if (promoSlotEl) {
       promoSlotEl.classList.remove('promo-visible');
@@ -713,14 +762,24 @@
   }
 
   function showPromoBarOnce() {
-    if (!promoEnabled || !isPlaying || !promoSlotEl) return;
+    if (!promoEnabled || !isPlaying || !overlayVisible || !promoSlotEl) return;
     if (promoHideTimer) clearTimeout(promoHideTimer);
+    promoShowing = true;
+    promoStartedAt = Date.now();
     promoSlotEl.classList.remove('promo-visible');
     void promoSlotEl.offsetWidth;
     promoSlotEl.classList.add('promo-visible');
     promoSlotEl.setAttribute('aria-hidden', 'false');
     promoHideTimer = setTimeout(() => {
-      hidePromoBar();
+      promoAccumMs = 0;
+      persistPromoAccum(true);
+      promoShowing = false;
+      promoStartedAt = 0;
+      if (promoSlotEl) {
+        promoSlotEl.classList.remove('promo-visible');
+        promoSlotEl.setAttribute('aria-hidden', 'true');
+      }
+      promoHideTimer = null;
     }, PROMO_DURATION_MS);
   }
 
@@ -728,7 +787,28 @@
     setTimeout(() => showPromoBarOnce(), 2500);
     setInterval(() => showPromoBarOnce(), 25000);
   } else {
-    setInterval(() => showPromoBarOnce(), PROMO_INTERVAL_MS);
+    setInterval(() => {
+      const now = Date.now();
+      const dt = Math.min(Math.max(now - promoLastTickAt, 0), 5000);
+      promoLastTickAt = now;
+
+      if (!promoEnabled || !isPlaying || !overlayVisible) {
+        // Pause counting without resetting accumulated progress
+        return;
+      }
+
+      if (promoShowing) {
+        return;
+      }
+
+      promoAccumMs += dt;
+      persistPromoAccum(false);
+
+      // Trigger once 3.5 min of active playback has accumulated, waiting >=1.2s after reveal animation settles
+      if (promoAccumMs >= PROMO_INTERVAL_MS && now - overlayRevealedAt >= 1200) {
+        showPromoBarOnce();
+      }
+    }, 1000);
   }
 
   function initConnection() {

@@ -88,12 +88,16 @@ export function cleanArtistAndTitle(
   const invalidArtists = [
     'unknown artist',
     'unknown',
+    'release',
+    'topic',
+    'auto-generated',
     'song',
     'video',
     'single',
     'ep',
     'album',
     'various artists',
+    'various',
     'track',
     'audio',
     'undefined',
@@ -148,9 +152,10 @@ export function cleanArtistAndTitle(
     }
   }
 
-  // Final cleanup of surrounding quotes and YouTube trailer pipe tags
+  // Final cleanup of surrounding quotes, broken trailing dashes in parens, and YouTube trailer pipe tags
   title = title
     .replace(/\s{0,}\|\s{0,}[^|]+$/, '')
+    .replace(/\(\s*([^()]+?)\s*[-–—]+\s*\)/g, '($1)')
     .replace(/^["'«]([\s\S]{0,})["'»]$/, '$1')
     .trim();
 

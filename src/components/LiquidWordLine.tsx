@@ -13,6 +13,14 @@ export interface LiquidWordLineProps {
   enableWordGlow?: boolean;
   nextLineTime?: number;
   lineDurationSec?: number;
+  onSeekWord?: (timeSec: number) => void;
+}
+
+function formatWordTime(secs: number): string {
+  if (!Number.isFinite(secs) || secs < 0) return '0:00';
+  const m = Math.floor(secs / 60);
+  const s = Math.floor(secs % 60);
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
 }
 
 /**
@@ -69,6 +77,7 @@ export const LiquidWordLine: React.FC<LiquidWordLineProps> = React.memo(
     enableWordGlow = false,
     nextLineTime,
     lineDurationSec,
+    onSeekWord,
   }) => {
     const fillRefs = useRef<Array<HTMLSpanElement | null>>([]);
     const glowRefs = useRef<Array<HTMLSpanElement | null>>([]);
@@ -136,16 +145,19 @@ export const LiquidWordLine: React.FC<LiquidWordLineProps> = React.memo(
             lastPctRef.current[i] = pct;
             if (pct <= 0) {
               fillEl.style.setProperty('--wp', '0%');
+              fillEl.style.clipPath = 'inset(0 100% 0 0)';
               fillEl.style.visibility = 'hidden';
               fillEl.style.willChange = 'auto';
             } else if (pct >= 100) {
               fillEl.style.setProperty('--wp', '100%');
+              fillEl.style.clipPath = 'none';
               fillEl.style.visibility = 'visible';
               fillEl.style.willChange = 'auto';
             } else {
               fillEl.style.visibility = 'visible';
               fillEl.style.willChange = 'clip-path';
               fillEl.style.setProperty('--wp', `${pct}%`);
+              fillEl.style.clipPath = `inset(-28px calc(100% - ${pct}%) -28px -28px)`;
             }
           }
 
@@ -220,7 +232,34 @@ export const LiquidWordLine: React.FC<LiquidWordLineProps> = React.memo(
       };
     }, [isActive, isPlaying, enableWordGlow, effectiveWords]);
 
+    const canSeekWord = Boolean(hasNativeWords && onSeekWord);
+
     if (!isActive || effectiveWords.length === 0) {
+      if (canSeekWord && line.words && line.words.length > 0) {
+        const hoverWordClass =
+          themeMode === 'light'
+            ? 'hover:text-[#142347] hover:[text-shadow:0_0_8px_rgba(20,35,71,0.22)]'
+            : 'hover:text-white hover:[text-shadow:0_0_12px_rgba(255,255,255,0.55)]';
+        return (
+          <span>
+            {line.words.map((w, idx) => (
+              <React.Fragment key={idx}>
+                <span
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSeekWord?.(w.begin);
+                  }}
+                  title={`Jump to ${formatWordTime(w.begin)}`}
+                  className={`cursor-pointer transition-[color,text-shadow] duration-150 ${hoverWordClass}`}
+                >
+                  {w.text}
+                </span>
+                {idx < line.words!.length - 1 ? ' ' : ''}
+              </React.Fragment>
+            ))}
+          </span>
+        );
+      }
       return <span>{line.text}</span>;
     }
 
@@ -230,6 +269,9 @@ export const LiquidWordLine: React.FC<LiquidWordLineProps> = React.memo(
     const glowTextShadow = isLight
       ? '0 0 6px rgba(20, 35, 71, 0.2)'
       : '0 0 14px rgba(255, 255, 255, 0.75), 0 0 24px rgba(255, 255, 255, 0.28)';
+    const baseHoverWordClass = isLight
+      ? 'transition-[color,text-shadow] duration-150 group-hover/word:!text-[#142347] group-hover/word:[text-shadow:0_0_8px_rgba(20,35,71,0.28)]'
+      : 'transition-[color,text-shadow] duration-150 group-hover/word:!text-white/95 group-hover/word:[text-shadow:0_0_14px_rgba(255,255,255,0.58)]';
 
     return (
       <span>
@@ -237,7 +279,18 @@ export const LiquidWordLine: React.FC<LiquidWordLineProps> = React.memo(
           const separator = idx < effectiveWords.length - 1 ? ' ' : '';
           return (
             <React.Fragment key={idx}>
-              <span className="relative inline-block">
+              <span
+                onClick={
+                  canSeekWord
+                    ? (e) => {
+                        e.stopPropagation();
+                        onSeekWord?.(w.begin);
+                      }
+                    : undefined
+                }
+                title={canSeekWord ? `Jump to ${formatWordTime(w.begin)}` : undefined}
+                className={`relative inline-block ${canSeekWord ? 'group/word cursor-pointer' : ''}`}
+              >
                 {enableWordGlow && (
                   <span
                     ref={(el) => {
@@ -258,7 +311,10 @@ export const LiquidWordLine: React.FC<LiquidWordLineProps> = React.memo(
                     {w.text}
                   </span>
                 )}
-                <span className="relative" style={{ color: dimmedColor }}>
+                <span
+                  className={`relative ${canSeekWord ? baseHoverWordClass : ''}`}
+                  style={{ color: dimmedColor }}
+                >
                   {w.text}
                 </span>
                 <span
@@ -271,7 +327,7 @@ export const LiquidWordLine: React.FC<LiquidWordLineProps> = React.memo(
                     {
                       '--wp': '0%',
                       color: solidColor,
-                      clipPath: 'inset(0 calc(100% - var(--wp, 0%)) 0 0)',
+                      clipPath: 'inset(0 100% 0 0)',
                       visibility: 'hidden',
                     } as React.CSSProperties
                   }

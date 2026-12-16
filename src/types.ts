@@ -430,6 +430,7 @@ declare global {
     electronAPI?: {
       resolveStream: (trackId: string, source: string, title?: string, artist?: string, excludeIds?: string[], durationSec?: number, forceRefresh?: boolean) => Promise<StreamInfo>;
       invalidateStreamCache?: (trackId: string, source: string) => Promise<boolean>;
+      resolveTrackUrl?: (trackId: string, source: string) => Promise<string | null>;
       searchMusic: (query: string, source?: SearchSourceFilter, filterMode?: SearchFilterMode) => Promise<UnifiedSearchResponse | SearchResult[]>;
       updateDiscordPresence?: (payload: any) => Promise<boolean>;
       clearDiscordPresence?: () => Promise<boolean>;
@@ -568,6 +569,8 @@ declare global {
         maxDiskBytes: number;
       }>;
       clearCoverCache?: () => Promise<{ clearedFiles: number; freedBytes: number }>;
+      copyCoverToClipboard?: (url: string) => Promise<{ success: boolean; error?: string }>;
+      saveCoverToDisk?: (url: string, suggestedName?: string) => Promise<{ success: boolean; canceled?: boolean; filePath?: string; error?: string }>;
       getDownloadsPath?: () => Promise<string>;
       selectDownloadsFolder?: () => Promise<string | null>;
       openFolder?: (folderPath?: string) => Promise<boolean>;

@@ -59,6 +59,15 @@ export function useLyricsSync({ enabled, lines, isPlaying, trackKey }: UseLyrics
       return;
     }
 
+    const getSafePlaybackTime = () => {
+      const store = usePlayerStore.getState();
+      // While a newly selected track is still resolving/buffering at 0:00, ignore stale currentTime from the previous track
+      if (store.isBuffering && store.currentTime === 0) {
+        return 0;
+      }
+      return audioEngine.currentTime || 0;
+    };
+
     const syncAt = (timeSec: number) => {
       const currentLines = linesRef.current;
       if (!currentLines || currentLines.length === 0) return;
@@ -69,7 +78,7 @@ export function useLyricsSync({ enabled, lines, isPlaying, trackKey }: UseLyrics
       }
     };
 
-    syncAt(audioEngine.currentTime || 0);
+    syncAt(getSafePlaybackTime());
 
     // Sync paused seeks or track resets without polling rAF
     const unsubStore = usePlayerStore.subscribe((state, prev) => {
@@ -90,14 +99,14 @@ export function useLyricsSync({ enabled, lines, isPlaying, trackKey }: UseLyrics
         rafId = 0;
         return;
       }
-      syncAt(audioEngine.currentTime || 0);
+      syncAt(getSafePlaybackTime());
       rafId = requestAnimationFrame(tick);
     };
 
     const handleVisualActivity = (active: boolean) => {
       if (!running) return;
       if (active) {
-        syncAt(audioEngine.currentTime || 0);
+        syncAt(getSafePlaybackTime());
         if (!rafId) rafId = requestAnimationFrame(tick);
       } else if (rafId) {
         cancelAnimationFrame(rafId);

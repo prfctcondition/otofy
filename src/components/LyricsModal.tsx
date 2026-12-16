@@ -51,6 +51,7 @@ const ModalLyricRow = React.memo<ModalLyricRowProps>(
         isPlaying={isPlaying}
         themeMode={themeMode}
         hasWordSync={hasWordSync}
+        onSeekWord={onSeek}
       />
     </div>
   )
@@ -100,10 +101,15 @@ export const LyricsModal: React.FC<LyricsModalProps> = ({ isOpen, onClose }) => 
     setIsLoading(true);
     setLyricsData(null);
 
+    const effectiveDuration =
+      usePlayerStore.getState().duration > 0
+        ? usePlayerStore.getState().duration
+        : activeTrack.durationSec;
+
     getTrackLyrics(
       activeTrack.title,
       activeTrack.artist,
-      activeTrack.durationSec,
+      effectiveDuration,
       activeTrack.sourceId || activeTrack.id,
       activeTrack.id
     ).then((data) => {
@@ -123,7 +129,11 @@ export const LyricsModal: React.FC<LyricsModalProps> = ({ isOpen, onClose }) => 
 
     setIsLoading(true);
     try {
-      const candidates = await searchLyricsCandidates(customSearch.trim());
+      const effectiveDuration =
+        usePlayerStore.getState().duration > 0
+          ? usePlayerStore.getState().duration
+          : activeTrack?.durationSec;
+      const candidates = await searchLyricsCandidates(customSearch.trim(), effectiveDuration);
       if (candidates.length > 0) {
         const best = candidates[0];
         setLyricsData(best);
@@ -153,10 +163,14 @@ export const LyricsModal: React.FC<LyricsModalProps> = ({ isOpen, onClose }) => 
     );
     setIsLoading(true);
     setLyricsData(null);
+    const effectiveDuration =
+      usePlayerStore.getState().duration > 0
+        ? usePlayerStore.getState().duration
+        : activeTrack.durationSec;
     getTrackLyrics(
       activeTrack.title,
       activeTrack.artist,
-      activeTrack.durationSec,
+      effectiveDuration,
       activeTrack.sourceId || activeTrack.id,
       activeTrack.id
     ).then((data) => {

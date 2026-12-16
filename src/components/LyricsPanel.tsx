@@ -52,6 +52,7 @@ const PanelLyricRow = React.memo<PanelLyricRowProps>(
         isPlaying={isPlaying}
         themeMode={themeMode}
         hasWordSync={hasWordSync}
+        onSeekWord={onSeek}
       />
     </div>
   )
@@ -119,11 +120,17 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
     setIsLoading(true);
     setLyricsData(null);
 
+    const effectiveDuration =
+      usePlayerStore.getState().duration > 0
+        ? usePlayerStore.getState().duration
+        : activeTrack.durationSec;
+
     getTrackLyrics(
       activeTrack.title,
       activeTrack.artist,
-      activeTrack.durationSec,
-      activeTrack.sourceId || activeTrack.id
+      effectiveDuration,
+      activeTrack.sourceId || activeTrack.id,
+      activeTrack.id
     ).then((data) => {
       if (!isMounted) return;
       setLyricsData(data);
@@ -141,7 +148,11 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
 
     setIsLoading(true);
     try {
-      const results = await searchLyricsCandidates(customSearch.trim());
+      const effectiveDuration =
+        usePlayerStore.getState().duration > 0
+          ? usePlayerStore.getState().duration
+          : activeTrack?.durationSec;
+      const results = await searchLyricsCandidates(customSearch.trim(), effectiveDuration);
       setCandidates(results);
       setIsSearching(true);
     } catch {
@@ -217,10 +228,14 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
     );
     setIsLoading(true);
     setLyricsData(null);
+    const effectiveDuration =
+      usePlayerStore.getState().duration > 0
+        ? usePlayerStore.getState().duration
+        : activeTrack.durationSec;
     getTrackLyrics(
       activeTrack.title,
       activeTrack.artist,
-      activeTrack.durationSec,
+      effectiveDuration,
       activeTrack.sourceId || activeTrack.id,
       activeTrack.id
     ).then((data) => {

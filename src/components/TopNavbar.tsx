@@ -149,6 +149,15 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
     }
   };
 
+  const handleSearchFocusOrClick = () => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) return;
+    onSearchChange(searchQuery);
+    if (searchStore.results.length === 0 && !searchStore.isSearching) {
+      searchStore.search(trimmed);
+    }
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
       if (searchTimeoutRef.current) {
@@ -249,6 +258,8 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
             type="text"
             value={searchQuery}
             onChange={handleSearchChange}
+            onFocus={handleSearchFocusOrClick}
+            onClick={handleSearchFocusOrClick}
             onPaste={handleSearchPaste}
             onKeyDown={handleKeyDown}
             placeholder={t.nav.searchPlaceholder}

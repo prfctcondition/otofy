@@ -46,18 +46,69 @@ export function checkTrackDownloaded(
   track: TrackMetadata,
   downloadsPath: string
 ): { downloaded: boolean; format?: DownloadFormat; filePath?: string } {
+  const directPath = (track as any)?.filePath;
+  if (typeof directPath === 'string' && directPath.trim() && fs.existsSync(directPath)) {
+    const ext = path.extname(directPath).toLowerCase() === '.flac' ? 'flac' : 'mp3';
+    return { downloaded: true, format: ext, filePath: directPath };
+  }
+
   if (!downloadsPath || !fs.existsSync(downloadsPath)) {
     return { downloaded: false };
   }
 
-  const mp3File = path.join(downloadsPath, getExpectedFilename(track, 'mp3'));
+  const expectedMp3Name = getExpectedFilename(track, 'mp3');
+  const expectedFlacName = getExpectedFilename(track, 'flac');
+
+  const mp3File = path.join(downloadsPath, expectedMp3Name);
   if (fs.existsSync(mp3File)) {
     return { downloaded: true, format: 'mp3', filePath: mp3File };
   }
 
-  const flacFile = path.join(downloadsPath, getExpectedFilename(track, 'flac'));
+  const flacFile = path.join(downloadsPath, expectedFlacName);
   if (fs.existsSync(flacFile)) {
     return { downloaded: true, format: 'flac', filePath: flacFile };
+  }
+
+  // Fallback: check case-insensitive / normalized match in root and 1-level playlist subfolders
+  const normalizeName = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/\.[^.]+$/, '')
+      .replace(/[^a-z0-9а-яё]+/gi, ' ')
+      .trim();
+  const targetNorm = normalizeName(expectedMp3Name);
+  const titleOnlyNorm = normalizeName(track.title || '');
+
+  const searchDirs = [downloadsPath];
+  try {
+    const rootEntries = fs.readdirSync(downloadsPath, { withFileTypes: true });
+    for (const entry of rootEntries) {
+      if (entry.isDirectory()) {
+        searchDirs.push(path.join(downloadsPath, entry.name));
+      }
+    }
+  } catch {}
+
+  for (const dir of searchDirs) {
+    try {
+      const files = fs.readdirSync(dir, { withFileTypes: true });
+      for (const f of files) {
+        if (!f.isFile()) continue;
+        const lower = f.name.toLowerCase();
+        if (!lower.endsWith('.mp3') && !lower.endsWith('.flac') && !lower.endsWith('.wav') && !lower.endsWith('.m4a') && !lower.endsWith('.ogg')) {
+          continue;
+        }
+        const fNorm = normalizeName(f.name);
+        if (
+          fNorm === targetNorm ||
+          (titleOnlyNorm.length >= 4 && fNorm.endsWith(titleOnlyNorm))
+        ) {
+          const full = path.join(dir, f.name);
+          const format: DownloadFormat = lower.endsWith('.flac') ? 'flac' : 'mp3';
+          return { downloaded: true, format, filePath: full };
+        }
+      }
+    } catch {}
   }
 
   return { downloaded: false };

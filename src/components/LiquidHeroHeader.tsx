@@ -28,6 +28,8 @@ import {
 } from 'lucide-react';
 import { Playlist, Track, isSystemPlaylist, isUserPlaylist } from '../types';
 import { PlaceholderArtwork } from './PlaceholderArtwork';
+import { CoverLightboxModal } from './CoverLightboxModal';
+import { CoverContextMenu } from './CoverContextMenu';
 import { splitArtists } from '../utils/trackUtils';
 import { useLibraryStore } from '../store/libraryStore';
 import { useToastStore } from '../store/toastStore';
@@ -73,6 +75,12 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
   onSelectArtist,
 }) => {
   const { t } = useTranslation();
+  const [isCoverPreviewOpen, setIsCoverPreviewOpen] = useState(false);
+  const [coverMenu, setCoverMenu] = useState<{ open: boolean; x: number; y: number }>({
+    open: false,
+    x: 0,
+    y: 0,
+  });
   const optionsMenuRef = useRef<HTMLDivElement>(null);
   const isLikedSongs =
     playlist.id === 'pl-liked' ||
@@ -299,7 +307,18 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
 
     if (playlist.type === 'Artist') {
       return (
-        <div className="relative w-44 h-44 sm:w-52 sm:h-52 rounded-full shadow-[0_16px_36px_rgba(0,0,0,0.4)] border-2 border-white/90 dark:border-white/20 overflow-hidden group select-none shrink-0 p-1 bg-white/75 dark:bg-white/10 ring-4 ring-black/5 dark:ring-white/15">
+        <div
+          onClick={() => resolvedArtwork && setIsCoverPreviewOpen(true)}
+          onContextMenu={(e) => {
+            if (!resolvedArtwork) return;
+            e.preventDefault();
+            e.stopPropagation();
+            setCoverMenu({ open: true, x: e.clientX, y: e.clientY });
+          }}
+          className={`relative w-44 h-44 sm:w-52 sm:h-52 rounded-full shadow-[0_16px_36px_rgba(0,0,0,0.4)] border-2 border-white/90 dark:border-white/20 overflow-hidden group select-none shrink-0 p-1 bg-white/75 dark:bg-white/10 ring-4 ring-black/5 dark:ring-white/15 ${
+            resolvedArtwork ? 'cursor-pointer' : ''
+          }`}
+        >
           <PlaceholderArtwork
             icon="user"
             imageUrl={resolvedArtwork}
@@ -316,7 +335,15 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
 
     if (resolvedArtwork) {
       return (
-        <div className="relative w-44 h-44 sm:w-52 sm:h-52 rounded-2xl shadow-[0_16px_36px_rgba(0,0,0,0.3)] border border-white/40 dark:border-white/15 overflow-hidden group select-none shrink-0">
+        <div
+          onClick={() => setIsCoverPreviewOpen(true)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setCoverMenu({ open: true, x: e.clientX, y: e.clientY });
+          }}
+          className="relative w-44 h-44 sm:w-52 sm:h-52 rounded-2xl shadow-[0_16px_36px_rgba(0,0,0,0.3)] border border-white/40 dark:border-white/15 overflow-hidden group select-none shrink-0 cursor-pointer"
+        >
           <PlaceholderArtwork
             icon={playlist.iconName || 'disc'}
             imageUrl={resolvedArtwork}
@@ -1040,6 +1067,21 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
           </div>
         </div>
       )}
+      <CoverLightboxModal
+        isOpen={isCoverPreviewOpen}
+        imageUrl={playlist.artworkUrl || tracks?.[0]?.artworkUrl}
+        title={playlist.title}
+        subtitle={playlist.creator}
+        onClose={() => setIsCoverPreviewOpen(false)}
+      />
+      <CoverContextMenu
+        isOpen={coverMenu.open}
+        x={coverMenu.x}
+        y={coverMenu.y}
+        imageUrl={playlist.artworkUrl || tracks?.[0]?.artworkUrl}
+        suggestedName={playlist.title}
+        onClose={() => setCoverMenu((prev) => ({ ...prev, open: false }))}
+      />
     </div>
   );
 };

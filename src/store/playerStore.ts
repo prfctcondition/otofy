@@ -1599,10 +1599,12 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
     if (queue.length === 0) return;
 
     const now = Date.now();
+    const liveTime = Number.isFinite(audioEngine.currentTime) ? audioEngine.currentTime : currentTime;
 
     // Standard player behavior (Spotify/Apple Music):
-    // If playing past 3s and not double-clicked within 1.5s: restart current track from beginning
-    if (currentTime > 3 && now - lastPrevClickTime > 1500) {
+    // If at least 3s have played and not double-clicked within 1.5s: restart current track from beginning.
+    // If under 3s have played: skip straight back to the previous track.
+    if (liveTime >= 3 && now - lastPrevClickTime > 1500) {
       audioEngine.seek(0);
       set({ currentTime: 0 });
       lastPrevClickTime = now;
@@ -1611,8 +1613,8 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
 
     lastPrevClickTime = 0;
 
-    // In Shuffle mode: return through playback history
-    if (isShuffle && playbackHistory.length > 0) {
+    // In Shuffle mode (or at index 0 with history): return through playback history
+    if ((isShuffle || queueIndex <= 0) && playbackHistory.length > 0) {
       const nextHistory = [...playbackHistory];
       const previousTrack = nextHistory.pop()!;
       set({ playbackHistory: nextHistory });

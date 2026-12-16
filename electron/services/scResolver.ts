@@ -1289,6 +1289,31 @@ export async function getTracksPopularity(
   return result;
 }
 
+const scPermalinkCache = new LRUCache<string>({
+  maxEntries: 500,
+  defaultTtlMs: 24 * 60 * 60 * 1000,
+});
+
+export async function getTrackPermalink(trackId: string): Promise<string | null> {
+  const cleanId = cleanScTrackId(trackId);
+  if (!cleanId || !/^\d+$/.test(cleanId)) return null;
+
+  const cached = scPermalinkCache.get(cleanId);
+  if (cached) return cached;
+
+  try {
+    const res = await fetchSC(`https://api-v2.soundcloud.com/tracks/${encodeURIComponent(cleanId)}`);
+    if (!res.ok) return null;
+    const data: any = await res.json();
+    const url = typeof data?.permalink_url === 'string' ? data.permalink_url.trim() : '';
+    if (url && url.startsWith('http')) {
+      scPermalinkCache.set(cleanId, url);
+      return url;
+    }
+  } catch {}
+  return null;
+}
+
 export default {
   resolve,
   resolveBySearch,
@@ -1302,6 +1327,7 @@ export default {
   formatDuration,
   fetchSC,
   resolveUrl,
+  getTrackPermalink,
   getTracksPopularity,
   invalidateStreamCache,
 };
