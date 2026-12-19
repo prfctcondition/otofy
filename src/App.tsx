@@ -1038,8 +1038,7 @@ export default function App() {
     const cleanName = artistName.trim();
     const artistViewId = `artist-${cleanName.toLowerCase().replace(/\s+/g, '-')}`;
 
-    // Instant optimistic navigation
-    libraryStore.setTracklistSort('popularity', 'desc');
+    // Instant optimistic navigation (setCustomPlaylistView applies Artist popularity sort without overwriting saved playlist sort)
     const initialExternalUrl = browseId
       ? (source === 'SC'
           ? (browseId.startsWith('http') ? browseId : `https://soundcloud.com/${browseId}`)
@@ -1341,10 +1340,6 @@ export default function App() {
               ? `https://music.youtube.com/browse/${cleanBrowseId}`
               : undefined))
       : undefined;
-
-    if (useLibraryStore.getState().tracklistSortBy === 'custom') {
-      libraryStore.setTracklistSort('dateAdded', 'asc');
-    }
 
     if (hasCachedTracks && savedAlbum?.tracks) {
       libraryStore.setCustomPlaylistView(initialTitle, savedAlbum.tracks, {

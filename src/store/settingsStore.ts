@@ -98,7 +98,7 @@ export const useSettingsStore = create<SettingsState>()(
       closeToTray: true,
       downloadsPath: '',
       hardwareAcceleration: true,
-      pauseAnimationsOnBlur: true,
+      pauseAnimationsOnBlur: false,
       discordPresenceMode: 'listening',
       obsOverlayEnabled: true,
       sidebarWidth: 288,
@@ -242,15 +242,15 @@ export const useSettingsStore = create<SettingsState>()(
         if (window.electronAPI?.setObsOverlayEnabled) {
           window.electronAPI.setObsOverlayEnabled(state.obsOverlayEnabled !== false).catch(() => {});
         }
-        setPauseAnimationsOnBlurState(state.pauseAnimationsOnBlur !== false);
+        setPauseAnimationsOnBlurState(state.pauseAnimationsOnBlur === true);
       },
     }),
     {
       name: 'otofy-settings',
-      version: 3,
+      version: 4,
       onRehydrateStorage: () => (state) => {
         if (state) {
-          setPauseAnimationsOnBlurState(state.pauseAnimationsOnBlur !== false);
+          setPauseAnimationsOnBlurState(state.pauseAnimationsOnBlur === true);
         }
       },
       migrate: (persistedState: any, version: number) => {
@@ -266,6 +266,12 @@ export const useSettingsStore = create<SettingsState>()(
           nextState = {
             ...nextState,
             autoplay: false,
+          };
+        }
+        if (version < 4) {
+          nextState = {
+            ...nextState,
+            pauseAnimationsOnBlur: false,
           };
         }
         return nextState;

@@ -1,6 +1,6 @@
 let electronVisible = true;
 let windowFocused = true;
-let pauseAnimationsOnBlur = true;
+let pauseAnimationsOnBlur = false;
 
 const visibilityListeners = new Set<(visible: boolean) => void>();
 const visualListeners = new Set<(active: boolean) => void>();
@@ -106,6 +106,15 @@ export function isAppFocused(): boolean {
 export function shouldAnimateVisuals(): boolean {
   ensureInit();
   return !computeIsHidden() && (windowFocused || !pauseAnimationsOnBlur);
+}
+
+/**
+ * Returns true when the window is open & visible (e.g. on a second monitor) while unfocused
+ * and blur-freeze is disabled — allows hot rAF loops to apply gentle eco-throttling without freezing.
+ */
+export function isUnfocusedVisible(): boolean {
+  ensureInit();
+  return !computeIsHidden() && !windowFocused && !pauseAnimationsOnBlur;
 }
 
 /**

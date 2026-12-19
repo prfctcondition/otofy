@@ -219,14 +219,15 @@ class DiscordRpcService {
       return;
     }
 
-    const artistName = data.artist || 'Unknown Artist';
+    const cleanArtist = (data.artist || 'Unknown Artist').trim();
     const rawTitle = data.title || 'Unknown Track';
 
-    const cleanTitle = rawTitle.replace(/^Listening to /i, '').trim();
-    const formattedTitle = artistName && cleanTitle
-      ? `${artistName} - ${cleanTitle}`
-      : (cleanTitle || artistName);
-    const detailsText = formattedTitle.length > 128 ? `${formattedTitle.slice(0, 125)}...` : formattedTitle;
+    const cleanTitle = rawTitle.replace(/^Listening to /i, '').trim() || 'Unknown Track';
+    const detailsTrimmed = cleanTitle.length > 128 ? `${cleanTitle.slice(0, 125)}...` : cleanTitle;
+    const detailsText = detailsTrimmed.length < 2 ? `${detailsTrimmed} ` : detailsTrimmed;
+
+    const stateTrimmed = cleanArtist.length > 128 ? `${cleanArtist.slice(0, 125)}...` : cleanArtist;
+    const stateText = stateTrimmed ? (stateTrimmed.length < 2 ? `${stateTrimmed} ` : stateTrimmed) : '';
 
     // Large image: direct HTTPS URL of album cover, fallback to 'logo'
     const rawArtwork = (data.artworkUrl || '').trim();
@@ -245,8 +246,10 @@ class DiscordRpcService {
 
     const activity: any = {
       type: isListening ? 2 : 0,
+      status_display_type: 2, // StatusDisplayType.DETAILS: show "Otofy • <Title>" in member list
       name: 'Otofy',
       details: detailsText,
+      ...(stateText ? { state: stateText } : {}),
       timestamps: isListening
         ? { start: startTimestamp, end: endTimestamp }
         : { start: startTimestamp },

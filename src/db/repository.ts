@@ -178,6 +178,35 @@ export const repo = {
     const tracks = await db.tracks.where('id').anyOf(trackIds).toArray();
     // Maintain order
     const trackMap = new Map(tracks.map(t => [t.id, t]));
+
+    // Cross-reference Liked Songs canonically so tracks in ANY playlist accurately reflect liked status
+    let likedIndex: {
+      ids: Set<string>;
+      cids: Set<string>;
+      normMap: Map<string, DbTrack[]>;
+    } | null = null;
+    if (playlistId !== 'pl-liked') {
+      const likedPts = await db.playlistTracks.where('playlistId').equals('pl-liked').toArray();
+      const likedIds = likedPts.map((pt) => pt.trackId);
+      const likedRows = likedIds.length > 0 ? await db.tracks.where('id').anyOf(likedIds).toArray() : [];
+      const ids = new Set<string>(likedIds);
+      const cids = new Set<string>();
+      const normMap = new Map<string, DbTrack[]>();
+      for (const lr of likedRows) {
+        ids.add(lr.id);
+        if (lr.sourceId) ids.add(lr.sourceId);
+        const cid = extractCanonicalTrackId(lr.sourceId || lr.id);
+        if (cid) cids.add(cid);
+        const nk = getNormalizedTrackKey(lr);
+        if (nk) {
+          const arr = normMap.get(nk);
+          if (arr) arr.push(lr);
+          else normMap.set(nk, [lr]);
+        }
+      }
+      likedIndex = { ids, cids, normMap };
+    }
+
     const uniqueTracks: Track[] = [];
     const duplicatePtIds: number[] = [];
     const dedupeIndex = createTrackDedupeIndex();
@@ -188,6 +217,24 @@ export const repo = {
       const track = dbTrackToTrack(t);
       if (playlistId === 'pl-liked') {
         track.isLiked = true;
+      } else if (likedIndex) {
+        const cid = extractCanonicalTrackId(track.sourceId || track.id);
+        let inLiked =
+          likedIndex.ids.has(track.id) ||
+          Boolean(track.sourceId && likedIndex.ids.has(track.sourceId)) ||
+          Boolean(cid && likedIndex.cids.has(cid));
+        if (!inLiked) {
+          const nk = getNormalizedTrackKey(track);
+          const candidates = nk ? likedIndex.normMap.get(nk) : undefined;
+          if (candidates && candidates.length > 0) {
+            const dur = typeof track.durationSec === 'number' && track.durationSec > 0 ? track.durationSec : -1;
+            inLiked = candidates.some((et) => {
+              if (dur < 0 || typeof et.durationSec !== 'number' || et.durationSec <= 0) return true;
+              return Math.abs(et.durationSec - dur) <= 6;
+            });
+          }
+        }
+        track.isLiked = inLiked;
       }
       if (pt.addedAt && typeof pt.addedAt === 'number') {
         track.dateAdded = new Date(pt.addedAt).toISOString();
@@ -593,21 +640,186 @@ export const repo = {
     });
   },
 
+  async getLikedTrackMatches(tracks: MinimalTrackInfo[]): Promise<boolean[]> {
+    if (!tracks || tracks.length === 0) return [];
+    const likedPts = await db.playlistTracks.where('playlistId').equals('pl-liked').toArray();
+    if (likedPts.length === 0) return tracks.map(() => false);
+
+    const likedIds = likedPts.map((pt) => pt.trackId);
+    const likedRows = await db.tracks.where('id').anyOf(likedIds).toArray();
+    const idSet = new Set<string>(likedIds);
+    const cidSet = new Set<string>();
+    const normMap = new Map<string, DbTrack[]>();
+
+    for (const lr of likedRows) {
+      idSet.add(lr.id);
+      if (lr.sourceId) idSet.add(lr.sourceId);
+      const cid = extractCanonicalTrackId(lr.sourceId || lr.id);
+      if (cid) cidSet.add(cid);
+      const nk = getNormalizedTrackKey(lr);
+      if (nk) {
+        const arr = normMap.get(nk);
+        if (arr) arr.push(lr);
+        else normMap.set(nk, [lr]);
+      }
+    }
+
+    return tracks.map((track) => {
+      if (track.id && idSet.has(track.id)) return true;
+      if (track.sourceId && idSet.has(track.sourceId)) return true;
+      const cid = extractCanonicalTrackId(track.sourceId || track.id);
+      if (cid && cidSet.has(cid)) return true;
+      const nk = getNormalizedTrackKey(track);
+      const candidates = nk ? normMap.get(nk) : undefined;
+      if (!candidates || candidates.length === 0) return false;
+      const dur = typeof track.durationSec === 'number' && track.durationSec > 0 ? track.durationSec : -1;
+      return candidates.some((et) => {
+        if (dur < 0 || typeof et.durationSec !== 'number' || et.durationSec <= 0) return true;
+        return Math.abs(et.durationSec - dur) <= 6;
+      });
+    });
+  },
+
+  async setTracksLiked(
+    tracks: Track[],
+    liked: boolean
+  ): Promise<{ changedCount: number; affectedIds: string[]; likedSongCount: number }> {
+    if (!tracks || tracks.length === 0) {
+      const count = await db.playlistTracks.where('playlistId').equals('pl-liked').count();
+      return { changedCount: 0, affectedIds: [], likedSongCount: count };
+    }
+
+    const affectedIdSet = new Set<string>();
+    let changedCount = 0;
+
+    if (liked) {
+      for (const track of tracks) {
+        const existing = await db.tracks.get(track.id);
+        if (!existing) {
+          await this.putTrack({ ...track, isLiked: true });
+        } else if (!existing.isLiked) {
+          await db.tracks.update(track.id, { isLiked: true });
+        }
+        const added = await this.addTrackToPlaylist('pl-liked', track.id);
+        if (added) changedCount++;
+        affectedIdSet.add(track.id);
+      }
+      const count = await db.playlistTracks.where('playlistId').equals('pl-liked').count();
+      return { changedCount, affectedIds: Array.from(affectedIdSet), likedSongCount: count };
+    }
+
+    // Unlike: find ALL matching rows in pl-liked (exact ID, sourceId, canonical ID, or normalized title+artist)
+    const likedPts = await db.playlistTracks.where('playlistId').equals('pl-liked').toArray();
+    const likedTrackIds = likedPts.map((pt) => pt.trackId);
+    const likedRows = likedTrackIds.length > 0 ? await db.tracks.where('id').anyOf(likedTrackIds).toArray() : [];
+    const likedRowMap = new Map(likedRows.map((r) => [r.id, r]));
+
+    const targetIds = new Set<string>();
+    const targetCids = new Set<string>();
+    const targetNorms: Array<{ key: string; dur: number }> = [];
+
+    for (const t of tracks) {
+      if (t.id) {
+        targetIds.add(t.id);
+        affectedIdSet.add(t.id);
+      }
+      if (t.sourceId) targetIds.add(t.sourceId);
+      const cid = extractCanonicalTrackId(t.sourceId || t.id);
+      if (cid) targetCids.add(cid);
+      const nk = getNormalizedTrackKey(t);
+      if (nk) {
+        targetNorms.push({
+          key: nk,
+          dur: typeof t.durationSec === 'number' && t.durationSec > 0 ? t.durationSec : -1,
+        });
+      }
+    }
+
+    const ptIdsToDelete: number[] = [];
+    const matchedLikedTrackIds = new Set<string>();
+
+    for (const pt of likedPts) {
+      const row = likedRowMap.get(pt.trackId);
+      let matched = targetIds.has(pt.trackId);
+      if (!matched && row) {
+        if (row.sourceId && targetIds.has(row.sourceId)) {
+          matched = true;
+        } else {
+          const rowCid = extractCanonicalTrackId(row.sourceId || row.id);
+          if (rowCid && targetCids.has(rowCid)) {
+            matched = true;
+          } else if (targetNorms.length > 0) {
+            const rowNorm = getNormalizedTrackKey(row);
+            if (rowNorm) {
+              matched = targetNorms.some((tn) => {
+                if (tn.key !== rowNorm) return false;
+                if (tn.dur < 0 || typeof row.durationSec !== 'number' || row.durationSec <= 0) return true;
+                return Math.abs(row.durationSec - tn.dur) <= 6;
+              });
+            }
+          }
+        }
+      }
+
+      if (matched) {
+        if (pt.id !== undefined) ptIdsToDelete.push(pt.id);
+        matchedLikedTrackIds.add(pt.trackId);
+        affectedIdSet.add(pt.trackId);
+      }
+    }
+
+    if (ptIdsToDelete.length > 0) {
+      await db.playlistTracks.bulkDelete(ptIdsToDelete);
+      changedCount = matchedLikedTrackIds.size;
+    }
+
+    // Clear isLiked flag on all matched and incoming track IDs in db.tracks
+    const idsToUnmark = Array.from(affectedIdSet);
+    if (idsToUnmark.length > 0) {
+      await db.tracks.where('id').anyOf(idsToUnmark).modify({ isLiked: false });
+    }
+
+    // Tombstone removed IDs on pl-liked so cloud sync does not resurrect them
+    const pl = await db.playlists.get('pl-liked');
+    const removedSet = new Set<string>(pl?.removedTrackIds || []);
+    for (const id of idsToUnmark) {
+      removedSet.add(id);
+      const row = likedRowMap.get(id);
+      if (row?.sourceId) removedSet.add(row.sourceId);
+      const match = id.match(/([a-zA-Z0-9_-]{11})$/);
+      if (match) removedSet.add(match[1]);
+    }
+    for (const t of tracks) {
+      if (t.sourceId) removedSet.add(t.sourceId);
+    }
+
+    const remainingCount = await db.playlistTracks.where('playlistId').equals('pl-liked').count();
+    await db.playlists.update('pl-liked', {
+      songCount: remainingCount,
+      updatedAt: Date.now(),
+      removedTrackIds: Array.from(removedSet),
+    });
+
+    return {
+      changedCount,
+      affectedIds: idsToUnmark,
+      likedSongCount: remainingCount,
+    };
+  },
+
   async toggleLike(trackId: string, trackData?: Track): Promise<boolean> {
     let track = await db.tracks.get(trackId);
     if (!track && trackData) {
       await this.putTrack(trackData);
       track = await db.tracks.get(trackId);
     }
-    if (!track) return false;
-    const newLiked = !track.isLiked;
-    await db.tracks.update(trackId, { isLiked: newLiked });
-    if (newLiked) {
-      await this.addTrackToPlaylist('pl-liked', trackId);
-    } else {
-      await this.removeTrackFromPlaylist('pl-liked', trackId);
-    }
-    return newLiked;
+    const target: Track | undefined = track ? dbTrackToTrack(track) : trackData;
+    if (!target) return false;
+
+    const currentlyLiked = await this.isTrackInPlaylist('pl-liked', target);
+    const nextLiked = !currentlyLiked;
+    await this.setTracksLiked([target], nextLiked);
+    return nextLiked;
   },
 
   async getLikedTracks(): Promise<Track[]> {

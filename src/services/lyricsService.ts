@@ -638,7 +638,7 @@ async function fetchLrclibWithRetry(
     try {
       const res = await fetch(url, {
         headers: {
-          'User-Agent': 'Otofy-Music/1.2.19 (https://github.com/prfctcondition/otofy)',
+          'User-Agent': 'Otofy-Music/1.2.20 (https://github.com/prfctcondition/otofy)',
         },
         signal: AbortSignal.timeout(timeoutMs),
       });

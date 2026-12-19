@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { usePlayerStore, parseDurationToSeconds } from '../store/playerStore';
 import { audioEngine } from '../audio/AudioEngine';
 import {
+  isUnfocusedVisible,
   isVisualSleep,
   shouldAnimateVisuals,
   subscribeVisualActivity,
@@ -124,19 +125,26 @@ export const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = ({ varian
 
     let rafId = 0;
     let running = true;
+    let lastTickAt = 0;
 
     const stopRaf = () => {
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = 0;
       }
+      lastTickAt = 0;
     };
 
-    const tick = () => {
+    const tick = (now: number) => {
       if (!running || isVisualSleep()) {
         rafId = 0;
         return;
       }
+      if (isUnfocusedVisible() && lastTickAt > 0 && now - lastTickAt < 15.5) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+      lastTickAt = now;
       if (!isSeekingRef.current) {
         applyDomProgress(audioEngine.currentTime || 0, safeDurationRef.current);
       }

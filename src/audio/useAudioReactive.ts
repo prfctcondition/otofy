@@ -1,7 +1,7 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import { audioEngine } from './AudioEngine';
 import { usePlayerStore } from '../store/playerStore';
-import { shouldAnimateVisuals, subscribeVisualActivity } from '../utils/windowVisibility';
+import { isUnfocusedVisible, shouldAnimateVisuals, subscribeVisualActivity } from '../utils/windowVisibility';
 
 interface AudioReactiveOptions {
   baseScale?: number;
@@ -68,6 +68,11 @@ export function useAudioReactive(
       if (!isRunning) return;
       if (!shouldAnimateVisuals() || audioEngine.paused) {
         stopLoop();
+        return;
+      }
+
+      if (isUnfocusedVisible() && lastNow > 0 && now - lastNow < 32) {
+        rafId = requestAnimationFrame(tick);
         return;
       }
 

@@ -23,6 +23,126 @@ import {
   WAVE_PLAYLIST_ID,
 } from '../services/waveService';
 
+type TracklistSortBy = 'custom' | 'dateAdded' | 'title' | 'artist' | 'duration' | 'popularity';
+type TracklistSortOrder = 'asc' | 'desc';
+
+interface PersistedTracklistSort {
+  sortBy: TracklistSortBy;
+  sortOrder: TracklistSortOrder;
+}
+
+const PLAYLIST_SORT_STORAGE_KEY = 'otofy_playlist_sort_pref';
+const PLAYLIST_SORT_DB_KEY = 'playlist_sort_pref';
+const LIBRARY_SORT_STORAGE_KEY = 'otofy_library_sort_pref';
+const LIBRARY_SORT_DB_KEY = 'library_sort_pref';
+const VALID_SORT_KEYS: ReadonlySet<string> = new Set([
+  'custom',
+  'dateAdded',
+  'title',
+  'artist',
+  'duration',
+  'popularity',
+]);
+const VALID_LIBRARY_SORT_KEYS: ReadonlySet<string> = new Set([
+  'recents',
+  'recentlyAdded',
+  'alphabetical',
+]);
+
+function parsePersistedPlaylistSort(raw: string | null | undefined): PersistedTracklistSort | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    const sortBy = VALID_SORT_KEYS.has(parsed?.sortBy)
+      ? (parsed.sortBy as TracklistSortBy)
+      : null;
+    if (!sortBy) return null;
+    const sortOrder: TracklistSortOrder =
+      sortBy === 'custom'
+        ? 'asc'
+        : parsed?.sortOrder === 'desc'
+        ? 'desc'
+        : 'asc';
+    return { sortBy, sortOrder };
+  } catch {
+    return null;
+  }
+}
+
+let cachedPlaylistSort: PersistedTracklistSort | null = null;
+let userChangedSortThisSession = false;
+
+function loadPersistedPlaylistSort(): PersistedTracklistSort {
+  if (cachedPlaylistSort) return cachedPlaylistSort;
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const parsed = parsePersistedPlaylistSort(
+        window.localStorage.getItem(PLAYLIST_SORT_STORAGE_KEY)
+      );
+      if (parsed) {
+        cachedPlaylistSort = parsed;
+        return parsed;
+      }
+    } catch {}
+  }
+  return { sortBy: 'custom', sortOrder: 'asc' };
+}
+
+function savePersistedPlaylistSort(sortBy: TracklistSortBy, sortOrder: TracklistSortOrder): void {
+  const payload: PersistedTracklistSort = { sortBy, sortOrder };
+  cachedPlaylistSort = payload;
+  userChangedSortThisSession = true;
+  const serialized = JSON.stringify(payload);
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(PLAYLIST_SORT_STORAGE_KEY, serialized);
+    } catch {}
+  }
+  void repo.setSetting(PLAYLIST_SORT_DB_KEY, serialized).catch(() => {});
+}
+
+function loadPersistedLibrarySort(): 'recents' | 'recentlyAdded' | 'alphabetical' {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const raw = window.localStorage.getItem(LIBRARY_SORT_STORAGE_KEY);
+      if (raw && VALID_LIBRARY_SORT_KEYS.has(raw)) {
+        return raw as 'recents' | 'recentlyAdded' | 'alphabetical';
+      }
+    } catch {}
+  }
+  return 'recents';
+}
+
+function savePersistedLibrarySort(sortBy: 'recents' | 'recentlyAdded' | 'alphabetical'): void {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(LIBRARY_SORT_STORAGE_KEY, sortBy);
+    } catch {}
+  }
+  void repo.setSetting(LIBRARY_SORT_DB_KEY, sortBy).catch(() => {});
+}
+
+function resolveSortForPlaylist(
+  pl: Playlist | null | undefined,
+  id?: string | null
+): PersistedTracklistSort {
+  const targetId = id || pl?.id || '';
+  const isAlbum = pl?.type === 'Album' || targetId.startsWith('album-');
+  const isArtist = pl?.type === 'Artist' || targetId.startsWith('artist-');
+  const isWave = targetId === 'view-my-wave' || targetId === WAVE_PLAYLIST_ID;
+
+  if (isAlbum || isWave) {
+    return { sortBy: 'custom', sortOrder: 'asc' };
+  }
+  if (isArtist) {
+    return { sortBy: 'popularity', sortOrder: 'desc' };
+  }
+  return loadPersistedPlaylistSort();
+}
+
+const INITIAL_PLAYLIST_SORT = loadPersistedPlaylistSort();
+const INITIAL_LIBRARY_SORT = loadPersistedLibrarySort();
+
 export const DEFAULT_INITIAL_PLAYLISTS: Playlist[] = [
   {
     id: 'pl-liked',
@@ -168,6 +288,7 @@ interface LibraryActions {
   loadLibrary: () => Promise<void>;
   selectPlaylist: (id: string) => Promise<void>;
   toggleLike: (trackId: string, trackData?: Track) => Promise<void>;
+  setTracksLiked: (tracks: Track[], liked: boolean) => Promise<number>;
   createPlaylist: (data: { title: string; creator?: string; iconName?: string; gradientFrom?: string; gradientTo?: string; description?: string; artworkUrl?: string }) => Promise<Playlist>;
   deletePlaylist: (id: string) => Promise<void>;
   addTrackToPlaylist: (playlistId: string, track: Track) => Promise<boolean>;
@@ -277,9 +398,9 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
   setIsLoadingTracks: (isLoadingTracks) => set({ isLoadingTracks }),
 
   // Tracklist & Library sorting
-  tracklistSortBy: 'custom',
-  tracklistSortOrder: 'asc',
-  librarySortBy: 'recents',
+  tracklistSortBy: INITIAL_PLAYLIST_SORT.sortBy,
+  tracklistSortOrder: INITIAL_PLAYLIST_SORT.sortOrder,
+  librarySortBy: INITIAL_LIBRARY_SORT,
 
   history: [
     {
@@ -309,12 +430,28 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
 
   loadLibrary: async () => {
     try {
-      let [playlists, followedArtists, savedAlbums, savedOrderJson] = await Promise.all([
+      let [playlists, followedArtists, savedAlbums, savedOrderJson, savedPlaylistSortJson, savedLibrarySort] = await Promise.all([
         repo.getPlaylists(),
         repo.getFollowedArtists(),
         repo.getSavedAlbums(),
         repo.getSetting('playlist_order'),
+        repo.getSetting(PLAYLIST_SORT_DB_KEY),
+        repo.getSetting(LIBRARY_SORT_DB_KEY),
       ]);
+
+      const dbPlaylistSort = parsePersistedPlaylistSort(savedPlaylistSortJson);
+      if (dbPlaylistSort && !userChangedSortThisSession) {
+        cachedPlaylistSort = dbPlaylistSort;
+        if (typeof window !== 'undefined' && window.localStorage) {
+          try {
+            window.localStorage.setItem(PLAYLIST_SORT_STORAGE_KEY, JSON.stringify(dbPlaylistSort));
+          } catch {}
+        }
+      }
+      const hydratedLibrarySort =
+        savedLibrarySort && VALID_LIBRARY_SORT_KEYS.has(savedLibrarySort)
+          ? (savedLibrarySort as 'recents' | 'recentlyAdded' | 'alphabetical')
+          : get().librarySortBy;
 
       if (playlists.length === 0) {
         await repo.createPlaylist(DEFAULT_INITIAL_PLAYLISTS[0]);
@@ -444,7 +581,16 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
         await repo.setSavedAlbums(healedAlbums);
       }
 
-      set({ playlists, followedArtists, savedAlbums: healedAlbums, isDbReady: true });
+      const resolvedStartupSort = resolveSortForPlaylist(get().viewingPlaylist, get().selectedPlaylistId);
+      set({
+        playlists,
+        followedArtists,
+        savedAlbums: healedAlbums,
+        isDbReady: true,
+        tracklistSortBy: resolvedStartupSort.sortBy,
+        tracklistSortOrder: resolvedStartupSort.sortOrder,
+        librarySortBy: hydratedLibrarySort,
+      });
       await get().refreshPlaylistTracks();
 
       // Seamless background sync on startup if accounts are connected
@@ -537,18 +683,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
     if (reqSeq !== selectPlaylistRequestSeq) return;
 
     const state = get();
-    const isUserPl = isUserPlaylist(pl);
-    const isAlbum = pl?.type === 'Album';
-    const isArtist = pl?.type === 'Artist';
-    const isWave = id === 'view-my-wave' || id === WAVE_PLAYLIST_ID || pl?.id === 'view-my-wave' || pl?.id === WAVE_PLAYLIST_ID;
-    const nextSortBy = isUserPl || isAlbum || isWave
-      ? 'custom'
-      : isArtist
-      ? 'popularity'
-      : state.tracklistSortBy === 'custom'
-      ? (id === 'pl-liked' || id === 'pl-downloads' || id === 'pl-cached' || id === 'pl-history' ? 'dateAdded' : 'popularity')
-      : state.tracklistSortBy;
-    const nextSortOrder = isUserPl || isAlbum || isWave ? 'asc' : state.tracklistSortOrder;
+    const { sortBy: nextSortBy, sortOrder: nextSortOrder } = resolveSortForPlaylist(pl, id);
 
     const snapshot: NavigationSnapshot = {
       currentView: 'playlist',
@@ -590,18 +725,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
     };
 
     const state = get();
-    const isUserPl = isUserPlaylist(customPlaylist);
-    const isAlbum = customPlaylist.type === 'Album';
-    const isArtist = customPlaylist.type === 'Artist';
-    const isWave = customId === 'view-my-wave' || customId === WAVE_PLAYLIST_ID || options?.id === 'view-my-wave' || options?.id === WAVE_PLAYLIST_ID;
-    const nextSortBy = isUserPl || isAlbum || isWave
-      ? 'custom'
-      : isArtist
-      ? 'popularity'
-      : state.tracklistSortBy === 'custom'
-      ? 'dateAdded'
-      : state.tracklistSortBy;
-    const nextSortOrder = isUserPl || isAlbum || isWave ? 'asc' : state.tracklistSortOrder;
+    const { sortBy: nextSortBy, sortOrder: nextSortOrder } = resolveSortForPlaylist(customPlaylist, customId);
 
     const currentArtistDetails = options?.type === 'Artist' ? state.currentArtistDetails : null;
     const snapshot: NavigationSnapshot = {
@@ -891,10 +1015,22 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
   setTracklistSort: (sortBy, order) => {
     const currentSort = get().tracklistSortBy;
     const currentOrder = get().tracklistSortOrder;
-    const nextOrder =
+    const nextOrder: TracklistSortOrder =
       sortBy === 'custom'
         ? 'asc'
         : order || (currentSort === sortBy ? (currentOrder === 'asc' ? 'desc' : 'asc') : (sortBy === 'dateAdded' || sortBy === 'popularity' ? 'desc' : 'asc'));
+    const viewing = get().viewingPlaylist;
+    const selectedId = get().selectedPlaylistId || '';
+    const isAlbumOrArtist =
+      viewing?.type === 'Album' ||
+      viewing?.type === 'Artist' ||
+      selectedId.startsWith('album-') ||
+      selectedId.startsWith('artist-') ||
+      selectedId === 'view-my-wave' ||
+      selectedId === WAVE_PLAYLIST_ID;
+    if (!isAlbumOrArtist) {
+      savePersistedPlaylistSort(sortBy, nextOrder);
+    }
     set({ tracklistSortBy: sortBy, tracklistSortOrder: nextOrder });
   },
 
@@ -937,6 +1073,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
   },
 
   setLibrarySortBy: (sortBy) => {
+    savePersistedLibrarySort(sortBy);
     set({ librarySortBy: sortBy });
   },
 
@@ -969,14 +1106,15 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
     };
     const historyUpdate = pushHistoryEntry(state, snapshot);
 
+    const { sortBy: nextSortBy, sortOrder: nextSortOrder } = resolveSortForPlaylist(newPlaylist, newPlaylist.id);
     set({
       playlists: updated,
       selectedPlaylistId: newPlaylist.id,
       viewingPlaylist: newPlaylist,
       currentPlaylistTracks: tracks,
       currentView: 'playlist',
-      tracklistSortBy: 'custom',
-      tracklistSortOrder: 'asc',
+      tracklistSortBy: nextSortBy,
+      tracklistSortOrder: nextSortOrder,
       ...historyUpdate,
     });
     return newPlaylist;
@@ -1031,6 +1169,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
     };
     const historyUpdate = pushHistoryEntry(state, snapshot);
 
+    const { sortBy: nextSortBy, sortOrder: nextSortOrder } = resolveSortForPlaylist(finalPl, finalPl.id);
     set({
       playlists: updatedPlaylists,
       selectedPlaylistId: finalPl.id,
@@ -1038,8 +1177,8 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
       currentPlaylistTracks: preparedTracks,
       currentView: 'playlist',
       currentArtistDetails: null,
-      tracklistSortBy: 'custom',
-      tracklistSortOrder: 'asc',
+      tracklistSortBy: nextSortBy,
+      tracklistSortOrder: nextSortOrder,
       ...historyUpdate,
     });
 
@@ -1125,20 +1264,22 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
   toggleLike: async (trackId, trackData) => {
     try {
       const newLiked = await repo.toggleLike(trackId, trackData);
+      const matchTarget = trackData || get().currentPlaylistTracks.find((t) => t.id === trackId);
+      const matchesTrack = (candidate: Track) =>
+        candidate.id === trackId ||
+        candidate.sourceId === trackId ||
+        Boolean(matchTarget && areTracksDuplicate(candidate, matchTarget));
 
       // Sync active track if currently playing
       const playerStore = usePlayerStore.getState();
-      if (
-        playerStore.activeTrack &&
-        (playerStore.activeTrack.id === trackId || playerStore.activeTrack.sourceId === trackId)
-      ) {
+      if (playerStore.activeTrack && matchesTrack(playerStore.activeTrack)) {
         playerStore.toggleActiveTrackLike(newLiked);
       }
 
       if (get().selectedPlaylistId === 'pl-liked') {
         if (!newLiked) {
           set((s) => {
-            const nextTracks = s.currentPlaylistTracks.filter((t) => t.id !== trackId);
+            const nextTracks = s.currentPlaylistTracks.filter((t) => !matchesTrack(t));
             return {
               currentPlaylistTracks: nextTracks,
               playlists: s.playlists.map((p) =>
@@ -1159,7 +1300,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
         const plLiked = await repo.getPlaylist('pl-liked');
         set((s) => ({
           currentPlaylistTracks: s.currentPlaylistTracks.map((t) =>
-            t.id === trackId ? { ...t, isLiked: newLiked } : t
+            matchesTrack(t) ? { ...t, isLiked: newLiked } : t
           ),
           playlists: s.playlists.map((p) =>
             p.id === 'pl-liked'
@@ -1174,6 +1315,59 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
           t.id === trackId ? { ...t, isLiked: !t.isLiked } : t
         ),
       }));
+    }
+  },
+
+  setTracksLiked: async (tracks, liked) => {
+    if (!tracks || tracks.length === 0) return 0;
+    try {
+      const { changedCount, affectedIds, likedSongCount } = await repo.setTracksLiked(tracks, liked);
+      const affectedSet = new Set(affectedIds);
+      const matchesAny = (candidate: Track) =>
+        affectedSet.has(candidate.id) ||
+        Boolean(candidate.sourceId && affectedSet.has(candidate.sourceId)) ||
+        tracks.some((t) => areTracksDuplicate(candidate, t));
+
+      const playerStore = usePlayerStore.getState();
+      if (playerStore.activeTrack && matchesAny(playerStore.activeTrack)) {
+        playerStore.toggleActiveTrackLike(liked);
+      }
+
+      if (get().selectedPlaylistId === 'pl-liked') {
+        if (!liked) {
+          set((s) => {
+            const nextTracks = s.currentPlaylistTracks.filter((t) => !matchesAny(t));
+            return {
+              currentPlaylistTracks: nextTracks,
+              playlists: s.playlists.map((p) =>
+                p.id === 'pl-liked' ? { ...p, songCount: likedSongCount } : p
+              ),
+            };
+          });
+        } else {
+          const likedTracks = await repo.getPlaylistTracks('pl-liked');
+          set((s) => ({
+            currentPlaylistTracks: likedTracks,
+            playlists: s.playlists.map((p) =>
+              p.id === 'pl-liked' ? { ...p, songCount: likedTracks.length } : p
+            ),
+          }));
+        }
+      } else {
+        set((s) => ({
+          currentPlaylistTracks: s.currentPlaylistTracks.map((t) =>
+            matchesAny(t) ? { ...t, isLiked: liked } : t
+          ),
+          playlists: s.playlists.map((p) =>
+            p.id === 'pl-liked' ? { ...p, songCount: likedSongCount } : p
+          ),
+        }));
+      }
+
+      return changedCount;
+    } catch (err) {
+      console.error('[Library] setTracksLiked failed:', err);
+      return 0;
     }
   },
 
@@ -1619,15 +1813,10 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
     if (historyIndex > 0) {
       const nextIdx = historyIndex - 1;
       const target = history[nextIdx];
-      const isAlbum = target.viewingPlaylist?.type === 'Album' || target.selectedPlaylistId?.startsWith('album-');
-      const isArtist = target.viewingPlaylist?.type === 'Artist' || target.selectedPlaylistId?.startsWith('artist-');
-      const isUserPl = isUserPlaylist(target.viewingPlaylist);
-      const nextSortBy = isUserPl || isAlbum
-        ? 'custom'
-        : get().tracklistSortBy === 'custom'
-        ? (isArtist ? 'popularity' : 'dateAdded')
-        : get().tracklistSortBy;
-      const nextSortOrder = isUserPl || isAlbum ? 'asc' : get().tracklistSortOrder;
+      const { sortBy: nextSortBy, sortOrder: nextSortOrder } = resolveSortForPlaylist(
+        target.viewingPlaylist,
+        target.selectedPlaylistId
+      );
 
       startTransition(() => {
         set({
@@ -1662,15 +1851,10 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
     if (historyIndex < history.length - 1) {
       const nextIdx = historyIndex + 1;
       const target = history[nextIdx];
-      const isAlbum = target.viewingPlaylist?.type === 'Album' || target.selectedPlaylistId?.startsWith('album-');
-      const isArtist = target.viewingPlaylist?.type === 'Artist' || target.selectedPlaylistId?.startsWith('artist-');
-      const isUserPl = isUserPlaylist(target.viewingPlaylist);
-      const nextSortBy = isUserPl || isAlbum
-        ? 'custom'
-        : get().tracklistSortBy === 'custom'
-        ? (isArtist ? 'popularity' : 'dateAdded')
-        : get().tracklistSortBy;
-      const nextSortOrder = isUserPl || isAlbum ? 'asc' : get().tracklistSortOrder;
+      const { sortBy: nextSortBy, sortOrder: nextSortOrder } = resolveSortForPlaylist(
+        target.viewingPlaylist,
+        target.selectedPlaylistId
+      );
 
       startTransition(() => {
         set({

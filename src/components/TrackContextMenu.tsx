@@ -22,6 +22,7 @@ import { Track, Playlist } from '../types';
 import repo from '../db/repository';
 import { useDownloadStore, IDLE_DOWNLOAD } from '../store/downloadStore';
 import { usePlayerStore, cleanTrackId } from '../store/playerStore';
+import { useLibraryStore } from '../store/libraryStore';
 import { useToastStore } from '../store/toastStore';
 import { useTranslation } from '../i18n';
 
@@ -134,6 +135,12 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
 
   const activeTracks = selectedTracks && selectedTracks.length > 1 ? selectedTracks : [track];
   const isMulti = activeTracks.length > 1;
+  const activeTracksKey = activeTracks.map((item) => item.id).join('|');
+  const isCurrentLikedSongs = currentPlaylistId === 'pl-liked';
+  const [likedFlags, setLikedFlags] = useState<boolean[]>(() =>
+    activeTracks.map((item) => Boolean(item.isLiked || isCurrentLikedSongs))
+  );
+  const setTracksLiked = useLibraryStore((s) => s.setTracksLiked);
 
   // Position clamping to prevent overflowing outside the screen (pre-calculated synchronously)
   const [coords, setCoords] = useState(() => getInitialCoords(x, y, 256, 360));
@@ -164,16 +171,29 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
     setCoords({ top, left });
   }, [x, y]);
 
-  // Load playlists containing the track(s)
+  // Load playlists containing the track(s) and verify canonical Liked Songs membership across ANY playlist
   useEffect(() => {
     let isMounted = true;
     (async () => {
       try {
+        const resolvedLikedFlags = await repo.getLikedTrackMatches(activeTracks);
+        if (isMounted) {
+          setLikedFlags(
+            resolvedLikedFlags.map((flag, idx) =>
+              Boolean(flag || isCurrentLikedSongs || activeTracks[idx]?.isLiked)
+            )
+          );
+        }
+
+        const allLiked = resolvedLikedFlags.length > 0 && resolvedLikedFlags.every(Boolean);
+
         if (!isMulti) {
           const ids = await repo.getPlaylistIdsForTrack(track.id);
           const set = new Set(ids);
-          if (track.isLiked) {
+          if (allLiked || track.isLiked || isCurrentLikedSongs) {
             set.add('pl-liked');
+          } else {
+            set.delete('pl-liked');
           }
           if (isMounted) {
             setContainingPlaylistIds(set);
@@ -189,8 +209,10 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
             const allContain = allPlaylistIdsSets.every((s) => s.has(pl.id));
             if (allContain) common.add(pl.id);
           });
-          if (activeTracks.every((t) => t.isLiked)) {
+          if (allLiked || isCurrentLikedSongs) {
             common.add('pl-liked');
+          } else {
+            common.delete('pl-liked');
           }
           if (isMounted) {
             setContainingPlaylistIds(common);
@@ -204,7 +226,7 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [track.id, track.isLiked, isMulti, activeTracks.length, playlists]);
+  }, [activeTracksKey, track.id, track.isLiked, isMulti, isCurrentLikedSongs, playlists]);
 
   // Click outside, escape, and scroll listener to close
   useEffect(() => {
@@ -251,7 +273,9 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
   const likedPlaylist = playlists.find((p) => p.id === 'pl-liked');
   const userPlaylists = playlists.filter((p) => p.id !== 'pl-liked');
 
-  const isCurrentLikedSongs = currentPlaylistId === 'pl-liked';
+  const likedTracksInSelection = activeTracks.filter((_, idx) => Boolean(likedFlags[idx]));
+  const unlikedTracksInSelection = activeTracks.filter((_, idx) => !likedFlags[idx]);
+
   const isWave = currentPlaylistId === 'view-my-wave';
   const canRemoveFromCurrent =
     currentPlaylistId &&
@@ -265,6 +289,32 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
     const pl = playlists.find((p) => p.id === playlistId);
     const plTitle = pl ? pl.title : 'Playlist';
     const isPresent = containingPlaylistIds.has(playlistId);
+
+    if (playlistId === 'pl-liked') {
+      const nextLiked = !isPresent;
+      void setTracksLiked(activeTracks, nextLiked).then(() => {
+        setLikedFlags(activeTracks.map(() => nextLiked));
+      });
+      setContainingPlaylistIds((prev) => {
+        const next = new Set(prev);
+        if (nextLiked) next.add('pl-liked');
+        else next.delete('pl-liked');
+        return next;
+      });
+      useToastStore
+        .getState()
+        .info(
+          'Liked Songs',
+          nextLiked
+            ? isMulti
+              ? `Saved ${activeTracks.length} tracks to Liked Songs.`
+              : `Saved "${track.title}" to Liked Songs.`
+            : isMulti
+            ? `Removed ${activeTracks.length} tracks from Liked Songs.`
+            : `Removed "${track.title}" from Liked Songs.`
+        );
+      return;
+    }
 
     if (isMulti) {
       if (isPresent) {
@@ -420,37 +470,68 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
         </button>
       )}
 
-      {/* Like / Unlike */}
-      <button
-        onClick={() => {
-          if (isMulti) {
-            activeTracks.forEach((t) => onToggleLike(t.id, t));
-            useToastStore
-              .getState()
-              .info('Liked Songs', `Updated ${activeTracks.length} tracks in Liked Songs.`);
-          } else {
-            onToggleLike(track.id, track);
-          }
-          onClose();
-        }}
-        className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-black/[0.05] dark:hover:bg-white/10 transition-colors text-left cursor-pointer"
-      >
-        <Heart
-          size={15}
-          className={
-            !isMulti && track.isLiked
-              ? 'text-rose-500 fill-rose-500'
-              : 'text-[#64748B] dark:text-white/70'
-          }
-        />
-        <span>
-          {isMulti
-            ? `${t.menu.saveToLiked} (${activeTracks.length})`
-            : track.isLiked || isCurrentLikedSongs
-            ? t.menu.removeFromLiked
-            : t.menu.saveToLiked}
-        </span>
-      </button>
+      {/* Like / Unlike (works accurately for single, multi, and mixed selections across ANY playlist) */}
+      {!isMulti ? (
+        <button
+          onClick={() => {
+            const isLikedNow = likedTracksInSelection.length > 0;
+            void setTracksLiked([track], !isLikedNow);
+            onClose();
+          }}
+          className={`w-full flex items-center gap-2.5 px-3 py-2 transition-colors text-left cursor-pointer ${
+            likedTracksInSelection.length > 0
+              ? 'hover:bg-rose-500/10 text-rose-500'
+              : 'hover:bg-black/[0.05] dark:hover:bg-white/10'
+          }`}
+        >
+          <Heart
+            size={15}
+            className={
+              likedTracksInSelection.length > 0
+                ? 'text-rose-500 fill-rose-500'
+                : 'text-[#64748B] dark:text-white/70'
+            }
+          />
+          <span>
+            {likedTracksInSelection.length > 0 ? t.menu.removeFromLiked : t.menu.saveToLiked}
+          </span>
+        </button>
+      ) : (
+        <>
+          {unlikedTracksInSelection.length > 0 && (
+            <button
+              onClick={() => {
+                const count = unlikedTracksInSelection.length;
+                void setTracksLiked(unlikedTracksInSelection, true);
+                useToastStore
+                  .getState()
+                  .success('Liked Songs', `Saved ${count} tracks to Liked Songs.`);
+                onClose();
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-black/[0.05] dark:hover:bg-white/10 transition-colors text-left cursor-pointer"
+            >
+              <Heart size={15} className="text-[#64748B] dark:text-white/70" />
+              <span>{`${t.menu.saveToLiked} (${unlikedTracksInSelection.length})`}</span>
+            </button>
+          )}
+          {likedTracksInSelection.length > 0 && (
+            <button
+              onClick={() => {
+                const count = likedTracksInSelection.length;
+                void setTracksLiked(likedTracksInSelection, false);
+                useToastStore
+                  .getState()
+                  .info('Liked Songs', `Removed ${count} tracks from Liked Songs.`);
+                onClose();
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-rose-500/10 text-rose-500 transition-colors text-left cursor-pointer"
+            >
+              <Heart size={15} className="text-rose-500 fill-rose-500" />
+              <span>{`${t.menu.removeFromLiked} (${likedTracksInSelection.length})`}</span>
+            </button>
+          )}
+        </>
+      )}
 
       {/* Remove from custom playlist if inside one */}
       {canRemoveFromCurrent && onRemoveFromPlaylist && (

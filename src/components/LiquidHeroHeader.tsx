@@ -132,7 +132,17 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
         setIsSortMenuOpen(false);
       }
     };
-    const handleScroll = () => {
+    const handleScroll = (e: Event) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.closest?.('#lyrics-panel') ||
+          target.closest?.('.lyrics-scroll-container') ||
+          optionsMenuRef.current?.contains(target) ||
+          sortMenuRef.current?.contains(target))
+      ) {
+        return;
+      }
       setIsOptionsMenuOpen(false);
       setIsSortMenuOpen(false);
     };

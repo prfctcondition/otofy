@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { audioEngine } from '../audio/AudioEngine';
 import { usePlayerStore } from '../store/playerStore';
 import type { LrcLine, LrcWord } from '../services/lyricsService';
-import { shouldAnimateVisuals, subscribeVisualActivity } from '../utils/windowVisibility';
+import { isUnfocusedVisible, shouldAnimateVisuals, subscribeVisualActivity } from '../utils/windowVisibility';
 
 export interface LiquidWordLineProps {
   line: LrcLine;
@@ -199,12 +199,19 @@ export const LiquidWordLine: React.FC<LiquidWordLineProps> = React.memo(
 
       let rafId = 0;
       let running = true;
+      let lastTickAt = 0;
 
-      const tick = () => {
+      const tick = (now: number) => {
         if (!running || !shouldAnimateVisuals()) {
           rafId = 0;
           return;
         }
+        // Keep lyrics silky (~60fps) on a second monitor while saving GPU on 144-240Hz unfocused displays
+        if (isUnfocusedVisible() && lastTickAt > 0 && now - lastTickAt < 15.5) {
+          rafId = requestAnimationFrame(tick);
+          return;
+        }
+        lastTickAt = now;
         applyWordsAt(audioEngine.currentTime || 0);
         rafId = requestAnimationFrame(tick);
       };
