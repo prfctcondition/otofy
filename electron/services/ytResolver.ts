@@ -769,6 +769,18 @@ export async function search(query: string): Promise<YTSearchResult[]> {
         }
       }
 
+      if (durationStr === '0:00' && Array.isArray(listItem.fixedColumns)) {
+        for (const fc of listItem.fixedColumns) {
+          const fcRuns = fc?.musicResponsiveListItemFixedColumnRenderer?.text?.runs || [];
+          const fcText = fcRuns.map((r: any) => r?.text || '').join('').trim();
+          const m = fcText.match(/\b(\d{1,2}:\d{2}(?::\d{2})?)\b/);
+          if (m && m[1] !== '0:00') {
+            durationStr = m[1];
+            break;
+          }
+        }
+      }
+
       // If artist was not found or was assigned 'Song' / 'Video' / 'Unknown Artist'
       if (!artist || ['Song', 'Video', 'Unknown Artist'].includes(artist)) {
         if (cardTitle) {
@@ -894,7 +906,21 @@ export async function getArtistDetails(artistName: string): Promise<ArtistDetail
             'Untitled';
           const col1Runs =
             r.flexColumns?.[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
-          const durStr = col1Runs[col1Runs.length - 1]?.text || '0:00';
+          const rawLast1 = col1Runs[col1Runs.length - 1]?.text || '';
+          let durStr = /^\d{1,2}:\d{2}(?::\d{2})?$/.test(rawLast1) ? rawLast1 : '0:00';
+          if (durStr === '0:00' && Array.isArray(r.fixedColumns)) {
+            for (const fc of r.fixedColumns) {
+              const fcText = (fc?.musicResponsiveListItemFixedColumnRenderer?.text?.runs || [])
+                .map((x: any) => x?.text || '')
+                .join('')
+                .trim();
+              const m = fcText.match(/\b(\d{1,2}:\d{2}(?::\d{2})?)\b/);
+              if (m && m[1] !== '0:00') {
+                durStr = m[1];
+                break;
+              }
+            }
+          }
           const artwork =
             r.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails?.slice(-1)[0]?.url;
 
@@ -971,7 +997,21 @@ export async function getArtistDetails(artistName: string): Promise<ArtistDetail
                 'Untitled';
               const col1Runs =
                 r.flexColumns?.[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
-              const durStr = col1Runs[col1Runs.length - 1]?.text || '0:00';
+              const rawLast2 = col1Runs[col1Runs.length - 1]?.text || '';
+              let durStr = /^\d{1,2}:\d{2}(?::\d{2})?$/.test(rawLast2) ? rawLast2 : '0:00';
+              if (durStr === '0:00' && Array.isArray(r.fixedColumns)) {
+                for (const fc of r.fixedColumns) {
+                  const fcText = (fc?.musicResponsiveListItemFixedColumnRenderer?.text?.runs || [])
+                    .map((x: any) => x?.text || '')
+                    .join('')
+                    .trim();
+                  const m = fcText.match(/\b(\d{1,2}:\d{2}(?::\d{2})?)\b/);
+                  if (m && m[1] !== '0:00') {
+                    durStr = m[1];
+                    break;
+                  }
+                }
+              }
               const albumName = col1Runs.length > 2 ? col1Runs[1]?.text : `${artist} Top Tracks`;
               const artwork =
                 r.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails?.slice(-1)[0]?.url;

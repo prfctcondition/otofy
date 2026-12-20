@@ -901,31 +901,55 @@ export function mapMusicItemToTrack(
   const album = item.album?.name || albumCol?.albumText || albumCol?.text || fallbackAlbumName || '';
   const albumBrowseId = item.album?.id || albumCol?.browseId || undefined;
 
-  let durStr = item.duration?.text || '';
-  if (!durStr && item.fixed_columns?.[0]?.title) {
-    durStr = item.fixed_columns[0].title?.text || item.fixed_columns[0].title?.toString() || '';
-  }
-  if (!durStr && typeof item.duration?.seconds === 'number' && item.duration.seconds > 0) {
-    const mins = Math.floor(item.duration.seconds / 60);
-    const secs = item.duration.seconds % 60;
-    durStr = `${mins}:${String(secs).padStart(2, '0')}`;
+  const extractDurationMatch = (text: any): string => {
+    if (!text) return '';
+    const str = typeof text === 'string'
+      ? text
+      : (text.text || (Array.isArray(text.runs) ? text.runs.map((r: any) => r?.text || '').join('') : String(text)));
+    const match = str.match(/\b(\d{1,2}:\d{2}(?::\d{2})?)\b/);
+    return match ? match[1] : '';
+  };
+
+  let durStr =
+    extractDurationMatch(item.duration?.text) ||
+    extractDurationMatch(item.length?.text) ||
+    extractDurationMatch(item.length_text) ||
+    extractDurationMatch(item.fixed_columns?.[0]?.title) ||
+    extractDurationMatch(item.fixed_columns?.[0]?.text) ||
+    '';
+
+  const rawDurationSeconds =
+    (typeof item.duration?.seconds === 'number' && item.duration.seconds > 0 ? item.duration.seconds : 0) ||
+    (typeof item.length?.seconds === 'number' && item.length.seconds > 0 ? item.length.seconds : 0) ||
+    (typeof item.duration_seconds === 'number' && item.duration_seconds > 0 ? item.duration_seconds : 0);
+
+  if (!durStr && rawDurationSeconds > 0) {
+    const hrs = Math.floor(rawDurationSeconds / 3600);
+    const mins = Math.floor((rawDurationSeconds % 3600) / 60);
+    const secs = rawDurationSeconds % 60;
+    durStr = hrs > 0
+      ? `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+      : `${mins}:${String(secs).padStart(2, '0')}`;
   }
   if (!durStr || durStr === '0:00') {
-    const allCols = [...(item.flex_columns || []), ...(item.fixed_columns || [])];
+    const allCols = [...(item.fixed_columns || []), ...(item.flex_columns || [])];
     for (const col of allCols) {
-      const colText = col?.title?.text || (col?.title?.runs ? col.title.runs.map((r: any) => r.text).join('') : '');
-      const match = colText.match(/\b\d{1,2}:\d{2}\b/);
-      if (match) {
-        durStr = match[0];
+      const candidate = extractDurationMatch(col?.title) || extractDurationMatch(col?.text);
+      if (candidate && candidate !== '0:00') {
+        durStr = candidate;
         break;
       }
     }
   }
+  if (!durStr || durStr === '0:00') {
+    const subCandidate = extractDurationMatch(item.subtitle);
+    if (subCandidate && subCandidate !== '0:00') {
+      durStr = subCandidate;
+    }
+  }
   if (!durStr) durStr = '0:00';
 
-  const durSec = typeof item.duration?.seconds === 'number' && item.duration.seconds > 0
-    ? item.duration.seconds
-    : parseDurationToSec(durStr);
+  const durSec = rawDurationSeconds > 0 ? rawDurationSeconds : parseDurationToSec(durStr);
 
   const artwork =
     extractThumbnailUrl(item.thumbnails || item.thumbnail) ||
@@ -2866,6 +2890,66 @@ export async function getTracksPopularity(
   return result;
 }
 
+const trackDurationCache = new Map<string, number>();
+
+export async function getTracksDuration(
+  tracks: Array<{ id: string; sourceId?: string; source?: 'YT' | 'SC' }>
+): Promise<Record<string, number>> {
+  const yt = await getInnertube();
+  const result: Record<string, number> = {};
+  const ytTracks = tracks.filter((t) => (t.source || 'YT') === 'YT');
+
+  const toFetch: Array<{ id: string; vId: string }> = [];
+  for (const t of ytTracks) {
+    const rawId = t.sourceId || t.id;
+    const match = rawId ? rawId.match(/([a-zA-Z0-9_-]{11})$/) : null;
+    const vId = match ? match[1] : '';
+    if (!vId) continue;
+    const cached = trackDurationCache.get(vId);
+    if (cached !== undefined && cached > 0) {
+      result[t.id] = cached;
+      result[vId] = cached;
+    } else {
+      toFetch.push({ id: t.id, vId });
+    }
+  }
+
+  const batchSize = 8;
+  for (let i = 0; i < toFetch.length; i += batchSize) {
+    const chunk = toFetch.slice(i, i + batchSize);
+    await Promise.allSettled(
+      chunk.map(async ({ id, vId }) => {
+        try {
+          const res = await yt.actions.execute('/player', { videoId: vId, client: 'WEB' });
+          const rawLen =
+            (res.data as any)?.videoDetails?.lengthSeconds ||
+            (res.data as any)?.microformat?.playerMicroformatRenderer?.lengthSeconds;
+          let sec = typeof rawLen === 'number' ? rawLen : parseInt(String(rawLen || ''), 10);
+
+          if (isNaN(sec) || sec <= 0) {
+            const info = await yt.getBasicInfo(vId);
+            const basicDur = info?.basic_info?.duration;
+            if (typeof basicDur === 'number' && basicDur > 0) {
+              sec = basicDur;
+            }
+          }
+
+          if (typeof sec === 'number' && sec > 0) {
+            const rounded = Math.round(sec);
+            trackDurationCache.set(vId, rounded);
+            result[id] = rounded;
+            result[vId] = rounded;
+          }
+        } catch {
+          // Ignore individual failures
+        }
+      })
+    );
+  }
+
+  return result;
+}
+
 export interface MoodOrGenreItem {
   id: string;
   title: string;
@@ -2960,6 +3044,7 @@ export default {
   searchArtists,
   getPlaylistTracks,
   getTracksPopularity,
+  getTracksDuration,
   getArtist,
   getArtistFullTracks,
   getArtistTrackCanonicalKey,

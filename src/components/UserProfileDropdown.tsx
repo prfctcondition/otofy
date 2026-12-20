@@ -27,7 +27,9 @@ export const UserProfileDropdown: React.FC<UserProfileDropdownProps> = ({
     if (!isOpen) return;
 
     const handleClickOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('#user-profile-avatar-btn')) return;
+      if (menuRef.current && !menuRef.current.contains(target)) {
         onClose();
       }
     };

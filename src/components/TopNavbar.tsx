@@ -1,5 +1,4 @@
 import React, { useRef, useState, useEffect } from 'react';
-import { CoverImage } from './CoverImage';
 import {
   ChevronLeft,
   ChevronRight,
@@ -7,6 +6,7 @@ import {
   Search,
   Languages,
   Cloud,
+  Settings,
   X,
   Minus,
   Square,
@@ -360,25 +360,24 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
         </div>
 
         <div className="relative">
-          <div
+          <button
             id="user-profile-avatar-btn"
             onClick={() => setIsProfileMenuOpen((v) => !v)}
-            className="w-8 h-8 rounded-full bg-gradient-to-tr from-neutral-300 via-neutral-100 to-neutral-400 dark:from-neutral-700 dark:via-neutral-400 dark:to-neutral-600 p-0.5 cursor-pointer hover:scale-105 transition-transform shadow-[0_1px_6px_rgba(0,0,0,0.15)] shrink-0 overflow-hidden"
-            title={`${t.nav.profile} (${userName})`}
+            className={`p-2 rounded-full transition-colors cursor-pointer ${
+              isProfileMenuOpen || currentView === 'settings'
+                ? 'text-[#142347] dark:text-white bg-white/90 dark:bg-white/15 border border-white dark:border-white/20 shadow-sm'
+                : 'text-[#64748B] dark:text-white/80 hover:text-[#142347] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10'
+            }`}
+            title={t.profile.settings}
+            aria-label={t.profile.settings}
           >
-            {userAvatar ? (
-              <CoverImage
-                src={userAvatar}
-                alt={userName}
-                tier="thumb"
-                className="w-full h-full rounded-full object-cover"
-              />
-            ) : (
-              <div className="w-full h-full rounded-full bg-white dark:bg-black flex items-center justify-center text-xs font-bold text-[#142347] dark:text-white uppercase">
-                {userName ? userName.charAt(0) : 'U'}
-              </div>
-            )}
-          </div>
+            <Settings
+              size={18}
+              className={`transition-transform duration-200 ${
+                isProfileMenuOpen ? 'rotate-45' : ''
+              }`}
+            />
+          </button>
 
           <UserProfileDropdown
             isOpen={isProfileMenuOpen}

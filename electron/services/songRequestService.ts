@@ -9,7 +9,7 @@ import scResolver from './scResolver.js';
 import innertubeService from './innertubeService.js';
 import { cleanArtistAndTitle } from './trackParser.js';
 
-export type ObsOverlayTheme = '1bit' | 'adaptive';
+export type ObsOverlayTheme = '1bit' | 'adaptive' | 'chrome' | 'editorial' | 'vinyl';
 
 export interface SongRequestConfig {
   enabled: boolean;
@@ -497,7 +497,16 @@ class SongRequestService {
           : DEFAULT_CONFIG.crossfadeDurationSec,
       allowedSources,
       blacklistedKeywords,
-      obsTheme: raw?.obsTheme === 'adaptive' ? 'adaptive' : '1bit',
+      obsTheme:
+        raw?.obsTheme === 'adaptive'
+          ? 'adaptive'
+          : raw?.obsTheme === 'chrome'
+          ? 'chrome'
+          : raw?.obsTheme === 'editorial'
+          ? 'editorial'
+          : raw?.obsTheme === 'vinyl'
+          ? 'vinyl'
+          : '1bit',
       obsPromoEnabled: true,
     };
   }

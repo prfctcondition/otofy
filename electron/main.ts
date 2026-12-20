@@ -960,6 +960,18 @@ ipcMain.handle(
   }
 );
 
+ipcMain.handle(
+  'music:resolve-tracks-duration',
+  async (_event, tracks: Array<{ id: string; sourceId?: string; source?: 'YT' | 'SC' }>) => {
+    if (!Array.isArray(tracks) || tracks.length === 0) return {};
+    try {
+      return await innertubeService.getTracksDuration(tracks);
+    } catch {
+      return {};
+    }
+  }
+);
+
 ipcMain.handle('app:open-external', async (_event, url: string) => {
   if (url && (url.startsWith('http://') || url.startsWith('https://'))) {
     await shell.openExternal(url);

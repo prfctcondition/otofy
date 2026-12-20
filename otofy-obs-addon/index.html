@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <title>Otofy OBS Now Playing Overlay</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <link rel="stylesheet" href="./style.css?v=4">
+  <link rel="stylesheet" href="./style.css?v=11">
 </head>
 <body class="theme-1bit">
   <div class="overlay-stage" id="overlay-stage">
@@ -113,9 +113,144 @@
         </div>
       </div>
     </div>
+
+    <!-- Theme 3: Y2K Liquid Chrome Tribal Widget -->
+    <div class="theme-layer theme-layer-chrome" id="theme-chrome" hidden>
+      <div class="ch-shell" id="chrome-shell">
+        <div class="ch-card" id="chrome-card">
+          <div class="ch-art-wrap" id="ch-art-wrap">
+            <img id="ch-art" class="ch-art" alt="Album Artwork" hidden />
+            <div class="ch-art-fallback" id="ch-art-fallback">
+              <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 18V5l12-2v13"></path>
+                <circle cx="6" cy="18" r="3"></circle>
+                <circle cx="18" cy="16" r="3"></circle>
+              </svg>
+            </div>
+            <div class="ch-art-sheen" aria-hidden="true"></div>
+          </div>
+
+          <div class="ch-right">
+            <div class="ch-meta">
+              <div class="ch-kicker-row">
+                <span class="ch-kicker" id="ch-kicker">NOW PLAYING</span>
+                <span class="ch-req-badge" id="ch-req-badge" hidden></span>
+              </div>
+              <div class="ch-title-viewport" id="ch-title-viewport">
+                <span class="ch-title" id="ch-title">STANDBY</span>
+              </div>
+              <div class="ch-artist" id="ch-artist">WAITING FOR AUDIO</div>
+            </div>
+
+            <div class="ch-progress-area">
+              <div class="ch-progress-track-wrap">
+                <canvas id="ch-wave-canvas" class="ch-wave-canvas" width="192" height="40"></canvas>
+                <div class="ch-progress-track">
+                  <div class="ch-progress-fill" id="ch-progress-fill"></div>
+                </div>
+              </div>
+              <div class="ch-time-row">
+                <span class="ch-time" id="ch-time-current">00:00</span>
+                <span class="ch-time" id="ch-time-total">00:00</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <img class="ch-frame-overlay" src="./chrome-frame.png?v=1" alt="" draggable="false" />
+      </div>
+    </div>
+
+    <!-- Theme 4: Glass Split Editorial Banner Card -->
+    <div class="theme-layer theme-layer-editorial" id="theme-editorial" hidden>
+      <div class="ed-card" id="editorial-card">
+        <div class="ed-banner">
+          <img id="ed-art" class="ed-art" alt="Album Artwork" hidden />
+          <div class="ed-art-fallback" id="ed-art-fallback">
+            <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 18V5l12-2v13"></path>
+              <circle cx="6" cy="18" r="3"></circle>
+              <circle cx="18" cy="16" r="3"></circle>
+            </svg>
+          </div>
+          <div class="ed-banner-scrim" aria-hidden="true"></div>
+
+          <div class="ed-top-overlay">
+            <div class="ed-status-pill" id="ed-status-pill">
+              <span class="ed-status-dot" aria-hidden="true"></span>
+              <span class="ed-status-label" id="ed-status-label">NOW PLAYING</span>
+            </div>
+
+            <div class="ed-mini-eq" id="ed-mini-eq" aria-hidden="true">
+              <span class="ed-eq-bar"></span>
+              <span class="ed-eq-bar"></span>
+              <span class="ed-eq-bar"></span>
+              <span class="ed-eq-bar"></span>
+              <span class="ed-eq-bar"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="ed-divider"></div>
+
+        <div class="ed-body">
+          <div class="ed-meta">
+            <div class="ed-title-viewport" id="ed-title-viewport">
+              <span class="ed-title" id="ed-title">Standby</span>
+            </div>
+            <div class="ed-artist" id="ed-artist">Waiting for audio</div>
+          </div>
+
+          <div class="ed-time" id="ed-time-combined">0:00 / 0:00</div>
+        </div>
+
+        <div class="ed-progress-track">
+          <div class="ed-progress-fill" id="ed-progress-fill"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Theme 5: Spinning Vinyl Pill Widget -->
+    <div class="theme-layer theme-layer-vinyl" id="theme-vinyl" hidden>
+      <div class="vn-shell" id="vinyl-shell">
+        <div class="vn-pill" id="vinyl-pill">
+          <div class="vn-dots" id="vn-dots" aria-hidden="true">
+            <span class="vn-dot"></span>
+            <span class="vn-dot"></span>
+            <span class="vn-dot"></span>
+          </div>
+
+          <div class="vn-content">
+            <span class="vn-req-badge" id="vn-req-badge" hidden></span>
+            <div class="vn-title-viewport" id="vn-title-viewport">
+              <span class="vn-title" id="vn-title">Standby</span>
+            </div>
+            <div class="vn-artist" id="vn-artist">Waiting for audio</div>
+            <div class="vn-progress-track">
+              <div class="vn-progress-fill" id="vn-progress-fill"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="vn-disc-wrap" id="vn-disc-wrap">
+          <div class="vn-disc" id="vn-disc">
+            <img id="vn-art" class="vn-art" alt="Album Artwork" hidden />
+            <div class="vn-art-fallback" id="vn-art-fallback">
+              <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9"></circle>
+                <circle cx="12" cy="12" r="3"></circle>
+              </svg>
+            </div>
+            <div class="vn-grooves" aria-hidden="true"></div>
+          </div>
+          <div class="vn-sheen" aria-hidden="true"></div>
+          <div class="vn-spindle" aria-hidden="true"></div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <script src="./dither.js"></script>
-  <script src="./overlay.js?v=5"></script>
+  <script src="./overlay.js?v=10"></script>
 </body>
 </html>

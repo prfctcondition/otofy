@@ -361,12 +361,16 @@ body.theme-switching *,
 body.theme-switching *::before,
 body.theme-switching *::after {
   transition: none !important;
+  animation-play-state: paused !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation: none;
   mix-blend-mode: normal;
+  transform: translateZ(0);
 }
 
 ::view-transition-old(root) {
@@ -375,6 +379,7 @@ body.theme-switching *::after {
 
 ::view-transition-new(root) {
   z-index: 9999;
+  will-change: clip-path;
 }
 
 /* Living Cover Stage subtle organic float (pure GPU translate3d + rotate) */

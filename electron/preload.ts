@@ -63,6 +63,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('music:get-lyrics', { videoId }),
   analyzeTracksPopularity: (tracks: Array<{ id: string; sourceId?: string; source?: 'YT' | 'SC' }>) =>
     ipcRenderer.invoke('music:analyze-tracks-popularity', tracks),
+  resolveTracksDuration: (tracks: Array<{ id: string; sourceId?: string; source?: 'YT' | 'SC' }>) =>
+    ipcRenderer.invoke('music:resolve-tracks-duration', tracks),
   openExternal: (url: string) =>
     ipcRenderer.invoke('app:open-external', url),
   getGenreTracks: (query: string) =>

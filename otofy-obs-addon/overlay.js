@@ -9,6 +9,9 @@
   // Theme layer elements
   const theme1BitLayer = document.getElementById('theme-1bit');
   const themeAdaptiveLayer = document.getElementById('theme-adaptive');
+  const themeChromeLayer = document.getElementById('theme-chrome');
+  const themeEditorialLayer = document.getElementById('theme-editorial');
+  const themeVinylLayer = document.getElementById('theme-vinyl');
 
   // 1-Bit DOM
   const cardEl = document.getElementById('otofy-card');
@@ -37,6 +40,47 @@
   const adTimeTotalEl = document.getElementById('ad-time-total');
   const adProgressFillEl = document.getElementById('ad-progress-fill');
 
+  // Liquid Chrome Tribal DOM
+  const chShellEl = document.getElementById('chrome-shell');
+  const chArtEl = document.getElementById('ch-art');
+  const chArtFallbackEl = document.getElementById('ch-art-fallback');
+  const chKickerEl = document.getElementById('ch-kicker');
+  const chReqBadgeEl = document.getElementById('ch-req-badge');
+  const chTitleViewport = document.getElementById('ch-title-viewport');
+  const chTitleEl = document.getElementById('ch-title');
+  const chArtistEl = document.getElementById('ch-artist');
+  const chWaveCanvas = document.getElementById('ch-wave-canvas');
+  const chTimeCurrentEl = document.getElementById('ch-time-current');
+  const chTimeTotalEl = document.getElementById('ch-time-total');
+  const chProgressFillEl = document.getElementById('ch-progress-fill');
+
+  // Glass Split Editorial DOM
+  const edCardEl = document.getElementById('editorial-card');
+  const edArtEl = document.getElementById('ed-art');
+  const edArtFallbackEl = document.getElementById('ed-art-fallback');
+  const edStatusLabelEl = document.getElementById('ed-status-label');
+  const edMiniEqEl = document.getElementById('ed-mini-eq');
+  const edEqBars = Array.from(edMiniEqEl ? edMiniEqEl.querySelectorAll('.ed-eq-bar') : []);
+  const edTitleViewport = document.getElementById('ed-title-viewport');
+  const edTitleEl = document.getElementById('ed-title');
+  const edArtistEl = document.getElementById('ed-artist');
+  const edTimeCombinedEl = document.getElementById('ed-time-combined');
+  const edProgressFillEl = document.getElementById('ed-progress-fill');
+
+  // Spinning Vinyl Pill DOM
+  const vnShellEl = document.getElementById('vinyl-shell');
+  const vnDiscWrapEl = document.getElementById('vn-disc-wrap');
+  const vnDiscEl = document.getElementById('vn-disc');
+  const vnArtEl = document.getElementById('vn-art');
+  const vnArtFallbackEl = document.getElementById('vn-art-fallback');
+  const vnDotsEl = document.getElementById('vn-dots');
+  const vnDots = Array.from(vnDotsEl ? vnDotsEl.querySelectorAll('.vn-dot') : []);
+  const vnReqBadgeEl = document.getElementById('vn-req-badge');
+  const vnTitleViewport = document.getElementById('vn-title-viewport');
+  const vnTitleEl = document.getElementById('vn-title');
+  const vnArtistEl = document.getElementById('vn-artist');
+  const vnProgressFillEl = document.getElementById('vn-progress-fill');
+
   // Promo Bar DOM
   const promoSlotEl = document.getElementById('promo-bar');
 
@@ -46,7 +90,11 @@
   const isPromoTest = urlParams.get('promoTest') === '1';
   const queryThemeOverride = urlParams.get('theme');
   const forcedTheme =
-    queryThemeOverride === '1bit' || queryThemeOverride === 'adaptive'
+    queryThemeOverride === '1bit' ||
+    queryThemeOverride === 'adaptive' ||
+    queryThemeOverride === 'chrome' ||
+    queryThemeOverride === 'editorial' ||
+    queryThemeOverride === 'vinyl'
       ? queryThemeOverride
       : null;
 
@@ -268,7 +316,7 @@
 
   function applyAdaptivePalette(palette) {
     const p = palette || FALLBACK_PALETTE;
-    const targets = [adCardEl, document.documentElement];
+    const targets = [adCardEl, edCardEl, vnShellEl, document.documentElement];
     for (const el of targets) {
       if (!el) continue;
       el.style.setProperty('--ad-accent', p.accent);
@@ -276,6 +324,12 @@
       el.style.setProperty('--ad-bg-end', p.bgEnd);
       el.style.setProperty('--ad-border', p.border);
       el.style.setProperty('--ad-divider', p.divider);
+      el.style.setProperty('--ed-accent', p.accent);
+      el.style.setProperty('--ed-bg-start', p.bgStart);
+      el.style.setProperty('--ed-bg-end', p.bgEnd);
+      el.style.setProperty('--ed-border', p.border);
+      el.style.setProperty('--vn-accent', p.accent);
+      el.style.setProperty('--vn-border', p.border);
     }
   }
 
@@ -296,6 +350,36 @@
         adTitleEl.classList.add('ad-marquee-active');
       }
     }
+
+    if (chTitleEl && chTitleViewport) {
+      chTitleEl.classList.remove('ch-marquee-active');
+      chTitleEl.style.removeProperty('--ch-marquee-shift');
+      const overflowPx = chTitleEl.scrollWidth - chTitleViewport.clientWidth;
+      if (overflowPx > 4) {
+        chTitleEl.style.setProperty('--ch-marquee-shift', `-${overflowPx + 6}px`);
+        chTitleEl.classList.add('ch-marquee-active');
+      }
+    }
+
+    if (edTitleEl && edTitleViewport) {
+      edTitleEl.classList.remove('ed-marquee-active');
+      edTitleEl.style.removeProperty('--ed-marquee-shift');
+      const overflowPx = edTitleEl.scrollWidth - edTitleViewport.clientWidth;
+      if (overflowPx > 4) {
+        edTitleEl.style.setProperty('--ed-marquee-shift', `-${overflowPx + 6}px`);
+        edTitleEl.classList.add('ed-marquee-active');
+      }
+    }
+
+    if (vnTitleEl && vnTitleViewport) {
+      vnTitleEl.classList.remove('vn-marquee-active');
+      vnTitleEl.style.removeProperty('--vn-marquee-shift');
+      const overflowPx = vnTitleEl.scrollWidth - vnTitleViewport.clientWidth;
+      if (overflowPx > 4) {
+        vnTitleEl.style.setProperty('--vn-marquee-shift', `-${overflowPx + 6}px`);
+        vnTitleEl.classList.add('vn-marquee-active');
+      }
+    }
   }
 
   function triggerGlitch() {
@@ -310,15 +394,30 @@
 
   function applyThemeClasses(theme) {
     const isAdaptive = theme === 'adaptive';
+    const isChrome = theme === 'chrome';
+    const isEditorial = theme === 'editorial';
+    const isVinyl = theme === 'vinyl';
     document.body.classList.toggle('theme-adaptive', isAdaptive);
-    document.body.classList.toggle('theme-1bit', !isAdaptive);
-    if (theme1BitLayer) theme1BitLayer.hidden = isAdaptive;
+    document.body.classList.toggle('theme-chrome', isChrome);
+    document.body.classList.toggle('theme-editorial', isEditorial);
+    document.body.classList.toggle('theme-vinyl', isVinyl);
+    document.body.classList.toggle('theme-1bit', !isAdaptive && !isChrome && !isEditorial && !isVinyl);
+    if (theme1BitLayer) theme1BitLayer.hidden = isAdaptive || isChrome || isEditorial || isVinyl;
     if (themeAdaptiveLayer) themeAdaptiveLayer.hidden = !isAdaptive;
+    if (themeChromeLayer) themeChromeLayer.hidden = !isChrome;
+    if (themeEditorialLayer) themeEditorialLayer.hidden = !isEditorial;
+    if (themeVinylLayer) themeVinylLayer.hidden = !isVinyl;
   }
 
   function getCircularOrigin() {
     const targetEl = activeTheme === 'adaptive'
       ? (adArtEl && !adArtEl.hidden ? adArtEl : adCardEl)
+      : activeTheme === 'chrome'
+      ? (chArtEl && !chArtEl.hidden ? chArtEl : chShellEl)
+      : activeTheme === 'editorial'
+      ? edCardEl
+      : activeTheme === 'vinyl'
+      ? (vnDiscWrapEl || vnShellEl)
       : (artCanvas || cardEl);
     if (targetEl) {
       const rect = targetEl.getBoundingClientRect();
@@ -439,6 +538,27 @@
         adReqBadgeEl.hidden = true;
       }
     }
+    if (chReqBadgeEl) {
+      if (clean) {
+        chReqBadgeEl.textContent = 'REQ @' + clean;
+        chReqBadgeEl.hidden = false;
+      } else {
+        chReqBadgeEl.textContent = '';
+        chReqBadgeEl.hidden = true;
+      }
+    }
+    if (edStatusLabelEl) {
+      edStatusLabelEl.textContent = clean ? 'REQ BY @' + clean : 'NOW PLAYING';
+    }
+    if (vnReqBadgeEl) {
+      if (clean) {
+        vnReqBadgeEl.textContent = 'REQ @' + clean;
+        vnReqBadgeEl.hidden = false;
+      } else {
+        vnReqBadgeEl.textContent = '';
+        vnReqBadgeEl.hidden = true;
+      }
+    }
   }
 
   function renderProgressOnly(sec, dur) {
@@ -450,9 +570,26 @@
 
     if (adTimeCurrentEl) adTimeCurrentEl.textContent = formatTimeAdaptive(sec);
     if (adTimeTotalEl) adTimeTotalEl.textContent = formatTimeAdaptive(dur);
+    const ratio = dur > 0 ? Math.max(0, Math.min(1, sec / dur)) : 0;
     if (adProgressFillEl) {
-      const ratio = dur > 0 ? Math.max(0, Math.min(1, sec / dur)) : 0;
       adProgressFillEl.style.transform = `scaleX(${ratio})`;
+    }
+
+    if (chTimeCurrentEl) chTimeCurrentEl.textContent = formatTime1Bit(sec);
+    if (chTimeTotalEl) chTimeTotalEl.textContent = formatTime1Bit(dur);
+    if (chProgressFillEl) {
+      chProgressFillEl.style.transform = `scaleX(${ratio})`;
+    }
+
+    if (edTimeCombinedEl) {
+      edTimeCombinedEl.textContent = formatTimeAdaptive(sec) + ' / ' + formatTimeAdaptive(dur);
+    }
+    if (edProgressFillEl) {
+      edProgressFillEl.style.transform = `scaleX(${ratio})`;
+    }
+
+    if (vnProgressFillEl) {
+      vnProgressFillEl.style.transform = `scaleX(${ratio})`;
     }
   }
 
@@ -501,6 +638,69 @@
     checkTitleOverflow();
   }
 
+  function applyChromeDom(title, artist, artSrc, isStandby) {
+    if (chKickerEl) chKickerEl.textContent = isStandby ? 'STANDBY' : 'NOW PLAYING';
+    if (chTitleEl) chTitleEl.textContent = title;
+    if (chArtistEl) chArtistEl.textContent = artist;
+
+    if (chArtEl && chArtFallbackEl) {
+      if (!isStandby && artSrc) {
+        chArtEl.src = artSrc;
+        chArtEl.hidden = false;
+        chArtFallbackEl.hidden = true;
+      } else {
+        chArtEl.removeAttribute('src');
+        chArtEl.hidden = true;
+        chArtFallbackEl.hidden = false;
+      }
+    }
+
+    checkTitleOverflow();
+  }
+
+  function applyEditorialDom(title, artist, artSrc, palette, isStandby) {
+    applyAdaptivePalette(palette);
+    if (edTitleEl) edTitleEl.textContent = title;
+    if (edArtistEl) edArtistEl.textContent = artist;
+
+    if (edArtEl && edArtFallbackEl) {
+      if (!isStandby && artSrc) {
+        edArtEl.src = artSrc;
+        edArtEl.hidden = false;
+        edArtFallbackEl.hidden = true;
+      } else {
+        edArtEl.removeAttribute('src');
+        edArtEl.hidden = true;
+        edArtFallbackEl.hidden = false;
+      }
+    }
+
+    checkTitleOverflow();
+  }
+
+  function applyVinylDom(title, artist, artSrc, palette, isStandby) {
+    applyAdaptivePalette(palette);
+    if (vnTitleEl) vnTitleEl.textContent = title;
+    if (vnArtistEl) vnArtistEl.textContent = artist;
+    if (vnDiscEl) {
+      vnDiscEl.classList.toggle('vn-spinning', Boolean(!isStandby && isPlaying));
+    }
+
+    if (vnArtEl && vnArtFallbackEl) {
+      if (!isStandby && artSrc) {
+        vnArtEl.src = artSrc;
+        vnArtEl.hidden = false;
+        vnArtFallbackEl.hidden = true;
+      } else {
+        vnArtEl.removeAttribute('src');
+        vnArtEl.hidden = true;
+        vnArtFallbackEl.hidden = false;
+      }
+    }
+
+    checkTitleOverflow();
+  }
+
   async function handleTrackVisualUpdate(opts) {
     const mySeq = ++preloadSeq;
     const { artUrl, isStandby, themeChanged, origin, revealFromHidden } = opts;
@@ -515,6 +715,7 @@
       if (overlayVisible) {
         overlayVisible = false;
         hidePromoBar();
+      if (vnDiscEl) vnDiscEl.classList.remove('vn-spinning');
         runCircularViewTransition(() => {
           document.body.classList.add('overlay-hidden');
         }, origin || getCircularOrigin(), true);
@@ -534,7 +735,15 @@
     const loadedSrc = loaded ? loaded.src : '';
     const loadedImg = loaded ? loaded.img : null;
 
-    const shouldCircularReveal = Boolean(revealFromHidden || !overlayVisible || activeTheme === 'adaptive' || themeChanged);
+    const shouldCircularReveal = Boolean(
+      revealFromHidden ||
+        !overlayVisible ||
+        activeTheme === 'adaptive' ||
+        activeTheme === 'chrome' ||
+        activeTheme === 'editorial' ||
+        activeTheme === 'vinyl' ||
+        themeChanged
+    );
     if (!overlayVisible) {
       overlayRevealedAt = Date.now();
     }
@@ -547,6 +756,9 @@
         renderRequesterBadges(liveRequestedBy);
         apply1BitDom(liveTitle, liveArtist, loadedImg, false);
         applyAdaptiveDom(liveAdaptiveTitle, liveAdaptiveArtist, loadedSrc, palette, false);
+        applyChromeDom(liveTitle, liveArtist, loadedSrc, false);
+        applyEditorialDom(liveAdaptiveTitle, liveAdaptiveArtist, loadedSrc, palette, false);
+        applyVinylDom(liveAdaptiveTitle, liveAdaptiveArtist, loadedSrc, palette, false);
         renderProgressOnly(currentSec, durationSec);
       }, origin || getCircularOrigin());
     } else {
@@ -555,13 +767,28 @@
       renderRequesterBadges(liveRequestedBy);
       apply1BitDom(liveTitle, liveArtist, loadedImg, false);
       applyAdaptiveDom(liveAdaptiveTitle, liveAdaptiveArtist, loadedSrc, palette, false);
+      applyChromeDom(liveTitle, liveArtist, loadedSrc, false);
+      applyEditorialDom(liveAdaptiveTitle, liveAdaptiveArtist, loadedSrc, palette, false);
+      applyVinylDom(liveAdaptiveTitle, liveAdaptiveArtist, loadedSrc, palette, false);
     }
   }
 
   function updateState(data) {
     if (!data) return;
 
-    const incomingTheme = forcedTheme || (data.theme === 'adaptive' ? 'adaptive' : data.theme === '1bit' ? '1bit' : activeTheme);
+    const incomingTheme =
+      forcedTheme ||
+      (data.theme === 'adaptive'
+        ? 'adaptive'
+        : data.theme === 'chrome'
+        ? 'chrome'
+        : data.theme === 'editorial'
+        ? 'editorial'
+        : data.theme === 'vinyl'
+        ? 'vinyl'
+        : data.theme === '1bit'
+        ? '1bit'
+        : activeTheme);
     const themeChanged = incomingTheme !== activeTheme;
     const originBeforeSwitch = themeChanged ? getCircularOrigin() : null;
     if (themeChanged) {
@@ -587,6 +814,7 @@
       }
 
       hidePromoBar();
+      if (vnDiscEl) vnDiscEl.classList.remove('vn-spinning');
       if (wasVisible) {
         overlayVisible = false;
         runCircularViewTransition(() => {
@@ -659,20 +887,124 @@
     }
   }
 
-  // 1-Bit Equalizer animation
+  // 1-Bit Equalizer, Liquid Chrome Flat-Bottom Spectrogram, Editorial Mini EQ & Vinyl Dots
   const STEP_HEIGHTS = [2, 4, 6, 8, 10, 12, 14];
+  const CHROME_WAVE_BARS = 18;
+  // Balanced flat-bottom spectrum envelope (slightly fuller across mid/low, tapering softly at edges)
+  const CHROME_ENVELOPE = [
+    0.58, 0.74, 0.88, 0.96, 1.0, 0.94, 0.88, 0.95, 1.0,
+    0.92, 0.86, 0.94, 0.98, 0.88, 0.78, 0.68, 0.56, 0.44,
+  ];
+  const chromeWaveLevels = new Float32Array(CHROME_WAVE_BARS).fill(0.08);
+  const chromeWaveTargets = new Float32Array(CHROME_WAVE_BARS).fill(0.08);
+  const chWaveCtx = chWaveCanvas ? chWaveCanvas.getContext('2d') : null;
   let eqPhase = 0;
   let lastEqPacketTime = 0;
 
-  setInterval(() => {
-    if (Date.now() - lastEqPacketTime < 150) {
-      return;
+  function updateEditorialMiniEq(bars) {
+    if (edEqBars.length > 0) {
+      if (!isPlaying) {
+        edEqBars.forEach((b) => {
+          b.style.height = '4px';
+        });
+      } else {
+        const weights = [0.55, 0.85, 1.0, 0.85, 0.55];
+        edEqBars.forEach((b, i) => {
+          let norm = 0.35;
+          if (Array.isArray(bars) && bars.length > 0) {
+            const idx = Math.min(bars.length - 1, Math.floor((i / edEqBars.length) * bars.length));
+            norm = Math.max(0.15, Math.min(1, (Number(bars[idx]) || 2) / 14));
+          } else {
+            norm = 0.42 + 0.58 * Math.abs(Math.sin(mul(eqPhase, 0.22) + mul(i, 0.9)));
+          }
+          const px = Math.round(4 + norm * weights[i] * 11);
+          b.style.height = px + 'px';
+        });
+      }
     }
+
+    if (vnDots.length > 0) {
+      if (!isPlaying) {
+        vnDots.forEach((d) => {
+          d.style.transform = 'scale(1)';
+          d.style.opacity = '0.5';
+        });
+      } else {
+        vnDots.forEach((d, i) => {
+          let norm = 0.4;
+          if (Array.isArray(bars) && bars.length > 0) {
+            const idx = Math.min(bars.length - 1, i * 4);
+            norm = Math.max(0.15, Math.min(1, (Number(bars[idx]) || 2) / 14));
+          } else {
+            norm = 0.4 + 0.6 * Math.abs(Math.sin(mul(eqPhase, 0.18) + mul(i, 1.1)));
+          }
+          const scale = (0.85 + norm * 0.45).toFixed(2);
+          d.style.transform = `scale(${scale})`;
+          d.style.opacity = (0.55 + norm * 0.45).toFixed(2);
+        });
+      }
+    }
+  }
+
+  function drawChromeWaveform() {
+    if (!chWaveCtx || !chWaveCanvas || activeTheme !== 'chrome') return;
+    const w = chWaveCanvas.width;
+    const h = chWaveCanvas.height;
+    chWaveCtx.clearRect(0, 0, w, h);
+
+    const count = CHROME_WAVE_BARS;
+    const step = w / count;
+    const barW = Math.max(4, Math.floor(step * 0.56));
+    const maxBarH = h - 2;
+    const minBarH = 4;
+
+    const grad = chWaveCtx.createLinearGradient(0, 2, 0, h);
+    grad.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
+    grad.addColorStop(0.55, 'rgba(218, 224, 234, 0.92)');
+    grad.addColorStop(1, 'rgba(148, 157, 170, 0.85)');
+    chWaveCtx.fillStyle = grad;
+
+    for (let i = 0; i < count; i++) {
+      chromeWaveLevels[i] += (chromeWaveTargets[i] - chromeWaveLevels[i]) * 0.34;
+      const lvl = Math.max(0.08, Math.min(1, chromeWaveLevels[i]));
+      const barH = Math.max(minBarH, Math.round(lvl * maxBarH));
+      const x = Math.round(i * step + (step - barW) / 2);
+      const y = h - barH;
+      const r = Math.min(2, barW / 2);
+
+      chWaveCtx.beginPath();
+      chWaveCtx.roundRect(x, y, barW, barH, [r, r, 0, 0]);
+      chWaveCtx.fill();
+    }
+  }
+
+  function feedChromeWaveformFromEq(bars) {
+    if (!Array.isArray(bars) || bars.length === 0) return;
+    for (let i = 0; i < CHROME_WAVE_BARS; i++) {
+      const srcIdx = Math.min(bars.length - 1, Math.floor((i / CHROME_WAVE_BARS) * bars.length));
+      const raw = Math.max(0, Math.min(1, (Number(bars[srcIdx]) || 2) / 14));
+      const env = CHROME_ENVELOPE[i] || 0.4;
+      chromeWaveTargets[i] = Math.max(0.06, Math.min(1, raw * (0.45 + env * 0.72)));
+    }
+  }
+
+  setInterval(() => {
+    const hasFreshEq = Date.now() - lastEqPacketTime < 150;
 
     if (!isPlaying) {
       eqBars.forEach((bar) => {
         bar.style.height = '2px';
       });
+      for (let i = 0; i < CHROME_WAVE_BARS; i++) {
+        chromeWaveTargets[i] = 0.06;
+      }
+      drawChromeWaveform();
+      updateEditorialMiniEq(null);
+      return;
+    }
+
+    if (hasFreshEq) {
+      drawChromeWaveform();
       return;
     }
 
@@ -685,10 +1017,24 @@
         const chosenHeight = STEP_HEIGHTS[Math.min(STEP_HEIGHTS.length - 1, stepIdx)];
         bar.style.height = chosenHeight + 'px';
       });
+      for (let i = 0; i < CHROME_WAVE_BARS; i++) {
+        const wave = 0.55 + 0.45 * Math.sin(mul(eqPhase, 0.18) + mul(i, 0.52));
+        chromeWaveTargets[i] = Math.max(0.06, Math.min(1, CHROME_ENVELOPE[i] * (0.55 + wave * 0.55)));
+      }
+      drawChromeWaveform();
+      updateEditorialMiniEq(null);
     } else {
       eqBars.forEach((bar) => {
         bar.style.height = '2px';
       });
+      // Subtle alive breathing waveform even between SSE eq packets
+      eqPhase = (eqPhase + 1) % 1000;
+      for (let i = 0; i < CHROME_WAVE_BARS; i++) {
+        const pulse = 0.65 + 0.35 * Math.sin(mul(eqPhase, 0.14) + mul(i, 0.48));
+        chromeWaveTargets[i] = Math.max(0.06, CHROME_ENVELOPE[i] * 0.42 * pulse);
+      }
+      drawChromeWaveform();
+      updateEditorialMiniEq(null);
     }
   }, 50);
 
@@ -832,6 +1178,8 @@
           const bars = JSON.parse(evt.data);
           if (Array.isArray(bars) && bars.length > 0) {
             lastEqPacketTime = Date.now();
+            feedChromeWaveformFromEq(bars);
+            updateEditorialMiniEq(bars);
             bars.forEach((h, idx) => {
               if (eqBars[idx]) {
                 eqBars[idx].style.height = h + 'px';
@@ -860,17 +1208,54 @@
 
   function initDemoMode() {
     const demoReq = urlParams.get('req') || '';
-    const demoData = {
-      title: 'Let It Out',
-      artist: 'Jeremy Zucker',
-      isPlaying: true,
-      currentSec: 115,
-      durationSec: 214,
-      requestedBy: demoReq,
-      theme: activeTheme,
-      promoEnabled: true,
-      artworkUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=300&q=80',
-    };
+    const demoData =
+      activeTheme === 'chrome'
+        ? {
+            title: 'BLACK OUT',
+            artist: 'SAVANT & PHANTOM',
+            isPlaying: true,
+            currentSec: 98,
+            durationSec: 194,
+            requestedBy: demoReq,
+            theme: 'chrome',
+            promoEnabled: true,
+            artworkUrl: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=300&q=80',
+          }
+        : activeTheme === 'editorial'
+        ? {
+            title: 'GODS',
+            artist: 'League of Legends, NewJeans',
+            isPlaying: true,
+            currentSec: 140,
+            durationSec: 220,
+            requestedBy: demoReq,
+            theme: 'editorial',
+            promoEnabled: true,
+            artworkUrl: 'https://images.unsplash.com/photo-1579783902614-a3fb3927b6a5?w=800&q=85',
+          }
+        : activeTheme === 'vinyl'
+        ? {
+            title: 'HIGHEST IN THE ROOM',
+            artist: 'Travis Scott',
+            isPlaying: true,
+            currentSec: 74,
+            durationSec: 175,
+            requestedBy: demoReq,
+            theme: 'vinyl',
+            promoEnabled: true,
+            artworkUrl: 'https://images.unsplash.com/photo-1513002749550-c59d786b8e6c?w=500&q=85',
+          }
+        : {
+            title: 'Let It Out',
+            artist: 'Jeremy Zucker',
+            isPlaying: true,
+            currentSec: 115,
+            durationSec: 214,
+            requestedBy: demoReq,
+            theme: activeTheme,
+            promoEnabled: true,
+            artworkUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=300&q=80',
+          };
     updateState(demoData);
   }
 

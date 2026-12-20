@@ -57,7 +57,7 @@ export interface Track {
   srRedemptionId?: string;
 }
 
-export type ObsOverlayTheme = '1bit' | 'adaptive';
+export type ObsOverlayTheme = '1bit' | 'adaptive' | 'chrome' | 'editorial' | 'vinyl';
 
 export interface SongRequestConfig {
   enabled: boolean;
@@ -466,6 +466,7 @@ declare global {
       getAlbum?: (browseId: string, source?: 'YT' | 'SC') => Promise<AlbumDetails>;
       getLyrics?: (videoId: string) => Promise<string | undefined>;
       analyzeTracksPopularity?: (tracks: Array<{ id: string; sourceId?: string; source?: 'YT' | 'SC' }>) => Promise<Record<string, number>>;
+      resolveTracksDuration?: (tracks: Array<{ id: string; sourceId?: string; source?: 'YT' | 'SC' }>) => Promise<Record<string, number>>;
       openExternal?: (url: string) => Promise<boolean>;
       getGenreTracks?: (query: string) => Promise<Track[]>;
       getMoodsAndGenres?: (lang?: string) => Promise<MoodsAndGenresSection[]>;

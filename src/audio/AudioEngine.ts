@@ -1203,8 +1203,11 @@ export class AudioEngine {
 
   getVisualizerBars(barCount: number = 18): number[] {
     const defaultBars = [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2];
-    if (!this.analyserNode || !this.isInitialized || !this.visualizerFreqData) {
+    if (!this.analyserNode || !this.isInitialized) {
       return defaultBars;
+    }
+    if (!this.visualizerFreqData || this.visualizerFreqData.length !== this.analyserNode.frequencyBinCount) {
+      this.visualizerFreqData = new Uint8Array(this.analyserNode.frequencyBinCount);
     }
     this.analyserNode.getByteFrequencyData(this.visualizerFreqData);
 

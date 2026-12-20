@@ -2183,6 +2183,27 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       let dur = get().duration;
       if (Number.isFinite(rawDur) && rawDur > 0) {
         dur = rawDur;
+        const curActive = get().activeTrack;
+        if (
+          curActive &&
+          (!curActive.durationSec || curActive.durationSec <= 0 || curActive.duration === '0:00')
+        ) {
+          const rounded = Math.round(rawDur);
+          const hrs = Math.floor(rounded / 3600);
+          const mins = Math.floor((rounded % 3600) / 60);
+          const secs = rounded % 60;
+          const formatted = hrs > 0
+            ? `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+            : `${mins}:${String(secs).padStart(2, '0')}`;
+          const healedTrack = { ...curActive, durationSec: rounded, duration: formatted };
+          set((s) => ({
+            activeTrack: s.activeTrack?.id === curActive.id ? healedTrack : s.activeTrack,
+            queue: s.queue.map((qt) =>
+              qt.id === curActive.id ? { ...qt, durationSec: rounded, duration: formatted } : qt
+            ),
+          }));
+          void useLibraryStore.getState().patchTrackDuration(curActive.id, rounded);
+        }
         if (!sleep) {
           if (get().duration !== rawDur) {
             set({ currentTime: current, duration: rawDur });

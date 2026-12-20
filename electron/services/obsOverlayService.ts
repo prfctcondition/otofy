@@ -488,7 +488,16 @@ class ObsOverlayService {
   }
 
   public setTheme(theme: ObsOverlayTheme): void {
-    const normalized: ObsOverlayTheme = theme === 'adaptive' ? 'adaptive' : '1bit';
+    const normalized: ObsOverlayTheme =
+      theme === 'adaptive'
+        ? 'adaptive'
+        : theme === 'chrome'
+        ? 'chrome'
+        : theme === 'editorial'
+        ? 'editorial'
+        : theme === 'vinyl'
+        ? 'vinyl'
+        : '1bit';
     if (this.currentState.theme === normalized) return;
     this.currentState = {
       ...this.currentState,
@@ -521,7 +530,11 @@ class ObsOverlayService {
       artworkUrl: typeof payload.artworkUrl === 'string' ? payload.artworkUrl : this.currentState.artworkUrl,
       requestedBy: typeof payload.requestedBy === 'string' ? payload.requestedBy : this.currentState.requestedBy,
       theme:
-        payload.theme === '1bit' || payload.theme === 'adaptive'
+        payload.theme === '1bit' ||
+        payload.theme === 'adaptive' ||
+        payload.theme === 'chrome' ||
+        payload.theme === 'editorial' ||
+        payload.theme === 'vinyl'
           ? payload.theme
           : this.currentState.theme,
       promoEnabled:

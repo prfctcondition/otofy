@@ -931,31 +931,21 @@ export const SettingsScreen: React.FC = () => {
                     <div>
                       <span className="text-xs font-semibold block">Overlay Theme</span>
                       <p className="text-[11px] text-[#64748B] dark:text-white/60 mt-0.5">
-                        Switch live between retro 1-bit pixel art and minimal adaptive cover-tinted card (480 × 150).
+                        Switch live between OBS overlay player styles. Recommended OBS Browser Source dimensions are shown in parentheses.
                       </p>
                     </div>
-                    <div className="flex items-center gap-1.5 bg-black/5 dark:bg-white/10 p-1 rounded-xl shrink-0">
-                      {([
-                        { id: '1bit', label: '1-Bit Pixel' },
-                        { id: 'adaptive', label: 'Minimal Adaptive' },
-                      ] as Array<{ id: ObsOverlayTheme; label: string }>).map((opt) => {
-                        const active = (srConfig?.obsTheme || '1bit') === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => void updateSrConfig({ obsTheme: opt.id })}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                              active
-                                ? 'bg-white text-[#142347] dark:bg-white dark:text-black shadow-xs'
-                                : 'text-slate-600 dark:text-white/60 hover:text-black dark:hover:text-white'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
-                    </div>
+                    <select
+                      id="select-obs-overlay-theme"
+                      value={srConfig?.obsTheme || '1bit'}
+                      onChange={(e) => void updateSrConfig({ obsTheme: e.target.value as ObsOverlayTheme })}
+                      className="bg-white/80 dark:bg-[#181820] border border-black/10 dark:border-white/15 rounded-xl px-3 py-1.5 text-xs font-semibold focus:outline-none focus:border-black/30 dark:focus:border-white/40 cursor-pointer shadow-xs shrink-0"
+                    >
+                      <option value="1bit">1-Bit Pixel (464 × 140)</option>
+                      <option value="adaptive">Minimal Adaptive (480 × 150)</option>
+                      <option value="chrome">Liquid Chrome (600 × 210)</option>
+                      <option value="editorial">Glass Editorial (380 × 320)</option>
+                      <option value="vinyl">Vinyl Spin (490 × 155)</option>
+                    </select>
                   </div>
                 </div>
               )}

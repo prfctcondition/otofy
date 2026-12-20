@@ -105,6 +105,18 @@ function trackToDbTrack(track: Track): DbTrack {
   };
 }
 
+export function formatDurationSec(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
+  const total = Math.round(seconds);
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
 export const repo = {
   // Playlists
   async getPlaylists(): Promise<Playlist[]> {
@@ -325,12 +337,59 @@ export const repo = {
   },
 
   async putTrack(track: Track): Promise<void> {
-    await db.tracks.put(trackToDbTrack(track));
+    const incoming = trackToDbTrack(track);
+    if (!incoming.durationSec || incoming.durationSec <= 0 || incoming.duration === '0:00') {
+      const existing = await db.tracks.get(incoming.id);
+      if (existing && typeof existing.durationSec === 'number' && existing.durationSec > 0) {
+        incoming.durationSec = existing.durationSec;
+        incoming.duration = existing.duration && existing.duration !== '0:00'
+          ? existing.duration
+          : formatDurationSec(existing.durationSec);
+      }
+    }
+    await db.tracks.put(incoming);
   },
 
   async putTracks(tracks: Track[]): Promise<void> {
     if (!tracks || tracks.length === 0) return;
-    await db.tracks.bulkPut(tracks.map(trackToDbTrack));
+    const incomingList = tracks.map(trackToDbTrack);
+    const zeroDurIds = incomingList
+      .filter((t) => !t.durationSec || t.durationSec <= 0 || t.duration === '0:00')
+      .map((t) => t.id);
+    if (zeroDurIds.length > 0) {
+      const existingRows = await db.tracks.bulkGet(zeroDurIds);
+      const existingMap = new Map<string, DbTrack>();
+      for (const row of existingRows) {
+        if (row && typeof row.durationSec === 'number' && row.durationSec > 0) {
+          existingMap.set(row.id, row);
+        }
+      }
+      if (existingMap.size > 0) {
+        for (const item of incomingList) {
+          if (!item.durationSec || item.durationSec <= 0 || item.duration === '0:00') {
+            const ex = existingMap.get(item.id);
+            if (ex) {
+              item.durationSec = ex.durationSec;
+              item.duration = ex.duration && ex.duration !== '0:00'
+                ? ex.duration
+                : formatDurationSec(ex.durationSec);
+            }
+          }
+        }
+      }
+    }
+    await db.tracks.bulkPut(incomingList);
+  },
+
+  async updateTrackDuration(trackId: string, durationSec: number): Promise<string | null> {
+    if (!trackId || !Number.isFinite(durationSec) || durationSec <= 0) return null;
+    const rounded = Math.round(durationSec);
+    const formatted = formatDurationSec(rounded);
+    const existing = await db.tracks.get(trackId);
+    if (existing) {
+      await db.tracks.update(trackId, { durationSec: rounded, duration: formatted });
+    }
+    return formatted;
   },
 
   async addTrackToPlaylist(playlistId: string, trackId: string): Promise<boolean> {

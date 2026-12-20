@@ -10,7 +10,7 @@ import {
   type SavedAlbum,
   type UpdateCheckResult,
 } from '../types';
-import repo from '../db/repository';
+import repo, { formatDurationSec } from '../db/repository';
 import { usePlayerStore, cleanTrackId } from './playerStore';
 import { useDownloadStore } from './downloadStore';
 import { useToastStore } from './toastStore';
@@ -25,6 +25,8 @@ import {
 
 type TracklistSortBy = 'custom' | 'dateAdded' | 'title' | 'artist' | 'duration' | 'popularity';
 type TracklistSortOrder = 'asc' | 'desc';
+
+const durationBackfillAttempted = new Set<string>();
 
 interface PersistedTracklistSort {
   sortBy: TracklistSortBy;
@@ -331,6 +333,7 @@ interface LibraryActions {
   recordEntityPlayed: (id: string, type: 'playlist' | 'artist' | 'album') => Promise<void>;
   recordEntityOpened: (id: string, type: 'playlist' | 'artist' | 'album') => Promise<void>;
   updateTracksPopularity: (popularityMap: Record<string, number>) => Promise<void>;
+  patchTrackDuration: (trackId: string, durationSec: number) => Promise<void>;
   clearListeningHistory: () => Promise<void>;
   refreshHistoryTracks: () => Promise<void>;
   setTracklistSort: (sortBy: 'custom' | 'dateAdded' | 'title' | 'artist' | 'duration' | 'popularity', order?: 'asc' | 'desc') => void;
@@ -706,6 +709,68 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
         ...historyUpdate,
       });
     });
+
+    // Silently backfill any tracks that were saved with 0:00 duration
+    const missingDurationTracks = tracks.filter(
+      (t) =>
+        (!t.durationSec || t.durationSec <= 0 || t.duration === '0:00') &&
+        t.source === 'YT' &&
+        !durationBackfillAttempted.has(t.id)
+    );
+    if (missingDurationTracks.length > 0 && window.electronAPI?.resolveTracksDuration) {
+      missingDurationTracks.forEach((t) => durationBackfillAttempted.add(t.id));
+      const payload = missingDurationTracks.slice(0, 40).map((t) => ({
+        id: t.id,
+        sourceId: t.sourceId,
+        source: t.source as 'YT' | 'SC',
+      }));
+      void window.electronAPI
+        .resolveTracksDuration(payload)
+        .then(async (durMap) => {
+          if (!durMap || Object.keys(durMap).length === 0) return;
+
+          // Persist to IndexedDB
+          const toPersist: Track[] = [];
+          for (const t of missingDurationTracks) {
+            const vid = t.sourceId || t.id;
+            const resolvedSec = durMap[t.id] || (vid ? durMap[vid] : 0);
+            if (typeof resolvedSec === 'number' && resolvedSec > 0) {
+              toPersist.push({
+                ...t,
+                durationSec: Math.round(resolvedSec),
+                duration: formatDurationSec(resolvedSec),
+              });
+            }
+          }
+          if (toPersist.length === 0) return;
+          await repo.putTracks(toPersist).catch(() => {});
+
+          // Patch in-memory currentPlaylistTracks if still viewing
+          const cur = get().currentPlaylistTracks;
+          let changed = false;
+          const next = cur.map((t) => {
+            const vid = t.sourceId || t.id;
+            const resolvedSec = durMap[t.id] || (vid ? durMap[vid] : 0);
+            if (
+              typeof resolvedSec === 'number' &&
+              resolvedSec > 0 &&
+              (!t.durationSec || t.durationSec <= 0 || t.duration === '0:00')
+            ) {
+              changed = true;
+              return {
+                ...t,
+                durationSec: Math.round(resolvedSec),
+                duration: formatDurationSec(resolvedSec),
+              };
+            }
+            return t;
+          });
+          if (changed) {
+            set({ currentPlaylistTracks: next });
+          }
+        })
+        .catch(() => {});
+    }
   },
 
   setCustomPlaylistView: (title: string, tracks: Track[], options?: Partial<Playlist>) => {
@@ -1716,6 +1781,26 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
       if (updatedPopular.length > 0) {
         await repo.putTracks(updatedPopular);
       }
+    }
+  },
+
+  patchTrackDuration: async (trackId: string, durationSec: number) => {
+    if (!trackId || !Number.isFinite(durationSec) || durationSec <= 0) return;
+    const rounded = Math.round(durationSec);
+    const formatted = formatDurationSec(rounded);
+    await repo.updateTrackDuration(trackId, rounded).catch(() => {});
+
+    const cur = get().currentPlaylistTracks;
+    let changed = false;
+    const next = cur.map((t) => {
+      if (t.id === trackId && (!t.durationSec || t.durationSec <= 0 || t.duration === '0:00')) {
+        changed = true;
+        return { ...t, durationSec: rounded, duration: formatted };
+      }
+      return t;
+    });
+    if (changed) {
+      set({ currentPlaylistTracks: next });
     }
   },
 
