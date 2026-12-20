@@ -14,6 +14,8 @@ export const KNOWN_ARTISTS_WITH_COMMA = [
   'Miyagi & Эндшпиль',
   'HammAli & Navai',
   'Artik & Asti',
+  'K/DA',
+  'AC/DC',
 ];
 
 export const KNOWN_TRANSLITERATED_ARTISTS: Record<string, string> = {
@@ -192,7 +194,14 @@ export function cleanArtistAndTitle(
 export function splitArtists(artistString?: string, explicitArtists?: string[]): string[] {
   if (Array.isArray(explicitArtists) && explicitArtists.length > 0) {
     const cleaned = explicitArtists
-      .flatMap((a) => splitArtists(a))
+      .flatMap((a) => {
+        const trimmed = (a || '').trim();
+        if (!trimmed) return [];
+        if (/^[^\s,;&]+\/[^\s,;&]+$/.test(trimmed)) {
+          return [trimmed];
+        }
+        return splitArtists(trimmed);
+      })
       .map((s) => normalizeLocalizedArtistName(s))
       .filter(Boolean);
     const seenExplicit = new Set<string>();
@@ -224,7 +233,7 @@ export function splitArtists(artistString?: string, explicitArtists?: string[]):
   }
 
   const rawParts = escaped
-    .split(/(?:,|\/|;|&|\s+и\s+|\s+and\s+|\b(?:feat\.?|ft\.?|featuring)\b)/i)
+    .split(/(?:,|\s+\/\s+|;|&|\s+и\s+|\s+and\s+|\b(?:feat\.?|ft\.?|featuring)\b)/i)
     .map((s) =>
       normalizeLocalizedArtistName(
         s

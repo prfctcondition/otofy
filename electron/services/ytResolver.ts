@@ -247,20 +247,76 @@ export function formatDuration(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+export function getGoogleVideoHeaders(url: string): { 'User-Agent': string; Referer?: string } {
+  let client = '';
+  try {
+    const parsed = new URL(url);
+    client = (parsed.searchParams.get('c') || '').toUpperCase();
+  } catch {
+    const m = url.match(/[?&]c=([^&#]+)/i);
+    client = m ? decodeURIComponent(m[1]).toUpperCase() : '';
+  }
+
+  if (client === 'VISIONOS') {
+    return {
+      'User-Agent':
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+    };
+  }
+  if (client === 'IOS' || client === 'IOS_MUSIC') {
+    return {
+      'User-Agent':
+        'com.google.ios.youtube/20.03.02 (iPhone16,2; U; CPU iOS 18_2 like Mac OS X;)',
+    };
+  }
+  if (client === 'ANDROID_VR') {
+    return {
+      'User-Agent':
+        'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+    };
+  }
+  if (client === 'ANDROID_MUSIC') {
+    return {
+      'User-Agent':
+        'com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 11; en_US) gzip',
+    };
+  }
+  if (client.startsWith('TV')) {
+    return {
+      'User-Agent':
+        'Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) 85.0.4183.93/6.5 TV Safari/537.36',
+      Referer: 'https://www.youtube.com/tv',
+    };
+  }
+  return {
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+    Referer: 'https://www.youtube.com/',
+  };
+}
+
+// Remember the last client label that passed Range verification on this network/VPN
+let lastWorkingClientLabel: string | null = null;
+let lastWorkingClientAtMs = 0;
+const STICKY_CLIENT_TTL_MS = 10 * 60 * 1000;
+
 async function verifyStreamUrl(url: string, timeoutMs = VERIFY_TIMEOUT_MS): Promise<boolean> {
   if (!isValidStreamUrl(url)) return false;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), Math.max(500, timeoutMs));
   try {
+    const gvHeaders = getGoogleVideoHeaders(url);
+    const reqHeaders: Record<string, string> = {
+      Range: 'bytes=0-1',
+      'User-Agent': gvHeaders['User-Agent'],
+    };
+    if (gvHeaders.Referer) {
+      reqHeaders.Referer = gvHeaders.Referer;
+    }
     const res = await fetch(url.trim(), {
       method: 'GET',
       signal: controller.signal,
-      headers: {
-        Range: 'bytes=0-1',
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
-        Referer: 'https://www.youtube.com/',
-      },
+      headers: reqHeaders,
     });
     res.body?.cancel().catch(() => {});
     return res.status === 200 || res.status === 206;
@@ -431,6 +487,15 @@ export async function extractFromVideoId(
     { label: 'TV', getClient: getTvClient },
   ];
 
+  // Promote the last working client on this network/VPN to index 0 for faster playback
+  if (lastWorkingClientLabel && Date.now() - lastWorkingClientAtMs < STICKY_CLIENT_TTL_MS) {
+    const idx = innertubeSteps.findIndex((s) => s.label === lastWorkingClientLabel);
+    if (idx > 0) {
+      const [promoted] = innertubeSteps.splice(idx, 1);
+      innertubeSteps.unshift(promoted);
+    }
+  }
+
   for (const step of innertubeSteps) {
     const remaining = effectiveDeadline - Date.now();
     if (remaining <= 500) {
@@ -445,6 +510,8 @@ export async function extractFromVideoId(
       Boolean(step.retryParseError)
     );
     if (stream) {
+      lastWorkingClientLabel = step.label;
+      lastWorkingClientAtMs = Date.now();
       return { stream, isBotChallenge: false };
     }
   }
@@ -1100,4 +1167,5 @@ export default {
   formatDuration,
   resetClients,
   invalidateStreamCache,
+  getGoogleVideoHeaders,
 };

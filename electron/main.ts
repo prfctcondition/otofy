@@ -2034,9 +2034,13 @@ app.whenReady().then(() => {
     const requestHeaders = { ...details.requestHeaders };
     if (details.url.includes('googlevideo.com')) {
       delete requestHeaders['Origin'];
-      requestHeaders['Referer'] = 'https://www.youtube.com/';
-      requestHeaders['User-Agent'] =
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
+      const gvHeaders = ytResolver.getGoogleVideoHeaders(details.url);
+      requestHeaders['User-Agent'] = gvHeaders['User-Agent'];
+      if (gvHeaders.Referer) {
+        requestHeaders['Referer'] = gvHeaders.Referer;
+      } else {
+        delete requestHeaders['Referer'];
+      }
       callback({ requestHeaders });
     } else if (
       details.url.includes('sndcdn.com') ||

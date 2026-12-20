@@ -3,7 +3,7 @@ import path from 'path';
 import os from 'os';
 import ffmpeg from 'fluent-ffmpeg';
 import installer from '@ffmpeg-installer/ffmpeg';
-import { app } from 'electron';
+import { app, net } from 'electron';
 import ytResolver from './ytResolver.js';
 import scResolver from './scResolver.js';
 import { getCachedCover } from './coverCacheService.js';
@@ -143,11 +143,92 @@ async function downloadArtworkToTemp(artworkUrl?: string): Promise<string | null
 
 // Map tracking active ffmpeg commands so downloads can be tracked or cancelled
 const activeDownloads = new Map<string, ffmpeg.FfmpegCommand>();
+const activeDownloadAborts = new Map<string, AbortController>();
 const activeTempOutputs = new Map<string, string>();
 const cancelledTracks = new Set<string>();
 
+async function downloadGoogleVideoToTemp(
+  trackId: string,
+  streamUrl: string,
+  onProgress: (percent: number) => void
+): Promise<string> {
+  const controller = new AbortController();
+  activeDownloadAborts.set(trackId, controller);
+  const tempRaw = path.join(
+    os.tmpdir(),
+    `otofy-raw-${Date.now()}-${Math.random().toString(36).slice(2)}.audio`
+  );
+  const writeStream = fs.createWriteStream(tempRaw);
+
+  try {
+    const gvHeaders = ytResolver.getGoogleVideoHeaders(streamUrl);
+    const reqHeaders: Record<string, string> = {
+      'User-Agent': gvHeaders['User-Agent'],
+    };
+    if (gvHeaders.Referer) {
+      reqHeaders.Referer = gvHeaders.Referer;
+    }
+
+    const res = await net.fetch(streamUrl, {
+      method: 'GET',
+      headers: reqHeaders,
+      signal: controller.signal,
+    });
+
+    if (!res.ok || !res.body) {
+      throw new Error(`HTTP ${res.status} ${res.statusText || 'Download denied'}`.trim());
+    }
+
+    const totalBytes = Number(res.headers.get('content-length')) || 0;
+    let receivedBytes = 0;
+    const reader = res.body.getReader();
+
+    while (true) {
+      if (cancelledTracks.has(trackId)) {
+        throw new Error('DOWNLOAD_CANCELLED');
+      }
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        receivedBytes += value.length;
+        if (!writeStream.write(Buffer.from(value))) {
+          await new Promise<void>((r) => writeStream.once('drain', r));
+        }
+        if (totalBytes > 0) {
+          const pct = Math.min(74, 8 + Math.round((receivedBytes / totalBytes) * 66));
+          onProgress(pct);
+        }
+      }
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      writeStream.end(() => resolve());
+      writeStream.on('error', reject);
+    });
+
+    return tempRaw;
+  } catch (err) {
+    try {
+      writeStream.destroy();
+    } catch {}
+    try {
+      if (fs.existsSync(tempRaw)) fs.unlinkSync(tempRaw);
+    } catch {}
+    throw err;
+  } finally {
+    activeDownloadAborts.delete(trackId);
+  }
+}
+
 export function cancelActiveDownload(trackId: string): boolean {
   cancelledTracks.add(trackId);
+  const controller = activeDownloadAborts.get(trackId);
+  if (controller) {
+    try {
+      controller.abort();
+    } catch {}
+    activeDownloadAborts.delete(trackId);
+  }
   const cmd = activeDownloads.get(trackId);
   const tempPath = activeTempOutputs.get(trackId);
 
@@ -222,14 +303,60 @@ export async function downloadTrack(
     artworkTempPath = await downloadArtworkToTemp(track.artworkUrl);
   }
 
+  // For YouTube googlevideo streams: fetch through Electron's net.fetch (same proxy/VPN/IPv4 stack
+  // and client-matched User-Agent) into a local temp file, then let ffmpeg convert locally.
+  let rawAudioTempPath: string | null = null;
+  const isGoogleVideo = track.source !== 'SC' && streamUrl.includes('googlevideo.com');
+  if (isGoogleVideo) {
+    try {
+      rawAudioTempPath = await downloadGoogleVideoToTemp(trackId, streamUrl, (pct) => {
+        onProgress(pct, 'downloading');
+      });
+    } catch (dlErr: any) {
+      const msg = dlErr?.message || String(dlErr);
+      if (msg === 'DOWNLOAD_CANCELLED' || cancelledTracks.has(trackId)) {
+        cancelledTracks.delete(trackId);
+        if (artworkTempPath && fs.existsSync(artworkTempPath)) {
+          try { fs.unlinkSync(artworkTempPath); } catch {}
+        }
+        throw new Error('DOWNLOAD_CANCELLED');
+      }
+      // Retry once with fresh YT resolution (invalidates cached 403 URL)
+      ytResolver.invalidateStreamCache(cleanId);
+      const retryRes = await ytResolver.resolve(cleanId, track.title, track.artist);
+      if (!retryRes?.url) {
+        if (artworkTempPath && fs.existsSync(artworkTempPath)) {
+          try { fs.unlinkSync(artworkTempPath); } catch {}
+        }
+        throw dlErr;
+      }
+      streamUrl = retryRes.url;
+      rawAudioTempPath = await downloadGoogleVideoToTemp(trackId, streamUrl, (pct) => {
+        onProgress(pct, 'downloading');
+      });
+    }
+    onProgress(76, 'downloading');
+  }
+
+  const cleanupTemps = () => {
+    try {
+      if (artworkTempPath && fs.existsSync(artworkTempPath)) fs.unlinkSync(artworkTempPath);
+    } catch {}
+    try {
+      if (rawAudioTempPath && fs.existsSync(rawAudioTempPath)) fs.unlinkSync(rawAudioTempPath);
+    } catch {}
+  };
+
   return new Promise<string>((resolve, reject) => {
-    const command = ffmpeg(streamUrl);
+    const command = ffmpeg(rawAudioTempPath || streamUrl);
     activeDownloads.set(trackId, command);
 
-    command.inputOptions([
-      '-user_agent',
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    ]);
+    if (!rawAudioTempPath) {
+      const ua = streamUrl.includes('googlevideo.com')
+        ? ytResolver.getGoogleVideoHeaders(streamUrl)['User-Agent']
+        : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
+      command.inputOptions(['-user_agent', ua]);
+    }
 
     const title = track.title || 'Untitled';
     const artist = track.artist || 'Unknown Artist';
@@ -265,9 +392,10 @@ export async function downloadTrack(
     command.output(tempOutput);
 
     command.on('progress', (p) => {
-      let percent = Math.round(p.percent || 0);
-      if (percent < 10) percent = 10;
-      if (percent > 98) percent = 98;
+      const rawPct = Math.round(p.percent || 0);
+      const percent = rawAudioTempPath
+        ? Math.min(98, 76 + Math.round((rawPct / 100) * 22))
+        : Math.max(10, Math.min(98, rawPct));
       onProgress(percent, 'downloading');
     });
 
@@ -275,11 +403,7 @@ export async function downloadTrack(
       activeDownloads.delete(trackId);
       activeTempOutputs.delete(trackId);
       cancelledTracks.delete(trackId);
-      try {
-        if (artworkTempPath && fs.existsSync(artworkTempPath)) {
-          fs.unlinkSync(artworkTempPath);
-        }
-      } catch {}
+      cleanupTemps();
 
       try {
         // Atomic move from tempOutput to final target path
@@ -317,12 +441,7 @@ export async function downloadTrack(
       activeTempOutputs.delete(trackId);
       const wasCancelled = cancelledTracks.has(trackId);
       cancelledTracks.delete(trackId);
-
-      try {
-        if (artworkTempPath && fs.existsSync(artworkTempPath)) {
-          fs.unlinkSync(artworkTempPath);
-        }
-      } catch {}
+      cleanupTemps();
       try {
         if (fs.existsSync(tempOutput)) {
           fs.unlinkSync(tempOutput);

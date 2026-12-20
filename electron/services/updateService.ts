@@ -44,77 +44,126 @@ class UpdateService {
   private activeDownloadController: AbortController | null = null;
   private cachedCheckResult: UpdateCheckResult | null = null;
 
+  private parseReleasePayload(
+    data: any,
+    currentVersion: string,
+    repo: string
+  ): UpdateCheckResult {
+    const tagName = data?.tag_name || data?.name || '';
+    const cleanLatest = String(tagName).replace(/^v/i, '');
+    const hasUpdate = isNewerVersion(currentVersion, cleanLatest);
+
+    const rawAssets: any[] = Array.isArray(data?.assets) ? data.assets : [];
+    const exeAssets = rawAssets.filter(
+      (a) => a?.name && typeof a.name === 'string' && a.name.toLowerCase().endsWith('.exe')
+    );
+
+    const bestExeAsset =
+      exeAssets.find(
+        (a) =>
+          a.name.toLowerCase().includes('windows-installer') ||
+          a.name.toLowerCase().includes('installer') ||
+          a.name.toLowerCase().includes('setup')
+      ) || exeAssets[0];
+
+    return {
+      hasUpdate,
+      canAutoInstall: Boolean(hasUpdate && bestExeAsset && bestExeAsset.browser_download_url),
+      currentVersion,
+      latestVersion: tagName || currentVersion,
+      releaseUrl: data?.html_url || `https://github.com/${repo}/releases`,
+      downloadUrl: bestExeAsset?.browser_download_url,
+      fileName: bestExeAsset?.name,
+      fileSize: bestExeAsset?.size,
+      releaseNotes: data?.body || 'No release notes provided.',
+    };
+  }
+
   public async checkForUpdates(): Promise<UpdateCheckResult> {
     const currentVersion = app.getVersion() || '1.1.9';
     const repo = 'prfctcondition/otofy';
-    const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
+    const headers = {
+      'User-Agent': `Otofy-App-v${currentVersion}`,
+      Accept: 'application/vnd.github.v3+json',
+    };
 
-    try {
-      const res = await fetch(apiUrl, {
-        headers: {
-          'User-Agent': `Otofy-App-v${currentVersion}`,
-          Accept: 'application/vnd.github.v3+json',
-        },
-      });
+    const jsonSources = [
+      `https://otofy-cloud.otofy.workers.dev/v1/update/latest`,
+      `https://api.github.com/repos/${repo}/releases/latest`,
+    ];
 
-      if (!res.ok) {
-        if (res.status === 404) {
-          // No releases published yet
-          return {
-            hasUpdate: false,
-            canAutoInstall: false,
-            currentVersion,
-            latestVersion: currentVersion,
-            releaseNotes: 'No new releases found on GitHub.',
-          };
+    let lastError = 'Failed to check for updates.';
+
+    // Tiers 1 & 2: Edge-cached Cloudflare Worker proxy (immune to CGNAT/VPN rate limits) -> GitHub API
+    for (const url of jsonSources) {
+      try {
+        const res = await fetch(url, {
+          headers,
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!res.ok) {
+          if (res.status === 404) {
+            return {
+              hasUpdate: false,
+              canAutoInstall: false,
+              currentVersion,
+              latestVersion: currentVersion,
+              releaseNotes: 'No new releases found on GitHub.',
+            };
+          }
+          lastError = `${url} returned ${res.status}`;
+          continue;
         }
-        throw new Error(`GitHub API returned status ${res.status} ${res.statusText}`);
+        const data: any = await res.json();
+        if (data?.tag_name || data?.name) {
+          const checkResult = this.parseReleasePayload(data, currentVersion, repo);
+          this.cachedCheckResult = checkResult;
+          return checkResult;
+        }
+      } catch (err: any) {
+        lastError = err?.message || lastError;
       }
-
-      const data: any = await res.json();
-      const tagName = data.tag_name || data.name || '';
-      const cleanLatest = tagName.replace(/^v/i, '');
-      const hasUpdate = isNewerVersion(currentVersion, cleanLatest);
-
-      // Strict .exe asset filtering (rejects source code archives, .zip, .tar.gz)
-      const rawAssets: any[] = data.assets || [];
-      const exeAssets = rawAssets.filter(
-        (a) => a.name && typeof a.name === 'string' && a.name.toLowerCase().endsWith('.exe')
-      );
-
-      // Prioritize installer / setup executable
-      const bestExeAsset =
-        exeAssets.find(
-          (a) =>
-            a.name.toLowerCase().includes('windows-installer') ||
-            a.name.toLowerCase().includes('installer') ||
-            a.name.toLowerCase().includes('setup')
-        ) || exeAssets[0];
-
-      const checkResult: UpdateCheckResult = {
-        hasUpdate,
-        canAutoInstall: Boolean(hasUpdate && bestExeAsset && bestExeAsset.browser_download_url),
-        currentVersion,
-        latestVersion: tagName || currentVersion,
-        releaseUrl: data.html_url || `https://github.com/${repo}/releases`,
-        downloadUrl: bestExeAsset?.browser_download_url,
-        fileName: bestExeAsset?.name,
-        fileSize: bestExeAsset?.size,
-        releaseNotes: data.body || 'No release notes provided.',
-      };
-
-      this.cachedCheckResult = checkResult;
-      return checkResult;
-    } catch (err: any) {
-      console.warn('[UpdateService] Check for updates failed:', err);
-      return {
-        hasUpdate: false,
-        canAutoInstall: false,
-        currentVersion,
-        latestVersion: currentVersion,
-        error: err?.message || 'Failed to check for updates.',
-      };
     }
+
+    // Tier 3: Zero-API-limit redirect check via github.com/<repo>/releases/latest
+    try {
+      const redirectRes = await fetch(`https://github.com/${repo}/releases/latest`, {
+        redirect: 'manual',
+        headers: { 'User-Agent': `Otofy-App-v${currentVersion}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      const location = redirectRes.headers.get('location') || '';
+      const tagMatch = location.match(/\/releases\/tag\/([^/?#]+)/i);
+      if (tagMatch && tagMatch[1]) {
+        const tagName = decodeURIComponent(tagMatch[1]);
+        const cleanLatest = tagName.replace(/^v/i, '');
+        const hasUpdate = isNewerVersion(currentVersion, cleanLatest);
+        const installerUrl = `https://github.com/${repo}/releases/download/${encodeURIComponent(tagName)}/Otofy-Windows-installer.exe`;
+        const checkResult: UpdateCheckResult = {
+          hasUpdate,
+          canAutoInstall: hasUpdate,
+          currentVersion,
+          latestVersion: tagName,
+          releaseUrl: `https://github.com/${repo}/releases/tag/${encodeURIComponent(tagName)}`,
+          downloadUrl: installerUrl,
+          fileName: 'Otofy-Windows-installer.exe',
+          releaseNotes: `Version ${tagName} is available on GitHub.`,
+        };
+        this.cachedCheckResult = checkResult;
+        return checkResult;
+      }
+    } catch (err: any) {
+      lastError = err?.message || lastError;
+    }
+
+    console.warn('[UpdateService] All update sources failed:', lastError);
+    return {
+      hasUpdate: false,
+      canAutoInstall: false,
+      currentVersion,
+      latestVersion: currentVersion,
+      error: lastError,
+    };
   }
 
   public async downloadAndInstall(

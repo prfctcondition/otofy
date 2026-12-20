@@ -14,6 +14,8 @@ export const KNOWN_ARTISTS_WITH_COMMA = [
   'Miyagi & Эндшпиль',
   'HammAli & Navai',
   'Artik & Asti',
+  'K/DA',
+  'AC/DC',
 ];
 
 export const KNOWN_TRANSLITERATED_ARTISTS: Record<string, string> = {
@@ -71,7 +73,7 @@ const RE_RU_AND_GLOBAL = /\s+и\s+/gi;
 const RE_COMMA_PLACEHOLDER = new RegExp(COMMA_PLACEHOLDER, 'g');
 const RE_AMP_PLACEHOLDER = new RegExp(AMP_PLACEHOLDER, 'g');
 const RE_RU_AND_PLACEHOLDER = new RegExp(RU_AND_PLACEHOLDER, 'g');
-const RE_ARTIST_SPLIT = /(?:,|\/|;|&|\s+и\s+|\s+and\s+|\b(?:feat\.?|ft\.?|featuring)\b)/i;
+const RE_ARTIST_SPLIT = /(?:,|\s+\/\s+|;|&|\s+и\s+|\s+and\s+|\b(?:feat\.?|ft\.?|featuring)\b)/i;
 const RE_KNOWN_ARTISTS_WITH_COMMA = new RegExp(
   [...KNOWN_ARTISTS_WITH_COMMA]
     .sort((a, b) => b.length - a.length)
@@ -222,7 +224,15 @@ export function cleanArtistAndTitle(
 export function splitArtists(artistString?: string, explicitArtists?: string[]): string[] {
   if (Array.isArray(explicitArtists) && explicitArtists.length > 0) {
     const cleaned = explicitArtists
-      .flatMap((a) => splitArtists(a))
+      .flatMap((a) => {
+        const trimmed = (a || '').trim();
+        if (!trimmed) return [];
+        // Preserve structured artist names containing stylized slashes (e.g. K/DA, AC/DC)
+        if (/^[^\s,;&]+\/[^\s,;&]+$/.test(trimmed)) {
+          return [trimmed];
+        }
+        return splitArtists(trimmed);
+      })
       .map((s) => normalizeLocalizedArtistName(s))
       .filter(Boolean);
     const seenExplicit = new Set<string>();

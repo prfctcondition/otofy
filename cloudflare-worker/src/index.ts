@@ -80,10 +80,37 @@ export default {
       return jsonResponse({
         ok: true,
         service: 'otofy-cloud',
-        version: '1.1.0',
+        version: '1.2.0',
         serverNowMs: Date.now(),
         ...(dbOk !== undefined ? { dbOk } : {}),
       });
+    }
+
+    // 1.5 Edge-cached latest GitHub release proxy (avoids api.github.com 60/hr IP rate limit for RU/VPN users)
+    if (path === '/v1/update/latest' && request.method === 'GET') {
+      try {
+        const ghRes = await fetch('https://api.github.com/repos/prfctcondition/otofy/releases/latest', {
+          headers: {
+            'User-Agent': 'Otofy-Cloud-Updater/1.2.0',
+            Accept: 'application/vnd.github.v3+json',
+          },
+          cf: { cacheTtl: 300, cacheEverything: true } as any,
+        });
+        if (!ghRes.ok) {
+          return jsonResponse({ error: `GitHub returned ${ghRes.status}` }, ghRes.status);
+        }
+        const data: any = await ghRes.json();
+        return new Response(JSON.stringify(data), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'public, max-age=300',
+            ...CORS_HEADERS,
+          },
+        });
+      } catch (err: any) {
+        return jsonResponse({ error: err?.message || 'Failed to fetch latest release' }, 502);
+      }
     }
 
     // 2. Auth Endpoints (Proxy to Supabase Auth so RU clients talk only to Worker)

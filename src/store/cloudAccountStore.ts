@@ -71,6 +71,7 @@ interface CloudAccountState {
   ltAllowGuestQueue: boolean;
   ltMembers: ListenTogetherMember[];
   ltJoinRequests: ListenTogetherJoinRequest[];
+  ltLeavePrompt: { trackTitle?: string; resolve: (leave: boolean) => void } | null;
 
   // Actions
   initCloudSession: () => Promise<void>;
@@ -87,6 +88,8 @@ interface CloudAccountState {
   endListenTogetherSession: () => void;
   approveJoinRequest: (clientId: string) => void;
   rejectJoinRequest: (clientId: string) => void;
+  confirmLeaveForOwnTrack: (trackTitle?: string) => Promise<boolean>;
+  respondLeavePrompt: (leave: boolean) => void;
   copyListenTogetherLink: () => Promise<void>;
   setAllowGuestQueue: (allow: boolean) => void;
 }
@@ -190,6 +193,7 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
     ltAllowGuestQueue: initialLt.allowGuestQueue,
     ltMembers: initialLt.members,
     ltJoinRequests: initialLt.joinRequests,
+    ltLeavePrompt: null,
 
     initCloudSession: async () => {
       const token = await ensureValidToken();
@@ -323,6 +327,26 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
 
     rejectJoinRequest: (clientId) => {
       listenTogetherService.rejectJoinRequest(clientId);
+    },
+
+    confirmLeaveForOwnTrack: (trackTitle) => {
+      const existing = get().ltLeavePrompt;
+      if (existing) {
+        existing.resolve(false);
+      }
+      return new Promise<boolean>((resolve) => {
+        set({ ltLeavePrompt: { trackTitle, resolve } });
+      });
+    },
+
+    respondLeavePrompt: (leave) => {
+      const prompt = get().ltLeavePrompt;
+      set({ ltLeavePrompt: null });
+      if (leave) {
+        listenTogetherService.leaveRoom();
+        useToastStore.getState().info('Listen Together', 'Left listening session');
+      }
+      prompt?.resolve(leave);
     },
 
     copyListenTogetherLink: async () => {

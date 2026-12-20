@@ -44,6 +44,7 @@ import { CreatePlaylistModal } from './components/CreatePlaylistModal';
 import { EditPlaylistModal } from './components/EditPlaylistModal';
 import { AccountSyncModal } from './components/AccountSyncModal';
 import { ListenTogetherJoinRequestModal } from './components/ListenTogetherJoinRequestModal';
+import { ListenTogetherLeaveConfirmModal } from './components/ListenTogetherLeaveConfirmModal';
 import { listenTogetherService } from './services/listenTogetherService';
 
 const LazyWhatsNewModal = React.lazy(() => import('./components/WhatsNewModal'));
@@ -1201,7 +1202,7 @@ export default function App() {
                 artistSubtitle = `${realTracksCount} Official Songs${details.subscribers ? ` • ${details.subscribers}` : ''}${releaseCount > 0 ? ` • ${releaseCount} Releases` : ''}`;
 
                 const mappedTracks: Track[] = details.topTracks.map((r: any, idx: number) => ({
-                  id: `artist-${(r.source || source || 'YT').toLowerCase()}-${cleanName.replace(/\s+/g, '-').toLowerCase()}-${idx}-${r.id || r.sourceId}`,
+                  id: `artist-${(r.source || source || 'YT').toLowerCase()}-${cleanName.replace(/[\s/\\]+/g, '-').toLowerCase()}-${idx}-${r.id || r.sourceId}`,
                   number: idx + 1,
                   title: r.title,
                   artist: r.artist || details.artist || cleanName,
@@ -1273,7 +1274,7 @@ export default function App() {
             });
 
             const mappedOnline: Track[] = filteredResults.slice(0, 25).map((r, idx) => ({
-              id: `artist-${cleanName.replace(/\s+/g, '-').toLowerCase()}-${idx}-${r.id || r.sourceId}`,
+              id: `artist-${cleanName.replace(/[\s/\\]+/g, '-').toLowerCase()}-${idx}-${r.id || r.sourceId}`,
               number: artistTracks.length + idx + 1,
               title: r.title,
               artist: r.artist || cleanName,
@@ -1886,6 +1887,7 @@ export default function App() {
         />
       )}
       <ListenTogetherJoinRequestModal />
+      <ListenTogetherLeaveConfirmModal />
       {canRenderWhatsNew && (
         <React.Suspense fallback={null}>
           <LazyWhatsNewModal

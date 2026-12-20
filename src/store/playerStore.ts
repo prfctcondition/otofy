@@ -894,6 +894,8 @@ const initialTrackDuration = resolvedActiveTrack
   ? resolvedActiveTrack.durationSec || parseDurationToSeconds(resolvedActiveTrack.duration) || 0
   : 0;
 
+let isApplyingListenTogetherSync = false;
+
 export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) => ({
   activeTrack: resolvedActiveTrack,
   queue: resolvedInitialQueue,
@@ -957,6 +959,11 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
   },
 
   playTrack: async (track, queue, queueSource, isBackwardNavigation = false) => {
+    if (!isApplyingListenTogetherSync && listenTogetherService.isGuestMode()) {
+      const confirmed = await useCloudAccountStore.getState().confirmLeaveForOwnTrack(track?.title);
+      if (!confirmed) return;
+    }
+
     const requestId = ++currentPlayRequestId;
     lastErrorHandledRequestId = 0;
     clearLoadWatchdog();
@@ -1727,6 +1734,10 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
   jumpToQueueIndex: async (index: number, isBackwardNavigation = false) => {
     const { queue, queueSource } = get();
     if (index >= 0 && index < queue.length) {
+      if (!isApplyingListenTogetherSync && listenTogetherService.isGuestMode()) {
+        const confirmed = await useCloudAccountStore.getState().confirmLeaveForOwnTrack(queue[index]?.title);
+        if (!confirmed) return;
+      }
       persistLastQueue(queue, index, queueSource);
       await get().playTrack(queue[index], undefined, undefined, isBackwardNavigation);
     }
@@ -3064,8 +3075,11 @@ function applyGuestAnchorSync(
     guestLoadingCanonicalId = canonicalId;
     audioEngine.setPlaybackRate(1);
 
-    void st
-      .playTrack(track, queue.length > 0 ? queue : [track])
+    isApplyingListenTogetherSync = true;
+    const playPromise = st.playTrack(track, queue.length > 0 ? queue : [track]);
+    isApplyingListenTogetherSync = false;
+
+    void playPromise
       .then(() => {
         if (guestLoadingCanonicalId === canonicalId) {
           guestLoadingCanonicalId = null;

@@ -1942,15 +1942,8 @@ export async function getArtist(artistNameOrId: string, fallbackArtistName?: str
     avatarUrl = topTracks[0].artworkUrl;
   }
 
-  // Sort by official YouTube Music play counts descending while keeping shelf rank for tracks with equal/missing views
-  const originalRank = new Map<string, number>();
-  topTracks.forEach((t, idx) => originalRank.set(t.id, idx));
-  topTracks.sort((a, b) => {
-    const vA = a.views || 0;
-    const vB = b.views || 0;
-    if (vB !== vA) return vB - vA;
-    return (originalRank.get(a.id) ?? 0) - (originalRank.get(b.id) ?? 0);
-  });
+  // Preserve YouTube Music's own Top Songs ranking (surfaces trending new releases like 2026 singles
+  // instead of burying them under older lifetime-view tracks; users can still sort by views in the UI).
 
   const totalTracksCount = Math.max(totalOfficialCount || 0, topTracks.length);
   const initialTopTracks = topTracks;
