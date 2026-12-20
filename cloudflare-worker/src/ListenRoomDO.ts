@@ -53,7 +53,7 @@ const DEFAULT_STATE: PersistedRoomState = {
 };
 
 const MAX_QUEUE_SIZE = 100;
-const HOST_GRACE_MS = 20_000;
+const HOST_GRACE_MS = 4_000;
 
 export class ListenRoomDO extends DurableObject {
   private stateCache: PersistedRoomState | null = null;
@@ -339,7 +339,32 @@ export class ListenRoomDO extends DurableObject {
       return;
     }
 
+    if (msg.type === 'room:kick_member' && att.role === 'host') {
+      const targetId = typeof msg.clientId === 'string' ? msg.clientId : '';
+      if (!targetId) return;
+      for (const guestWs of this.ctx.getWebSockets()) {
+        const gAtt = guestWs.deserializeAttachment() as RoomMemberAttachment | null;
+        if (gAtt && gAtt.role === 'guest' && gAtt.clientId === targetId) {
+          try {
+            guestWs.send(JSON.stringify({ type: 'room:kicked', reason: 'host_kicked' }));
+            guestWs.close(4005, 'Disconnected by host');
+          } catch {}
+          break;
+        }
+      }
+      this.broadcast({
+        type: 'room:members',
+        members: this.getMembers().filter((m) => m.clientId !== targetId),
+        hostName: state.hostName,
+        active: state.active,
+      });
+      return;
+    }
+
     if (msg.type === 'room:end_session' && att.role === 'host') {
+      state.active = false;
+      state.isPlaying = false;
+      await this.saveState(state);
       for (const guestWs of this.ctx.getWebSockets()) {
         const gAtt = guestWs.deserializeAttachment() as RoomMemberAttachment | null;
         if (gAtt && gAtt.role === 'guest') {
@@ -351,9 +376,9 @@ export class ListenRoomDO extends DurableObject {
       }
       this.broadcast({
         type: 'room:members',
-        members: this.getMembers(),
+        members: this.getMembers().filter((m) => m.role === 'host'),
         hostName: state.hostName,
-        active: state.active,
+        active: false,
       });
       return;
     }

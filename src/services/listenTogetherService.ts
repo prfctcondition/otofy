@@ -123,7 +123,7 @@ class ListenTogetherService {
   private joinRequests: ListenTogetherJoinRequest[] = [];
   private localComputerName: string = 'Desktop';
   private computerNamePromise: Promise<string> | null = null;
-  private onEventCallback: ((event: 'pending_approval' | 'rejected' | 'session_ended' | 'host_offline') => void) | null = null;
+  private onEventCallback: ((event: 'pending_approval' | 'rejected' | 'kicked' | 'session_ended' | 'host_offline') => void) | null = null;
 
   // NTP-style clock offset (serverNowMs - localNowMs) & VPN latency tracking
   private clockOffsetMs = 0;
@@ -158,6 +158,7 @@ class ListenTogetherService {
   private calibrationTimers: Array<ReturnType<typeof setTimeout>> = [];
   private guestDriftTimer: ReturnType<typeof setInterval> | null = null;
   private onlineListenerBound = false;
+  private unloadListenerBound = false;
 
   private listeners = new Set<StateListener>();
   private guestPlaybackHandler: GuestPlaybackHandler | null = null;
@@ -215,7 +216,7 @@ class ListenTogetherService {
   }
 
   public setEventCallback(
-    cb: (event: 'pending_approval' | 'rejected' | 'session_ended' | 'host_offline') => void
+    cb: (event: 'pending_approval' | 'rejected' | 'kicked' | 'session_ended' | 'host_offline') => void
   ): void {
     this.onEventCallback = cb;
   }
@@ -253,6 +254,17 @@ class ListenTogetherService {
     if (this.role === 'host' && this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
         this.ws.send(JSON.stringify({ type: 'room:reject_join', clientId }));
+      } catch {}
+    }
+  }
+
+  public kickMember(clientId: string): void {
+    if (this.role !== 'host' || !clientId) return;
+    this.members = this.members.filter((m) => m.clientId !== clientId);
+    this.emit();
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify({ type: 'room:kick_member', clientId }));
       } catch {}
     }
   }
@@ -641,6 +653,23 @@ class ListenTogetherService {
           });
         }
 
+        // Bind unload listener once so closing/restarting Otofy cleanly kicks guests or removes guest from lobby
+        if (!this.unloadListenerBound && typeof window !== 'undefined') {
+          this.unloadListenerBound = true;
+          const handleAppUnload = () => {
+            if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+              try {
+                if (this.role === 'host') {
+                  this.ws.send(JSON.stringify({ type: 'room:end_session' }));
+                }
+                this.ws.close(1000, 'App closed');
+              } catch {}
+            }
+          };
+          window.addEventListener('beforeunload', handleAppUnload);
+          window.addEventListener('pagehide', handleAppUnload);
+        }
+
         // 3-sample NTP clock calibration to filter out VPN jitter spikes
         this.sendPing();
         this.calibrationTimers.push(
@@ -707,8 +736,8 @@ class ListenTogetherService {
           this.guestDriftTimer = null;
         }
 
-        // Terminal close codes from server (rejected, session ended, host offline) -> do not reconnect
-        if (ev.code === 4003 || ev.code === 4000 || ev.code === 4004) {
+        // Terminal close codes from server (rejected, kicked, session ended, host offline) -> do not reconnect
+        if (ev.code === 4003 || ev.code === 4005 || ev.code === 4000 || ev.code === 4004) {
           this.leaveRoom();
           return;
         }
@@ -827,6 +856,14 @@ class ListenTogetherService {
     if (msg.type === 'room:join_rejected') {
       if (this.role === 'guest') {
         this.onEventCallback?.('rejected');
+        this.leaveRoom();
+      }
+      return;
+    }
+
+    if (msg.type === 'room:kicked') {
+      if (this.role === 'guest') {
+        this.onEventCallback?.('kicked');
         this.leaveRoom();
       }
       return;

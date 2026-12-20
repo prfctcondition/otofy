@@ -260,9 +260,9 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 dark:bg-black/80 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 dark:bg-black/75 backdrop-blur-md p-4"
     >
-      <div className="liquid-glass-highlight rounded-3xl w-full max-w-[460px] flex flex-col p-6 relative">
+      <div className="bg-white dark:bg-[#0B0B0D] border border-slate-200/85 dark:border-white/12 shadow-[0_24px_60px_-12px_rgba(15,23,42,0.28)] dark:shadow-[0_24px_60px_-12px_rgba(0,0,0,0.9)] rounded-3xl w-full max-w-[460px] flex flex-col p-6 relative">
         {/* Header */}
         <div className="flex items-center justify-between mb-5">
           <div className="flex items-center gap-3">

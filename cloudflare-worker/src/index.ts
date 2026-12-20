@@ -80,7 +80,7 @@ export default {
       return jsonResponse({
         ok: true,
         service: 'otofy-cloud',
-        version: '1.2.0',
+        version: '1.2.1',
         serverNowMs: Date.now(),
         ...(dbOk !== undefined ? { dbOk } : {}),
       });

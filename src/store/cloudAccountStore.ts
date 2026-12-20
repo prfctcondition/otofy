@@ -88,6 +88,7 @@ interface CloudAccountState {
   endListenTogetherSession: () => void;
   approveJoinRequest: (clientId: string) => void;
   rejectJoinRequest: (clientId: string) => void;
+  kickListenTogetherMember: (clientId: string) => void;
   confirmLeaveForOwnTrack: (trackTitle?: string) => Promise<boolean>;
   respondLeavePrompt: (leave: boolean) => void;
   copyListenTogetherLink: () => Promise<void>;
@@ -118,6 +119,8 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
   listenTogetherService.setEventCallback((event) => {
     if (event === 'rejected') {
       useToastStore.getState().info('Listen Together', 'Host declined your join request');
+    } else if (event === 'kicked') {
+      useToastStore.getState().info('Listen Together', 'You were disconnected from the session by the host');
     } else if (event === 'session_ended') {
       useToastStore.getState().info('Listen Together', 'Listening session ended');
     } else if (event === 'host_offline') {
@@ -327,6 +330,10 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
 
     rejectJoinRequest: (clientId) => {
       listenTogetherService.rejectJoinRequest(clientId);
+    },
+
+    kickListenTogetherMember: (clientId) => {
+      listenTogetherService.kickMember(clientId);
     },
 
     confirmLeaveForOwnTrack: (trackTitle) => {
