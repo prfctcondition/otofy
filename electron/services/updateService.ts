@@ -62,6 +62,7 @@ function buildSilentUpdaterSplashScript(options: {
   const subColor = isDark ? '#A1A1AA' : '#64748B';
   const trackBg = isDark ? '#27272A' : '#E2E8F0';
   const barColor = isDark ? '#FFFFFF' : '#142347';
+  const btnHoverBg = isDark ? '#27272A' : '#F1F5F9';
   const safeInstaller = escapePsSingleQuoted(options.installerPath);
   const safeExe = escapePsSingleQuoted(options.exePath);
   const safeDir = escapePsSingleQuoted(options.installDir);
@@ -117,20 +118,37 @@ try {
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
-        Topmost="True"
-        ResizeMode="NoResize"
+        Topmost="False"
+        ResizeMode="CanMinimize"
         ShowInTaskbar="True">
-  <Border CornerRadius="20" Background="${bg}" BorderBrush="${border}" BorderThickness="1.2" Margin="10">
+  <Border x:Name="CardBorder" CornerRadius="20" Background="${bg}" BorderBrush="${border}" BorderThickness="1.2" Margin="10">
     <Border.Effect>
       <DropShadowEffect BlurRadius="22" ShadowDepth="6" Direction="270" Opacity="${isDark ? '0.65' : '0.18'}" Color="#000000"/>
     </Border.Effect>
-    <StackPanel VerticalAlignment="Center" Margin="24,18">
-      <TextBlock x:Name="TitleText" Text="Updating Otofy..." FontFamily="Segoe UI" FontSize="15" FontWeight="Bold" Foreground="${titleColor}"/>
-      <TextBlock x:Name="StatusText" Text="Closing Otofy..." FontFamily="Segoe UI" FontSize="11.5" Foreground="${subColor}" Margin="0,4,0,14"/>
-      <Border x:Name="TrackBorder" CornerRadius="4" Height="6" Background="${trackBg}" ClipToBounds="True">
-        <Border x:Name="ProgressFill" CornerRadius="4" Height="6" Background="${barColor}" HorizontalAlignment="Left" Width="28"/>
-      </Border>
-    </StackPanel>
+    <Grid>
+      <Button x:Name="MinimizeBtn" Width="26" Height="26" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,12,14,0" Cursor="Hand" ToolTip="Minimize" Background="Transparent" BorderThickness="0" Foreground="${subColor}">
+        <Button.Template>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="BtnBg" CornerRadius="8" Background="Transparent">
+              <TextBlock Text="&#x2212;" FontFamily="Segoe UI" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-2,0,0" Foreground="{TemplateBinding Foreground}"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="BtnBg" Property="Background" Value="${btnHoverBg}"/>
+                <Setter Property="Foreground" Value="${titleColor}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Button.Template>
+      </Button>
+      <StackPanel VerticalAlignment="Center" Margin="24,18">
+        <TextBlock x:Name="TitleText" Text="Updating Otofy..." FontFamily="Segoe UI" FontSize="15" FontWeight="Bold" Foreground="${titleColor}" Margin="0,0,28,0"/>
+        <TextBlock x:Name="StatusText" Text="Closing Otofy..." FontFamily="Segoe UI" FontSize="11.5" Foreground="${subColor}" Margin="0,4,0,14"/>
+        <Border x:Name="TrackBorder" CornerRadius="4" Height="6" Background="${trackBg}" ClipToBounds="True">
+          <Border x:Name="ProgressFill" CornerRadius="4" Height="6" Background="${barColor}" HorizontalAlignment="Left" Width="28"/>
+        </Border>
+      </StackPanel>
+    </Grid>
   </Border>
 </Window>
 "@
@@ -139,6 +157,23 @@ try {
   $statusText = $window.FindName('StatusText')
   $trackBorder = $window.FindName('TrackBorder')
   $progressFill = $window.FindName('ProgressFill')
+  $minimizeBtn = $window.FindName('MinimizeBtn')
+  $cardBorder = $window.FindName('CardBorder')
+  if ($null -ne $minimizeBtn) {
+    $minimizeBtn.Add_Click({
+      try { $window.WindowState = [System.Windows.WindowState]::Minimized } catch {}
+    })
+  }
+  if ($null -ne $cardBorder) {
+    $cardBorder.Add_MouseLeftButtonDown({
+      param($sender, $e)
+      try {
+        if ($e.LeftButton -eq [System.Windows.Input.MouseButtonState]::Pressed) {
+          $window.DragMove()
+        }
+      } catch {}
+    })
+  }
   $wpfReady = ($null -ne $window -and $null -ne $statusText -and $null -ne $progressFill)
 } catch {
   Write-UpdaterLog "WPF init failed, falling back to headless install: $($_.Exception.Message)"
