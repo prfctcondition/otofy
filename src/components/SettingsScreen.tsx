@@ -31,8 +31,13 @@ import {
   EyeOff,
   Terminal,
   Code,
+  ChevronDown,
+  FileText,
+  Smartphone,
+  Tv,
+  Activity,
 } from 'lucide-react';
-import { useSettingsStore, StreamingQuality, AutoLaunchMode } from '../store/settingsStore';
+import { useSettingsStore, AutoLaunchMode } from '../store/settingsStore';
 import { usePlayerStore } from '../store/playerStore';
 import { useLibraryStore } from '../store/libraryStore';
 import { useThemeStore } from '../store/themeStore';
@@ -50,6 +55,79 @@ interface AudioDeviceOption {
   deviceId: string;
   label: string;
 }
+
+interface CollapsibleSectionProps {
+  id?: string;
+  icon: React.ReactNode;
+  title: string;
+  subtitle: string;
+  badge?: React.ReactNode;
+  defaultOpen?: boolean;
+  onToggle?: (open: boolean) => void;
+  children: React.ReactNode;
+}
+
+const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
+  id,
+  icon,
+  title,
+  subtitle,
+  badge,
+  defaultOpen = false,
+  onToggle,
+  children,
+}) => {
+  const [isOpen, setIsOpen] = useState(defaultOpen);
+
+  const handleToggle = () => {
+    const next = !isOpen;
+    setIsOpen(next);
+    onToggle?.(next);
+  };
+
+  return (
+    <section
+      id={id}
+      className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl shadow-sm overflow-hidden transition-colors"
+    >
+      <button
+        type="button"
+        onClick={handleToggle}
+        aria-expanded={isOpen}
+        className="w-full px-6 py-4 flex items-center justify-between gap-4 text-left hover:bg-black/[0.02] dark:hover:bg-white/[0.03] transition-colors cursor-pointer"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="shrink-0 text-[#142347] dark:text-white">{icon}</div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-base font-bold leading-snug">{title}</h2>
+              {badge}
+            </div>
+            <p className="text-xs text-[#64748B] dark:text-white/55 truncate mt-0.5">{subtitle}</p>
+          </div>
+        </div>
+        <ChevronDown
+          size={18}
+          className={`shrink-0 text-[#64748B] dark:text-white/55 transition-transform duration-200 ${
+            isOpen ? 'rotate-180' : ''
+          }`}
+        />
+      </button>
+
+      <div
+        className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
+          isOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+        }`}
+      >
+        <div className="overflow-hidden">
+          <div className="px-6 pb-6 pt-2 border-t border-black/5 dark:border-white/10">
+            {children}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+};
 
 export const SettingsScreen: React.FC = () => {
   const { t, language, setLanguage, supportedLanguages } = useTranslation();
@@ -84,6 +162,77 @@ export const SettingsScreen: React.FC = () => {
   const [copiedRefundScript, setCopiedRefundScript] = useState<boolean>(false);
   const [isRegeneratingToken, setIsRegeneratingToken] = useState<boolean>(false);
   const [blacklistInput, setBlacklistInput] = useState<string>('');
+
+  // Resolver & Playback Diagnostics Logs state
+  const [resolverLogs, setResolverLogs] = useState<
+    Array<{
+      id: number;
+      ts: number;
+      timeStr: string;
+      level: 'INFO' | 'OK' | 'WARN' | 'ERROR';
+      category: 'YT' | 'SC' | 'NET' | 'CACHE' | 'AUDIO';
+      reqId?: number;
+      track?: string;
+      stage: string;
+      detail: string;
+    }>
+  >([]);
+  const [resolverLogStats, setResolverLogStats] = useState<{
+    total: number;
+    okCount: number;
+    errorCount: number;
+    warnCount: number;
+    gv403Count: number;
+    lastErrorAt: number | null;
+  }>({ total: 0, okCount: 0, errorCount: 0, warnCount: 0, gv403Count: 0, lastErrorAt: null });
+  const [isExportingLogs, setIsExportingLogs] = useState<boolean>(false);
+  const [isRefreshingLogs, setIsRefreshingLogs] = useState<boolean>(false);
+
+  const refreshResolverLogs = async () => {
+    if (!window.electronAPI?.getResolverLogs) return;
+    setIsRefreshingLogs(true);
+    try {
+      const res = await window.electronAPI.getResolverLogs(120);
+      if (res) {
+        setResolverLogs(res.entries || []);
+        if (res.stats) setResolverLogStats(res.stats);
+      }
+    } catch {}
+    finally {
+      setIsRefreshingLogs(false);
+    }
+  };
+
+  const handleExportResolverLogs = async () => {
+    if (!window.electronAPI?.exportResolverLogs || isExportingLogs) return;
+    setIsExportingLogs(true);
+    try {
+      const res = await window.electronAPI.exportResolverLogs();
+      if (res?.saved) {
+        useToastStore.getState().success(
+          language === 'ru' ? 'Логи экспортированы' : 'Diagnostic Logs Exported',
+          res.filePath || ''
+        );
+      } else if (res?.error) {
+        useToastStore.getState().error('Export Failed', res.error);
+      }
+    } catch (err: any) {
+      useToastStore.getState().error('Export Failed', err?.message || 'Could not export diagnostic logs.');
+    } finally {
+      setIsExportingLogs(false);
+    }
+  };
+
+  const handleClearResolverLogs = async () => {
+    if (!window.electronAPI?.clearResolverLogs) return;
+    await window.electronAPI.clearResolverLogs();
+    setResolverLogs([]);
+    setResolverLogStats({ total: 0, okCount: 0, errorCount: 0, warnCount: 0, gv403Count: 0, lastErrorAt: null });
+    useToastStore.getState().info(
+      language === 'ru' ? 'Логи очищены' : 'Logs Cleared',
+      language === 'ru' ? 'Буфер диагностики очищен.' : 'Diagnostic log buffer cleared.'
+    );
+  };
 
   const handleCopyObsUrl = () => {
     navigator.clipboard.writeText('http://127.0.0.1:19847');
@@ -247,6 +396,9 @@ export const SettingsScreen: React.FC = () => {
         }
       }).catch(() => {});
     }
+
+    // 5. Initial resolver & playback log stats
+    void refreshResolverLogs();
   }, [t.settings?.playback?.defaultDevice]);
 
   const handleClearCache = async () => {
@@ -556,9 +708,35 @@ export const SettingsScreen: React.FC = () => {
           </div>
         </section>
 
-        <CloudSyncSettingsCard />
+        <CollapsibleSection
+          id="settings-listen-together-section"
+          icon={<Radio size={18} />}
+          title={language === 'ru' ? 'Listen Together и облако' : 'Listen Together & Cloud Controls'}
+          subtitle={
+            language === 'ru'
+              ? 'Настройки совместного прослушивания, приглашений и доступа гостей'
+              : 'Configure shared listening rooms, invite links, and guest controls'
+          }
+        >
+          <div className="pt-2">
+            <CloudSyncSettingsCard />
+          </div>
+        </CollapsibleSection>
 
-        <LanConnectSettingsCard />
+        <CollapsibleSection
+          id="settings-lan-connect-section"
+          icon={<Smartphone size={18} />}
+          title={language === 'ru' ? 'Управление с телефона (Wi-Fi / LAN)' : 'Phone Remote & LAN Connect'}
+          subtitle={
+            language === 'ru'
+              ? 'Локальный сервер для управления Otofy с телефона в одной сети Wi-Fi'
+              : 'Local Wi-Fi control server to switch tracks and transfer playback with mobile'
+          }
+        >
+          <div className="pt-2">
+            <LanConnectSettingsCard />
+          </div>
+        </CollapsibleSection>
 
         <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center gap-2.5 mb-4">
@@ -637,95 +815,6 @@ export const SettingsScreen: React.FC = () => {
 
         <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center gap-2.5 mb-4">
-            <Radio size={18} className="text-[#142347] dark:text-white" />
-            <h2 className="text-base font-bold">
-              {t.settings?.autoplay?.sectionTitle || 'Autoplay'}
-            </h2>
-          </div>
-
-          <div className="flex items-center justify-between gap-4 py-3">
-            <div className="max-w-xl">
-              <span className="text-sm font-semibold block">
-                {t.settings?.autoplay?.rowTitle || 'Autoplay similar tracks'}
-              </span>
-              <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
-                {t.settings?.autoplay?.rowDesc || 'Enjoy non-stop listening. When your queue reaches the end, Otofy will automatically load and continue playing similar music.'}
-              </p>
-            </div>
-            <button
-              id="toggle-autoplay-btn"
-              onClick={() => settings.setAutoplay(!settings.autoplay)}
-              className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer shrink-0 ${
-                settings.autoplay ? 'bg-[#142347] dark:bg-white' : 'bg-slate-300 dark:bg-white/20'
-              }`}
-            >
-              <div
-                className={`w-5 h-5 rounded-full transition-transform transform shadow-sm ${
-                  settings.autoplay ? 'translate-x-6 bg-white dark:bg-black' : 'translate-x-0.5 bg-white dark:bg-zinc-300'
-                }`}
-              />
-            </button>
-          </div>
-        </section>
-
-        <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
-          <div className="flex items-center gap-2.5 mb-4">
-            <Sparkles size={18} className="text-[#142347] dark:text-white" />
-            <h2 className="text-base font-bold">
-              {t.settings?.audioQuality?.sectionTitle || 'Audio Quality'}
-            </h2>
-          </div>
-
-          <div className="space-y-4 divide-y divide-black/5 dark:divide-white/10">
-            <div className="flex items-center justify-between gap-4 pt-1">
-              <div>
-                <span className="text-sm font-semibold block">
-                  {t.settings?.audioQuality?.streamingQuality || 'Streaming quality'}
-                </span>
-                <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
-                  {t.settings?.audioQuality?.streamingQualityDesc || 'Select the audio stream quality. Higher bitrates provide studio clarity but consume more bandwidth.'}
-                </p>
-              </div>
-              <select
-                id="select-streaming-quality"
-                value={settings.streamingQuality}
-                onChange={(e) => settings.setStreamingQuality(e.target.value as StreamingQuality)}
-                className="bg-white/80 dark:bg-[#181820] border border-black/10 dark:border-white/15 rounded-xl px-3 py-1.5 text-xs font-semibold focus:outline-none focus:border-black/30 dark:focus:border-white/40 cursor-pointer shadow-xs"
-              >
-                <option value="low">{t.settings?.audioQuality?.qualityLow || 'Low (128 kbps)'}</option>
-                <option value="normal">{t.settings?.audioQuality?.qualityNormal || 'Normal (160 kbps)'}</option>
-                <option value="high">{t.settings?.audioQuality?.qualityHigh || 'High (320 kbps / Best)'}</option>
-              </select>
-            </div>
-
-            <div className="flex items-center justify-between gap-4 pt-4">
-              <div className="max-w-xl">
-                <span className="text-sm font-semibold block">
-                  {t.settings?.audioQuality?.autoAdjust || 'Auto-adjust quality'}
-                </span>
-                <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
-                  {t.settings?.audioQuality?.autoAdjustDesc || 'Automatically downscale streaming quality during network slowdowns or extended buffer delays.'}
-                </p>
-              </div>
-              <button
-                id="toggle-auto-adjust-quality-btn"
-                onClick={() => settings.setAutoAdjustQuality(!settings.autoAdjustQuality)}
-                className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer shrink-0 ${
-                  settings.autoAdjustQuality ? 'bg-[#142347] dark:bg-white' : 'bg-slate-300 dark:bg-white/20'
-                }`}
-              >
-                <div
-                  className={`w-5 h-5 rounded-full transition-transform transform shadow-sm ${
-                    settings.autoAdjustQuality ? 'translate-x-6 bg-white dark:bg-black' : 'translate-x-0.5 bg-white dark:bg-zinc-300'
-                  }`}
-                />
-              </button>
-            </div>
-          </div>
-        </section>
-
-        <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
-          <div className="flex items-center gap-2.5 mb-4">
             <Volume2 size={18} className="text-[#142347] dark:text-white" />
             <h2 className="text-base font-bold">
               {t.settings?.playback?.sectionTitle || 'Playback'}
@@ -733,7 +822,31 @@ export const SettingsScreen: React.FC = () => {
           </div>
 
           <div className="space-y-4 divide-y divide-black/5 dark:divide-white/10">
-            <div className="pt-1">
+            <div className="flex items-center justify-between gap-4 pt-1">
+              <div className="max-w-xl">
+                <span className="text-sm font-semibold block">
+                  {t.settings?.autoplay?.rowTitle || 'Autoplay similar tracks'}
+                </span>
+                <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
+                  {t.settings?.autoplay?.rowDesc || 'Enjoy non-stop listening. When your queue reaches the end, Otofy will automatically load and continue playing similar music.'}
+                </p>
+              </div>
+              <button
+                id="toggle-autoplay-btn"
+                onClick={() => settings.setAutoplay(!settings.autoplay)}
+                className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer shrink-0 ${
+                  settings.autoplay ? 'bg-[#142347] dark:bg-white' : 'bg-slate-300 dark:bg-white/20'
+                }`}
+              >
+                <div
+                  className={`w-5 h-5 rounded-full transition-transform transform shadow-sm ${
+                    settings.autoplay ? 'translate-x-6 bg-white dark:bg-black' : 'translate-x-0.5 bg-white dark:bg-zinc-300'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="pt-4">
               <div className="flex items-center justify-between gap-4">
                 <div className="max-w-xl">
                   <span className="text-sm font-semibold block">
@@ -882,8 +995,33 @@ export const SettingsScreen: React.FC = () => {
                 </option>
               </select>
             </div>
+          </div>
+        </section>
 
-            <div className="pt-4 border-t border-black/5 dark:border-white/5 space-y-3">
+        <CollapsibleSection
+          id="settings-obs-streaming-section"
+          icon={<Tv size={18} />}
+          title={language === 'ru' ? 'OBS Studio и Streamer.bot (Стриминг)' : 'OBS Studio & Streamer.bot'}
+          subtitle={
+            language === 'ru'
+              ? 'Оверлей текущего трека для OBS и заказы треков зрителями Twitch'
+              : 'Now Playing browser overlay for OBS and Twitch Channel Points / !sr bot'
+          }
+          badge={
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                settings.obsOverlayEnabled !== false || srConfig?.enabled
+                  ? 'bg-[#142347] text-white border-[#142347] dark:bg-white dark:text-black dark:border-white'
+                  : 'bg-black/5 text-[#64748B] border-black/10 dark:bg-white/10 dark:text-white/60 dark:border-white/10'
+              }`}
+            >
+              {settings.obsOverlayEnabled !== false || srConfig?.enabled ? 'Active' : 'Off'}
+            </span>
+          }
+        >
+          <div className="space-y-5 divide-y divide-black/5 dark:divide-white/10 pt-2">
+            {/* OBS Overlay block (moved out of Playback) */}
+            <div className="space-y-3">
               <div className="flex items-center justify-between gap-4">
                 <div className="max-w-xl">
                   <span className="text-sm font-semibold block">
@@ -983,27 +1121,26 @@ export const SettingsScreen: React.FC = () => {
                 </div>
               )}
             </div>
-          </div>
-        </section>
 
-        <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
-          <div className="flex items-center justify-between gap-3 mb-4">
-            <div className="flex items-center gap-2.5">
-              <Terminal size={18} className="text-[#142347] dark:text-white" />
-              <h2 className="text-base font-bold">Streamer.bot Song Requests</h2>
-            </div>
-            <span
-              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
-                srConfig?.enabled
-                  ? 'bg-[#142347] text-white border-[#142347] dark:bg-white dark:text-black dark:border-white'
-                  : 'bg-black/5 text-[#64748B] border-black/10 dark:bg-white/10 dark:text-white/60 dark:border-white/10'
-              }`}
-            >
-              {srConfig?.enabled ? 'Enabled' : 'Disabled'}
-            </span>
-          </div>
+            {/* Streamer.bot Song Requests block */}
+            <div className="pt-5 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Terminal size={16} className="text-[#142347] dark:text-white" />
+                  <h3 className="text-sm font-bold">Streamer.bot Song Requests</h3>
+                </div>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                    srConfig?.enabled
+                      ? 'bg-[#142347] text-white border-[#142347] dark:bg-white dark:text-black dark:border-white'
+                      : 'bg-black/5 text-[#64748B] border-black/10 dark:bg-white/10 dark:text-white/60 dark:border-white/10'
+                  }`}
+                >
+                  {srConfig?.enabled ? 'Enabled' : 'Disabled'}
+                </span>
+              </div>
 
-          <div className="space-y-4 divide-y divide-black/5 dark:divide-white/10">
+              <div className="space-y-4 divide-y divide-black/5 dark:divide-white/10">
             <div className="flex items-center justify-between gap-4 pt-1">
               <div className="max-w-xl">
                 <span className="text-sm font-semibold block">Enable Song Requests API</span>
@@ -1430,7 +1567,9 @@ export const SettingsScreen: React.FC = () => {
               </div>
             </div>
           </div>
-        </section>
+          </div>
+          </div>
+        </CollapsibleSection>
 
         <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center gap-2.5 mb-4">
@@ -1488,15 +1627,17 @@ export const SettingsScreen: React.FC = () => {
           </div>
         </section>
 
-        <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
-          <div className="flex items-center gap-2.5 mb-4">
-            <FolderDown size={18} className="text-[#142347] dark:text-white" />
-            <h2 className="text-base font-bold">
-              {t.settings?.storage?.sectionTitle || 'Storage & Downloads'}
-            </h2>
-          </div>
-
-          <div className="space-y-4 divide-y divide-black/5 dark:divide-white/10">
+        <CollapsibleSection
+          id="settings-storage-section"
+          icon={<FolderDown size={18} />}
+          title={t.settings?.storage?.sectionTitle || 'Storage, Downloads & Backup'}
+          subtitle={
+            language === 'ru'
+              ? `Кэш (${cacheSize}), папка загрузок и экспорт/импорт библиотеки (.oto)`
+              : `Cache (${cacheSize}), offline downloads folder, and .oto library backup`
+          }
+        >
+          <div className="space-y-4 divide-y divide-black/5 dark:divide-white/10 pt-2">
             <div className="flex items-center justify-between gap-4 pt-1">
               <div>
                 <span className="text-sm font-semibold block">
@@ -1629,17 +1770,19 @@ export const SettingsScreen: React.FC = () => {
               </div>
             </div>
           </div>
-        </section>
+        </CollapsibleSection>
 
-        <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
-          <div className="flex items-center gap-2.5 mb-4">
-            <Cpu size={18} className="text-[#142347] dark:text-white" />
-            <h2 className="text-base font-bold">
-              {t.settings?.performance?.sectionTitle || 'System & Performance'}
-            </h2>
-          </div>
-
-          <div className="space-y-4 divide-y divide-black/5 dark:divide-white/10">
+        <CollapsibleSection
+          id="settings-performance-section"
+          icon={<Cpu size={18} />}
+          title={t.settings?.performance?.sectionTitle || 'System & Performance'}
+          subtitle={
+            language === 'ru'
+              ? 'Аппаратное ускорение GPU и пауза анимаций в фоне'
+              : 'GPU hardware acceleration and background animation throttling'
+          }
+        >
+          <div className="space-y-4 divide-y divide-black/5 dark:divide-white/10 pt-2">
             <div className="flex items-center justify-between gap-4 pt-1">
               <div className="max-w-xl">
                 <span className="text-sm font-semibold block">
@@ -1688,7 +1831,7 @@ export const SettingsScreen: React.FC = () => {
               </button>
             </div>
           </div>
-        </section>
+        </CollapsibleSection>
 
         <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center justify-between mb-4">
@@ -1806,6 +1949,132 @@ export const SettingsScreen: React.FC = () => {
             )}
           </div>
         </section>
+
+        {/* Diagnostics & Resolver/Playback Logs (very bottom of Settings) */}
+        <CollapsibleSection
+          id="settings-resolver-logs-section"
+          icon={<Activity size={18} />}
+          title={language === 'ru' ? 'Диагностика и логи воспроизведения' : 'Diagnostics & Resolver Logs'}
+          subtitle={
+            language === 'ru'
+              ? 'Подробные логи YouTube, SoundCloud, аудио-движка, сети и VPN для отладки'
+              : 'Detailed YouTube, SoundCloud, audio engine, network & VPN diagnostics'
+          }
+          onToggle={(open) => {
+            if (open) void refreshResolverLogs();
+          }}
+          badge={
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                resolverLogStats.errorCount > 0
+                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/25'
+                  : 'bg-black/5 text-[#64748B] border-black/10 dark:bg-white/10 dark:text-white/60 dark:border-white/10'
+              }`}
+            >
+              {resolverLogStats.total} {language === 'ru' ? 'зап.' : 'entries'}
+              {resolverLogStats.errorCount > 0 ? ` · ${resolverLogStats.errorCount} err` : ''}
+            </span>
+          }
+        >
+          <div className="space-y-3 pt-2">
+            <p className="text-xs text-[#64748B] dark:text-white/60">
+              {language === 'ru'
+                ? 'При экспорте в файл автоматически добавляются данные о сетевых адаптерах (VPN/TUN), DNS, системном прокси, живые проверки доступности YouTube/SoundCloud, ошибки плеера и вся хронология резольвера (без личных токенов и кук).'
+                : 'Exported reports include network/VPN adapters, DNS, Chromium proxy resolution, live YouTube/SoundCloud connectivity probes, audio engine errors, and full resolver timeline (no tokens or cookies).'}
+            </p>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
+                  OK: {resolverLogStats.okCount}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-400">
+                  WARN: {resolverLogStats.warnCount}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-rose-500/10 text-rose-700 dark:text-rose-400">
+                  ERR: {resolverLogStats.errorCount}
+                </span>
+                {resolverLogStats.gv403Count > 0 && (
+                  <span className="px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-700 dark:text-rose-300">
+                    403/410: {resolverLogStats.gv403Count}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void refreshResolverLogs()}
+                  disabled={isRefreshingLogs}
+                  className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-black/5 dark:bg-white/10 hover:bg-black/10 dark:hover:bg-white/15 transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw size={13} className={isRefreshingLogs ? 'animate-spin' : ''} />
+                  <span>{language === 'ru' ? 'Обновить' : 'Refresh'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearResolverLogs}
+                  disabled={resolverLogStats.total === 0}
+                  className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-black/5 dark:bg-white/10 hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-400 transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                >
+                  <Trash2 size={13} />
+                  <span>{language === 'ru' ? 'Очистить' : 'Clear'}</span>
+                </button>
+                <button
+                  type="button"
+                  id="export-resolver-logs-btn"
+                  onClick={handleExportResolverLogs}
+                  disabled={isExportingLogs}
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-[#142347] dark:bg-white text-white dark:text-black hover:opacity-90 transition-opacity flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-50"
+                >
+                  <FileText size={13} />
+                  <span>
+                    {isExportingLogs
+                      ? (language === 'ru' ? 'Сбор и экспорт...' : 'Exporting...')
+                      : (language === 'ru' ? 'Экспортировать логи (.log)' : 'Export Logs (.log)')}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-slate-950/[0.04] dark:bg-black/60 border border-black/[0.07] dark:border-white/10 p-3 max-h-60 overflow-y-auto font-mono text-[11px] leading-relaxed select-text space-y-1">
+              {resolverLogs.length === 0 ? (
+                <div className="text-[#64748B] dark:text-white/45 py-4 text-center">
+                  {language === 'ru'
+                    ? 'Логов пока нет — включите любой трек, и здесь появится подробная трассировка.'
+                    : 'No logs yet — play any track to capture detailed stream & audio diagnostics.'}
+                </div>
+              ) : (
+                [...resolverLogs].reverse().slice(0, 40).map((entry) => {
+                  const levelColor =
+                    entry.level === 'ERROR'
+                      ? 'text-rose-600 dark:text-rose-400 font-bold'
+                      : entry.level === 'WARN'
+                        ? 'text-amber-600 dark:text-amber-400 font-semibold'
+                        : entry.level === 'OK'
+                          ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                          : 'text-[#64748B] dark:text-white/50';
+                  return (
+                    <div key={entry.id} className="break-all">
+                      <span className="text-[#64748B] dark:text-white/40">[{entry.timeStr}]</span>{' '}
+                      <span className={levelColor}>[{entry.level}]</span>{' '}
+                      <span className="text-[#142347] dark:text-sky-300 font-semibold">
+                        [{entry.category}/{entry.stage}]
+                      </span>
+                      {entry.reqId !== undefined && (
+                        <span className="text-[#64748B] dark:text-white/45"> #{entry.reqId}</span>
+                      )}
+                      {entry.track && (
+                        <span className="text-[#334155] dark:text-white/80"> {entry.track}</span>
+                      )}{' '}
+                      <span className="text-[#475569] dark:text-white/65">{entry.detail}</span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </CollapsibleSection>
       </div>
 
       {showRestartModal && (

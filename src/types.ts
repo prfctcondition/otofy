@@ -536,6 +536,29 @@ declare global {
       setActiveListenTogetherSession?: (
         session: { role: 'host' | 'guest'; token: string; clientId: string } | null
       ) => void;
+      getResolverLogs?: (limit?: number) => Promise<{
+        entries: Array<{
+          id: number;
+          ts: number;
+          timeStr: string;
+          level: 'INFO' | 'OK' | 'WARN' | 'ERROR';
+          category: 'YT' | 'SC' | 'NET' | 'CACHE' | 'AUDIO';
+          reqId?: number;
+          track?: string;
+          stage: string;
+          detail: string;
+        }>;
+        stats: {
+          total: number;
+          okCount: number;
+          errorCount: number;
+          warnCount: number;
+          gv403Count: number;
+          lastErrorAt: number | null;
+        };
+      }>;
+      exportResolverLogs?: () => Promise<{ saved: boolean; filePath?: string; canceled?: boolean; error?: string }>;
+      clearResolverLogs?: () => Promise<boolean>;
       getConnectStatus?: () => Promise<any>;
       setConnectEnabled?: (enabled: boolean) => Promise<any>;
       regenerateConnectPin?: () => Promise<any>;

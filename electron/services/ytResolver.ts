@@ -3,6 +3,7 @@ import scResolver from './scResolver.js';
 import { cleanArtistAndTitle } from './trackParser.js';
 import { electronFetch } from './networkService.js';
 import { LRUCache } from './lruCache.js';
+import { resolverLogger } from './resolverLogger.js';
 
 export interface ResolveResult {
   url: string;
@@ -165,6 +166,7 @@ export function invalidateAllStreams(): void {
   streamCache.clear();
   lastWorkingClientLabel = null;
   lastWorkingClientAtMs = 0;
+  resolverLogger.log('WARN', 'CACHE', 'FLUSH_ALL', 'Cleared all cached YouTube stream URLs');
 }
 
 let visionClientPromise: Promise<Innertube> | null = null;
@@ -271,6 +273,22 @@ export async function getIosClient(): Promise<Innertube> {
 }
 
 // Background pre-warm of all 3 verified anonymous Innertube sessions
+resolverLogger.setHealthSnapshotProvider(() => {
+  const now = Date.now();
+  const cooling: Record<string, { failures: number; remainingSec: number }> = {};
+  for (const [k, v] of clientHealth.entries()) {
+    if (v.cooldownUntilMs > now) {
+      cooling[k] = { failures: v.consecutiveFailures, remainingSec: Math.round((v.cooldownUntilMs - now) / 1000) };
+    }
+  }
+  return {
+    stickyClient: lastWorkingClientLabel,
+    visionClientReady,
+    consecutiveExtractFailures,
+    coolingDownClients: cooling,
+  };
+});
+
 getVisionClient().catch((e) => {
   console.warn('[YTResolver] Initial VisionOS client pre-warm:', e?.message || e);
 });
@@ -728,12 +746,22 @@ async function tryInnertubeClient(
     const returnedId = info?.basic_info?.id || info?.video_details?.videoId;
     if (returnedId && returnedId !== vId) {
       console.warn(`[YTResolver] ${label} videoId mismatch: expected ${vId}, got ${returnedId}`);
+      resolverLogger.log('WARN', 'YT', 'ID_MISMATCH', `client=${label} expected=${vId} got=${returnedId}`, {
+        track: `YT:${vId}`,
+      });
       return null;
     }
 
-    checkStatus(info.playability_status?.status, info.playability_status?.reason);
-    if (!info.playability_status || info.playability_status.status === 'OK') {
+    const playStatus = info.playability_status?.status;
+    const playReason = info.playability_status?.reason;
+    checkStatus(playStatus, playReason);
+    if (!playStatus || playStatus === 'OK') {
       const candidates = collectInnertubeAudioCandidates(info);
+      if (candidates.length === 0) {
+        resolverLogger.log('WARN', 'YT', 'NO_FORMATS', `client=${label} returned 0 direct audio formats`, {
+          track: `YT:${vId}`,
+        });
+      }
       const reachable = await pickFirstReachableFormat(candidates, stepDeadline, signal);
       if (reachable && !signal?.aborted) {
         const durSec =
@@ -748,14 +776,33 @@ async function tryInnertubeClient(
           clientUsed: label,
         };
       }
-    } else if (label === 'VisionOS') {
-      console.warn(
-        `[YTResolver] Video ${vId} playability status: ${info.playability_status.status} (${info.playability_status.reason || ''})`
+      if (!signal?.aborted && candidates.length > 0) {
+        resolverLogger.log(
+          'WARN',
+          'YT',
+          'VERIFY_FAIL',
+          `client=${label} all ${candidates.length} candidate formats (itags=${candidates.map((c) => c.itag).join(',')}) failed Range/Content-Type check`,
+          { track: `YT:${vId}` }
+        );
+      }
+    } else {
+      resolverLogger.log(
+        'WARN',
+        'YT',
+        'PLAYABILITY',
+        `client=${label} status=${playStatus}${playReason ? ` reason="${playReason}"` : ''}`,
+        { track: `YT:${vId}` }
       );
+      if (label === 'VisionOS') {
+        console.warn(`[YTResolver] Video ${vId} playability status: ${playStatus} (${playReason || ''})`);
+      }
     }
   } catch (err: any) {
     if (!signal?.aborted) {
       console.warn(`[YTResolver] ${label} failed for ${vId}:`, err?.message || err);
+      resolverLogger.log('WARN', 'YT', 'CLIENT_ERR', `client=${label} err="${err?.message || err}"`, {
+        track: `YT:${vId}`,
+      });
     }
   }
   return null;
@@ -818,8 +865,10 @@ async function tryDirectIosClient(
       return null;
     }
 
-    checkStatus(data?.playabilityStatus?.status, data?.playabilityStatus?.reason);
-    if (!data?.playabilityStatus || data.playabilityStatus.status === 'OK') {
+    const playStatus = data?.playabilityStatus?.status;
+    const playReason = data?.playabilityStatus?.reason;
+    checkStatus(playStatus, playReason);
+    if (!playStatus || playStatus === 'OK') {
       const adaptiveFormats: any[] = data?.streamingData?.adaptiveFormats || [];
       const candidates = rankAudioFormatCandidates(
         adaptiveFormats
@@ -832,6 +881,11 @@ async function tryDirectIosClient(
             approxDurationMs: Number(f.approxDurationMs) || 0,
           }))
       );
+      if (candidates.length === 0) {
+        resolverLogger.log('WARN', 'YT', 'NO_FORMATS', 'client=Direct IOS returned 0 direct audio formats', {
+          track: `YT:${vId}`,
+        });
+      }
       const reachable = await pickFirstReachableFormat(candidates, stepDeadline, signal);
       if (reachable && !signal?.aborted) {
         const durSec =
@@ -846,10 +900,30 @@ async function tryDirectIosClient(
           clientUsed: 'Direct IOS',
         };
       }
+      if (!signal?.aborted && candidates.length > 0) {
+        resolverLogger.log(
+          'WARN',
+          'YT',
+          'VERIFY_FAIL',
+          `client=Direct IOS all ${candidates.length} formats (itags=${candidates.map((c) => c.itag).join(',')}) failed Range/Content-Type check`,
+          { track: `YT:${vId}` }
+        );
+      }
+    } else {
+      resolverLogger.log(
+        'WARN',
+        'YT',
+        'PLAYABILITY',
+        `client=Direct IOS status=${playStatus}${playReason ? ` reason="${playReason}"` : ''}`,
+        { track: `YT:${vId}` }
+      );
     }
   } catch (err: any) {
     if (!signal?.aborted) {
       console.warn(`[YTResolver] Direct IOS failed for ${vId}:`, err?.message || err);
+      resolverLogger.log('WARN', 'YT', 'CLIENT_ERR', `client=Direct IOS err="${err?.message || err}"`, {
+        track: `YT:${vId}`,
+      });
     }
   }
   return null;
@@ -1108,9 +1182,22 @@ export async function resolve(
   forceRefresh = false,
   signal?: AbortSignal
 ): Promise<ResolveResult> {
+  const reqId = resolverLogger.nextRequestId();
+  const startedAt = Date.now();
+  const trackLabel = `YT:${videoId}${title ? ` "${title}"` : ''}${artist ? ` — ${artist}` : ''}`;
+
   if (signal?.aborted) {
+    resolverLogger.log('INFO', 'YT', 'ABORTED', 'Pre-aborted before start (0ms)', { reqId, track: trackLabel });
     throw createAbortError();
   }
+
+  resolverLogger.log(
+    'INFO',
+    'YT',
+    'START',
+    `forceRefresh=${forceRefresh} exclude=${excludeIds?.length || 0} durHint=${originalDurationSec || 0}s`,
+    { reqId, track: trackLabel }
+  );
 
   const resolveDeadline = Date.now() + RESOLVE_BUDGET_MS;
 
@@ -1157,6 +1244,13 @@ export async function resolve(
   } else if (actualVideoId && !wasExplicitlyExcluded) {
     const cached = streamCache.get(actualVideoId);
     if (cached && cached.expiresAt > now && isValidStreamUrl(cached.url)) {
+      resolverLogger.log(
+        'OK',
+        'CACHE',
+        'CACHE_HIT',
+        `elapsed=${Date.now() - startedAt}ms client=${cached.clientUsed || '?'} fmt=${cached.format} ${resolverLogger.sanitizeStreamUrlForLog(cached.url)}`,
+        { reqId, track: trackLabel }
+      );
       return {
         url: cached.url,
         format: cached.format,
@@ -1192,10 +1286,21 @@ export async function resolve(
         signal
       );
       if (signal?.aborted) {
+        resolverLogger.log('INFO', 'YT', 'ABORTED', `Superseded after ${Date.now() - startedAt}ms`, {
+          reqId,
+          track: trackLabel,
+        });
         throw createAbortError();
       }
       if (primaryRes.stream && isValidStreamUrl(primaryRes.stream.url)) {
         cacheResolvedStream(actualVideoId, primaryRes.stream);
+        resolverLogger.log(
+          'OK',
+          'YT',
+          'RESOLVED',
+          `elapsed=${Date.now() - startedAt}ms client=${primaryRes.stream.clientUsed || '?'} fmt=${primaryRes.stream.format} ${resolverLogger.sanitizeStreamUrlForLog(primaryRes.stream.url)}`,
+          { reqId, track: trackLabel }
+        );
         return primaryRes.stream;
       }
       if (primaryRes.isBotChallenge) {
@@ -1272,15 +1377,33 @@ export async function resolve(
     }
 
     if (signal?.aborted) {
+      resolverLogger.log('INFO', 'YT', 'ABORTED', `Aborted after ${Date.now() - startedAt}ms`, {
+        reqId,
+        track: trackLabel,
+      });
       throw createAbortError();
     }
 
     if (hadBotChallenge) {
+      resolverLogger.log(
+        'ERROR',
+        'YT',
+        'FAILED',
+        `elapsed=${Date.now() - startedAt}ms code=YOUTUBE_BOT_CHALLENGE (all clients failed)`,
+        { reqId, track: trackLabel }
+      );
       const botErr = new Error("YOUTUBE_BOT_CHALLENGE: Sign in to confirm you're not a bot");
       (botErr as any).code = 'YOUTUBE_BOT_CHALLENGE';
       throw botErr;
     }
 
+    resolverLogger.log(
+      'ERROR',
+      'YT',
+      'FAILED',
+      `elapsed=${Date.now() - startedAt}ms code=${primaryPlayabilityUnavailable ? 'YOUTUBE_PLAYABILITY_UNAVAILABLE' : 'EXTRACTION_FAILED'} (all clients failed)`,
+      { reqId, track: trackLabel }
+    );
     const err = new Error(`Could not resolve playable audio stream for video: ${videoId}`);
     if (primaryPlayabilityUnavailable) {
       (err as any).code = 'YOUTUBE_PLAYABILITY_UNAVAILABLE';

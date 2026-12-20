@@ -2920,7 +2920,17 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       lastErrorHandledRequestId = reqId;
 
       const currentTrack = get().activeTrack;
-      logPlaybackEvent('stalled', `media-or-fatal-error track="${currentTrack?.title || ''}"`);
+      const mediaErr = target.error;
+      let srcHost = '-';
+      try {
+        if (target.currentSrc || target.src) {
+          srcHost = new URL(target.currentSrc || target.src).hostname;
+        }
+      } catch {}
+      logPlaybackEvent(
+        'media-error',
+        `track="${currentTrack?.title || ''}" code=${mediaErr?.code ?? 'none'} msg="${mediaErr?.message || ''}" readyState=${target.readyState} netState=${target.networkState} host=${srcHost}`
+      );
       if (currentTrack) {
         invalidatePoisonedStream(currentTrack);
         delete (currentTrack as any)._fallbackTried;

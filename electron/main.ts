@@ -28,6 +28,8 @@ import songRequestService, { SongRequestConfig, SongRequestQueueSnapshot } from 
 import { LRUCache } from './services/lruCache.js';
 import { getCachedCover, getCoverCacheStats, clearCoverCache } from './services/coverCacheService.js';
 import subgenreService from './services/subgenreService.js';
+import { resolverLogger } from './services/resolverLogger.js';
+import { electronFetch } from './services/networkService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -814,11 +816,37 @@ ipcMain.handle(
       }
     }
     if (normalizedSource === 'SC' || source?.toLowerCase() === 'soundcloud') {
-      return await scResolver.resolve(trackId, false, Boolean(forceRefresh), {
-        title,
-        artist,
-        excludeIds,
+      const scReqId = resolverLogger.nextRequestId();
+      const scStartedAt = Date.now();
+      const scTrack = `SC:${trackId}${title ? ` "${title}"` : ''}${artist ? ` — ${artist}` : ''}`;
+      resolverLogger.log('INFO', 'SC', 'START', `forceRefresh=${Boolean(forceRefresh)}`, {
+        reqId: scReqId,
+        track: scTrack,
       });
+      try {
+        const res = await scResolver.resolve(trackId, false, Boolean(forceRefresh), {
+          title,
+          artist,
+          excludeIds,
+        });
+        resolverLogger.log(
+          'OK',
+          'SC',
+          'RESOLVED',
+          `elapsed=${Date.now() - scStartedAt}ms fmt=${res.format} ${resolverLogger.sanitizeStreamUrlForLog(res.url)}`,
+          { reqId: scReqId, track: scTrack }
+        );
+        return res;
+      } catch (err: any) {
+        resolverLogger.log(
+          'ERROR',
+          'SC',
+          'FAILED',
+          `elapsed=${Date.now() - scStartedAt}ms err="${err?.message || err}"`,
+          { reqId: scReqId, track: scTrack }
+        );
+        throw err;
+      }
     }
     throw new Error(`Unsupported music source: ${source}`);
   }
@@ -858,6 +886,15 @@ ipcMain.on('taskbar:update-state', (_event, state: TaskbarPlaybackState) => {
 ipcMain.on('playback:log', (_event, payload: { event?: string; detail?: string }) => {
   if (payload && typeof payload.event === 'string') {
     appendPlaybackLog(payload.event, payload.detail);
+    const ev = payload.event;
+    const isErr = /fatal|error|failed/i.test(ev);
+    const isWarn = /stalled|watchdog|suspended|interrupted|fallback/i.test(ev);
+    resolverLogger.log(
+      isErr ? 'ERROR' : isWarn ? 'WARN' : 'INFO',
+      'AUDIO',
+      ev.toUpperCase().slice(0, 24),
+      payload.detail || ''
+    );
   }
 });
 
@@ -2148,6 +2185,12 @@ app.whenReady().then(() => {
     { urls: ['*://*.googlevideo.com/*'] },
     (details) => {
       if (details.statusCode === 403 || details.statusCode === 410) {
+        resolverLogger.log(
+          'ERROR',
+          'NET',
+          'GV_403',
+          `HTTP ${details.statusCode} ${resolverLogger.sanitizeStreamUrlForLog(details.url)}`
+        );
         const now = Date.now();
         if (now - lastGv403FlushAt >= 5000) {
           lastGv403FlushAt = now;
@@ -2159,6 +2202,50 @@ app.whenReady().then(() => {
       }
     }
   );
+
+  // Resolver Diagnostics Logs IPC
+  ipcMain.handle('diagnostics:get-resolver-logs', (_event, limit?: number) => {
+    return {
+      entries: resolverLogger.getEntries(typeof limit === 'number' ? limit : 120),
+      stats: resolverLogger.getStats(),
+    };
+  });
+
+  ipcMain.handle('diagnostics:clear-resolver-logs', () => {
+    resolverLogger.clear();
+    return true;
+  });
+
+  ipcMain.handle('diagnostics:export-resolver-logs', async () => {
+    try {
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}`;
+      const defaultPath = path.join(app.getPath('desktop'), `otofy-resolver-logs-${stamp}.log`);
+      const saveOptions = {
+        title: 'Export Otofy Resolver Logs',
+        defaultPath,
+        filters: [
+          { name: 'Log Files', extensions: ['log', 'txt'] },
+          { name: 'All Files', extensions: ['*'] },
+        ],
+      };
+      const dialogResult = mainWindow
+        ? await dialog.showSaveDialog(mainWindow, saveOptions)
+        : await dialog.showSaveDialog(saveOptions);
+      if (dialogResult.canceled || !dialogResult.filePath) {
+        return { saved: false, canceled: true };
+      }
+      const report = await resolverLogger.formatDiagnosticReport(app.getVersion(), {
+        resolveProxy: (targetUrl: string) => session.defaultSession.resolveProxy(targetUrl),
+        probeFetch: electronFetch,
+      });
+      await fs.promises.writeFile(dialogResult.filePath, report, 'utf8');
+      return { saved: true, filePath: dialogResult.filePath };
+    } catch (err: any) {
+      return { saved: false, error: err?.message || 'Failed to export resolver logs' };
+    }
+  });
 
   // Handle local file streaming for downloaded audio via atom:// protocol with RFC 7233 Range support
   protocol.handle('atom', async (request) => {

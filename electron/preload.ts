@@ -302,6 +302,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.send('window:flash-frame', Boolean(flash)),
   setActiveListenTogetherSession: (session: { role: 'host' | 'guest'; token: string; clientId: string } | null) =>
     ipcRenderer.send('lt:set-active-session', session),
+  getResolverLogs: (limit?: number) =>
+    ipcRenderer.invoke('diagnostics:get-resolver-logs', limit),
+  exportResolverLogs: () =>
+    ipcRenderer.invoke('diagnostics:export-resolver-logs'),
+  clearResolverLogs: () =>
+    ipcRenderer.invoke('diagnostics:clear-resolver-logs'),
   getConnectStatus: () =>
     ipcRenderer.invoke('connect:get-status'),
   setConnectEnabled: (enabled: boolean) =>

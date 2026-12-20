@@ -1,5 +1,6 @@
 import { cleanArtistAndTitle } from './trackParser.js';
 import { LRUCache } from './lruCache.js';
+import { resolverLogger } from './resolverLogger.js';
 
 const SC_STREAM_CACHE_MAX_TTL_MS = 10 * 60 * 1000; // 10 minutes max
 const SC_CLIENT_ID_TIMEOUT_MS = 5000;
@@ -237,12 +238,14 @@ export async function fetchSC(urlPath: string, params: Record<string, string | n
     signal: AbortSignal.timeout(SC_API_TIMEOUT_MS),
   });
   if (!res.ok && (res.status === 401 || res.status === 403 || res.status === 410 || res.status === 500)) {
+    resolverLogger.log('WARN', 'SC', 'CLIENT_ID_RETRY', `HTTP ${res.status} on ${urlPath.split('?')[0]}, refreshing client_id`);
     resetClientId();
     clientId = await getClientId();
     res = await fetch(buildUrl(clientId), {
       signal: AbortSignal.timeout(SC_API_TIMEOUT_MS),
     });
     if (!res.ok && (res.status === 401 || res.status === 403 || res.status === 410)) {
+      resolverLogger.log('ERROR', 'SC', 'API_HTTP_ERR', `HTTP ${res.status} after client_id refresh on ${urlPath.split('?')[0]}`);
       resetClientId();
     }
   }
@@ -287,6 +290,9 @@ export async function resolve(
   } else {
     const cached = scStreamCache.get(cleanId);
     if (cached && isValidPlayableUrl(cached.url) && getScUrlExpireTtl(cached.url) > 0) {
+      resolverLogger.log('OK', 'CACHE', 'SC_CACHE_HIT', `fmt=${cached.format} ${resolverLogger.sanitizeStreamUrlForLog(cached.url)}`, {
+        track: `SC:${cleanId}`,
+      });
       return cached;
     }
     if (cached) {
@@ -353,6 +359,9 @@ export async function resolve(
     (trackData?.duration <= 35000 && (trackData?.full_duration > 60000 || !trackData?.full_duration));
 
   if (isSnippet && !skipSnippetFallback) {
+    resolverLogger.log('WARN', 'SC', 'SNIPPET_DETECTED', `Go+ 30s snippet detected (dur=${Math.round((trackData?.duration || 0) / 1000)}s), searching full upload`, {
+      track: `SC:${targetId}`,
+    });
     try {
       const q = `${trackData.title || ''} ${trackData.user?.username || ''}`.trim();
       if (q) {
