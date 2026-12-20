@@ -8,6 +8,9 @@ export interface ResolveResult {
   url: string;
   format: string;
   duration: number;
+  resolvedVideoId?: string;
+  isAlternative?: boolean;
+  clientUsed?: string;
 }
 
 export interface YTSearchResult {
@@ -26,21 +29,36 @@ interface StreamCacheEntry {
   url: string;
   format: string;
   duration: number;
+  resolvedVideoId?: string;
+  clientUsed?: string;
   expiresAt: number;
 }
 
 const STREAM_CACHE_MAX_TTL_MS = 45 * 60 * 1000; // 45 minutes max
 const FETCH_TIMEOUT_MS = 8000;
 const VERIFY_TIMEOUT_MS = 4000;
-const EXTRACT_STEP_TIMEOUT_MS = 8000;
-const EXTRACT_BUDGET_MS = 18000;
-const RESOLVE_BUDGET_MS = 22000;
-const MAX_ALT_EXTRACTIONS = 3;
+const EXTRACT_STEP_TIMEOUT_MS = 7500;
+const EXTRACT_BUDGET_MS = 16000;
+const RESOLVE_BUDGET_MS = 18000;
+const MAX_ALT_EXTRACTIONS = 2;
+const HEDGE_WAVE1_DELAY_MS = 700;
+const HEDGE_WAVE2_DELAY_MS = 1800;
+const CLIENT_COOLDOWN_MS = 3 * 60 * 1000;
+const SESSION_RESET_COOLDOWN_MS = 15 * 1000;
 
 const streamCache = new LRUCache<StreamCacheEntry>({
   maxEntries: 200,
   defaultTtlMs: STREAM_CACHE_MAX_TTL_MS,
 });
+
+// Coalesce identical in-flight primary resolves (e.g. prefetch + immediate click)
+const inFlightPrimaryResolves = new Map<string, Promise<ResolveResult>>();
+
+function createAbortError(message = 'Stream resolve aborted'): Error {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message = 'Operation timed out'): Promise<T> {
   if (timeoutMs <= 0) {
@@ -115,6 +133,9 @@ function getUrlExpireTtl(url: string): number {
 
 function cacheResolvedStream(videoId: string, stream: ResolveResult): void {
   if (!videoId || !isValidStreamUrl(stream.url)) return;
+  // Never poison the primary videoId cache with an alternative upload
+  if (stream.isAlternative) return;
+  if (stream.resolvedVideoId && stream.resolvedVideoId !== videoId) return;
   const ttl = getUrlExpireTtl(stream.url);
   if (ttl > 0) {
     streamCache.set(
@@ -122,6 +143,7 @@ function cacheResolvedStream(videoId: string, stream: ResolveResult): void {
       {
         ...stream,
         url: stream.url.trim(),
+        resolvedVideoId: stream.resolvedVideoId || videoId,
         expiresAt: Date.now() + ttl,
       },
       ttl
@@ -135,27 +157,64 @@ export function invalidateStreamCache(videoId: string): boolean {
   return streamCache.delete(cleanId);
 }
 
+/**
+ * Clears all cached CDN stream URLs (e.g. when VPN exit IP changes and googlevideo returns 403/410)
+ * WITHOUT tearing down warm Innertube client sessions.
+ */
+export function invalidateAllStreams(): void {
+  streamCache.clear();
+  lastWorkingClientLabel = null;
+  lastWorkingClientAtMs = 0;
+}
+
 let visionClientPromise: Promise<Innertube> | null = null;
+let visionClientReady = false;
 let vrClientPromise: Promise<Innertube> | null = null;
 let iosClientPromise: Promise<Innertube> | null = null;
-let tvClientPromise: Promise<Innertube> | null = null;
 let consecutiveExtractFailures = 0;
+let lastSessionResetAtMs = 0;
+
+// Per-client health tracking: 2 consecutive failures -> demote for 3 minutes
+const clientHealth = new Map<string, { consecutiveFailures: number; cooldownUntilMs: number }>();
+
+function recordClientSuccess(label: string): void {
+  clientHealth.delete(label);
+  lastWorkingClientLabel = label;
+  lastWorkingClientAtMs = Date.now();
+}
+
+function recordClientFailure(label: string): void {
+  const now = Date.now();
+  const prev = clientHealth.get(label) || { consecutiveFailures: 0, cooldownUntilMs: 0 };
+  const nextFailures = prev.consecutiveFailures + 1;
+  clientHealth.set(label, {
+    consecutiveFailures: nextFailures,
+    cooldownUntilMs: nextFailures >= 2 ? now + CLIENT_COOLDOWN_MS : prev.cooldownUntilMs,
+  });
+}
+
+function isClientCoolingDown(label: string): boolean {
+  const info = clientHealth.get(label);
+  return Boolean(info && info.cooldownUntilMs > Date.now());
+}
 
 export function resetClientPromisesOnly(): void {
   visionClientPromise = null;
+  visionClientReady = false;
   vrClientPromise = null;
   iosClientPromise = null;
-  tvClientPromise = null;
 }
 
 export function resetClients(): void {
   resetClientPromisesOnly();
   consecutiveExtractFailures = 0;
-  streamCache.clear();
+  clientHealth.clear();
+  invalidateAllStreams();
 }
 
 export async function getVisionClient(): Promise<Innertube> {
   if (!visionClientPromise) {
+    visionClientReady = false;
     visionClientPromise = withTimeout(
       Innertube.create({
         client_type: ClientType.VISIONOS,
@@ -163,10 +222,16 @@ export async function getVisionClient(): Promise<Innertube> {
       }),
       FETCH_TIMEOUT_MS,
       'VisionOS client init timed out'
-    ).catch((err) => {
-      visionClientPromise = null;
-      throw err;
-    });
+    )
+      .then((client) => {
+        visionClientReady = true;
+        return client;
+      })
+      .catch((err) => {
+        visionClientPromise = null;
+        visionClientReady = false;
+        throw err;
+      });
   }
   return visionClientPromise;
 }
@@ -205,26 +270,12 @@ export async function getIosClient(): Promise<Innertube> {
   return iosClientPromise;
 }
 
-export async function getTvClient(): Promise<Innertube> {
-  if (!tvClientPromise) {
-    tvClientPromise = withTimeout(
-      Innertube.create({
-        client_type: ClientType.TV,
-        fetch: timedElectronFetch,
-      }),
-      FETCH_TIMEOUT_MS,
-      'TV client init timed out'
-    ).catch((err) => {
-      tvClientPromise = null;
-      throw err;
-    });
-  }
-  return tvClientPromise;
-}
-
-// Background pre-warm of VisionOS and iOS client sessions
+// Background pre-warm of all 3 verified anonymous Innertube sessions
 getVisionClient().catch((e) => {
   console.warn('[YTResolver] Initial VisionOS client pre-warm:', e?.message || e);
+});
+getVrClient().catch((e) => {
+  console.warn('[YTResolver] Initial Android VR client pre-warm:', e?.message || e);
 });
 getIosClient().catch((e) => {
   console.warn('[YTResolver] Initial iOS client pre-warm:', e?.message || e);
@@ -300,10 +351,19 @@ let lastWorkingClientLabel: string | null = null;
 let lastWorkingClientAtMs = 0;
 const STICKY_CLIENT_TTL_MS = 10 * 60 * 1000;
 
-async function verifyStreamUrl(url: string, timeoutMs = VERIFY_TIMEOUT_MS): Promise<boolean> {
-  if (!isValidStreamUrl(url)) return false;
+async function verifyStreamUrlOnce(
+  url: string,
+  timeoutMs: number,
+  externalSignal?: AbortSignal
+): Promise<'ok' | 'http_fail' | 'net_err'> {
+  if (!isValidStreamUrl(url)) return 'http_fail';
+  if (externalSignal?.aborted) return 'http_fail';
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), Math.max(500, timeoutMs));
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   try {
     const gvHeaders = getGoogleVideoHeaders(url);
     const reqHeaders: Record<string, string> = {
@@ -319,17 +379,131 @@ async function verifyStreamUrl(url: string, timeoutMs = VERIFY_TIMEOUT_MS): Prom
       headers: reqHeaders,
     });
     res.body?.cancel().catch(() => {});
-    return res.status === 200 || res.status === 206;
+    if (res.status !== 200 && res.status !== 206) {
+      return 'http_fail';
+    }
+    // Reject HTML/JSON/text block pages or captive portal responses
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (
+      ct &&
+      !ct.startsWith('audio/') &&
+      !ct.startsWith('video/') &&
+      !ct.includes('octet-stream')
+    ) {
+      return 'http_fail';
+    }
+    return 'ok';
   } catch {
-    return false;
+    return externalSignal?.aborted ? 'http_fail' : 'net_err';
   } finally {
     clearTimeout(timeout);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
+}
+
+async function verifyStreamUrl(
+  url: string,
+  timeoutMs = VERIFY_TIMEOUT_MS,
+  externalSignal?: AbortSignal
+): Promise<boolean> {
+  const startedAt = Date.now();
+  const first = await verifyStreamUrlOnce(url, timeoutMs, externalSignal);
+  if (first === 'ok') return true;
+  // On transient socket/TLS reset (VPN micro-drop), do 1 fast 150ms micro-retry if budget remains
+  if (first === 'net_err' && !externalSignal?.aborted) {
+    const remaining = timeoutMs - (Date.now() - startedAt) - 150;
+    if (remaining >= 700) {
+      await new Promise((r) => setTimeout(r, 150));
+      if (!externalSignal?.aborted) {
+        const second = await verifyStreamUrlOnce(url, remaining, externalSignal);
+        return second === 'ok';
+      }
+    }
+  }
+  return false;
+}
+
+async function pickFirstReachableFormat(
+  candidates: CandidateAudioFormat[],
+  stepDeadline: number,
+  signal?: AbortSignal
+): Promise<CandidateAudioFormat | null> {
+  if (candidates.length === 0 || signal?.aborted) return null;
+
+  // 1. Test top-priority format (itag 251 Opus) first (~40ms)
+  const primary = candidates[0];
+  const rem0 = stepDeadline - Date.now();
+  if (rem0 <= 300) return null;
+  if (await verifyStreamUrl(primary.url, Math.min(VERIFY_TIMEOUT_MS, rem0), signal)) {
+    return primary;
+  }
+
+  // 2. If primary failed (e.g. 403 on Opus), verify remaining formats (itag 140 M4A / 250) in parallel!
+  const rest = candidates.slice(1);
+  if (rest.length === 0 || signal?.aborted) return null;
+  const remRest = stepDeadline - Date.now();
+  if (remRest <= 300) return null;
+
+  const verifyBudget = Math.min(VERIFY_TIMEOUT_MS, remRest);
+  return await new Promise<CandidateAudioFormat | null>((resolvePick) => {
+    let settled = false;
+    let remaining = rest.length;
+    const parallelCtrl = new AbortController();
+    const onParentAbort = () => {
+      parallelCtrl.abort();
+      if (!settled) {
+        settled = true;
+        resolvePick(null);
+      }
+    };
+    if (signal) {
+      signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+    const finish = (fmt: CandidateAudioFormat | null) => {
+      if (settled) return;
+      settled = true;
+      parallelCtrl.abort();
+      if (signal) signal.removeEventListener('abort', onParentAbort);
+      resolvePick(fmt);
+    };
+
+    for (const fmt of rest) {
+      void verifyStreamUrl(fmt.url, verifyBudget, parallelCtrl.signal).then((ok) => {
+        remaining--;
+        if (ok && !settled && !signal?.aborted) {
+          finish(fmt);
+        } else if (remaining === 0) {
+          finish(null);
+        }
+      });
+    }
+  });
 }
 
 export interface ExtractionResponse {
   stream: ResolveResult | null;
   isBotChallenge: boolean;
+  isPlayabilityUnavailable: boolean;
+}
+
+function normalizeMatchText(raw: string): string {
+  return (raw || '')
+    .toLowerCase()
+    .replace(/\([^)]*(?:official|audio|video|lyric|lyrics|visualizer|hd|hq|4k|explicit|clean|topic|music video|mv)[^)]*\)/gi, ' ')
+    .replace(/\[[^\]]*(?:official|audio|video|lyric|lyrics|visualizer|hd|hq|4k|explicit|clean|topic|music video|mv)[^\]]*\]/gi, ' ')
+    .replace(/\b(?:feat\.?|ft\.?|featuring|prod\.?|official audio|official video|official music video|lyric video)\b.*$/gi, ' ')
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function tokenizeNormalized(normalized: string): string[] {
+  if (!normalized) return [];
+  const raw = normalized.split(' ').filter(Boolean);
+  const filtered = raw.filter((t) => t.length >= 2);
+  return filtered.length > 0 ? filtered : raw;
 }
 
 export function isStrictAlternativeMatch(
@@ -380,28 +554,141 @@ export function isStrictAlternativeMatch(
     return false;
   }
 
-  // 4. Strict duration check: |cand - orig| <= 12s (if original duration is known and > 10s)
+  // 4. Strict duration check: |cand - orig| <= 10s (if original duration is known and > 10s)
   if (originalDurationSec && originalDurationSec > 10 && candidate.durationSec > 0) {
     const diff = Math.abs(candidate.durationSec - originalDurationSec);
-    if (diff > 12) {
+    if (diff > 10) {
       return false;
     }
   }
 
-  // 5. Channel and artist priority
-  const isTopic = candArtistLower.endsWith(' - topic') || candArtistLower.endsWith(' topic');
-  const isVevo = candArtistLower.includes('vevo') || candTitleLower.includes('vevo');
-  const artistMatches = Boolean(
-    origArtistLower &&
-    (candArtistLower.includes(origArtistLower) || origArtistLower.includes(candArtistLower))
-  );
+  // 5. Mandatory Title Match: NEVER allow a different song to pass!
+  if (originalTitle && originalTitle.trim().length > 0) {
+    const normOrigTitle = normalizeMatchText(originalTitle);
+    const normCandTitle = normalizeMatchText(candidate.title || '');
+    if (!normOrigTitle || !normCandTitle) {
+      return false;
+    }
 
-  // If candidate is not a Topic channel, not Vevo, and doesn't match the artist name, reject
-  if (!isTopic && !isVevo && !artistMatches) {
-    return false;
+    const exactOrContained =
+      normCandTitle === normOrigTitle ||
+      (normOrigTitle.length >= 4 &&
+        (normCandTitle.includes(normOrigTitle) || normOrigTitle.includes(normCandTitle)) &&
+        Math.min(normCandTitle.length, normOrigTitle.length) /
+          Math.max(normCandTitle.length, normOrigTitle.length) >=
+          0.55);
+
+    if (!exactOrContained) {
+      const origTokens = tokenizeNormalized(normOrigTitle);
+      const candTokens = tokenizeNormalized(normCandTitle);
+      if (origTokens.length === 0 || candTokens.length === 0) {
+        return false;
+      }
+      const candSet = new Set(candTokens);
+      const origSet = new Set(origTokens);
+      const matchedOrig = origTokens.filter((t) => candSet.has(t)).length;
+      const matchedCand = candTokens.filter((t) => origSet.has(t)).length;
+      const origCoverage = matchedOrig / origTokens.length;
+      const candCoverage = matchedCand / candTokens.length;
+      if (origCoverage < 0.75 || candCoverage < 0.55) {
+        return false;
+      }
+    }
+  }
+
+  // 6. Mandatory Artist Match (Topic/VEVO alone is NOT sufficient if artist does not match!)
+  if (originalArtist && originalArtist.trim().length > 0) {
+    const normOrigArtist = normalizeMatchText(
+      origArtistLower.replace(/\s*-\s*topic$/i, '').replace(/\bvevo\b/gi, '')
+    );
+    const normCandArtist = normalizeMatchText(
+      candArtistLower.replace(/\s*-\s*topic$/i, '').replace(/\bvevo\b/gi, '')
+    );
+    const normCandTitle = normalizeMatchText(candidate.title || '');
+
+    if (normOrigArtist) {
+      const directArtistMatch =
+        Boolean(normCandArtist) &&
+        (normCandArtist.includes(normOrigArtist) ||
+          normOrigArtist.includes(normCandArtist) ||
+          normCandTitle.includes(normOrigArtist));
+
+      if (!directArtistMatch) {
+        const origArtistTokens = tokenizeNormalized(normOrigArtist);
+        const candArtistTokens = new Set([
+          ...tokenizeNormalized(normCandArtist),
+          ...tokenizeNormalized(normCandTitle),
+        ]);
+        const matched = origArtistTokens.filter((t) => candArtistTokens.has(t)).length;
+        if (origArtistTokens.length === 0 || matched / origArtistTokens.length < 0.6) {
+          return false;
+        }
+      }
+    }
   }
 
   return true;
+}
+
+interface CandidateAudioFormat {
+  url: string;
+  itag: number;
+  bitrate: number;
+  mimeType: string;
+  approxDurationMs: number;
+}
+
+function rankAudioFormatCandidates(candidates: CandidateAudioFormat[]): CandidateAudioFormat[] {
+  const priorityItags = [251, 140, 250, 249, 139];
+  const seenUrls = new Set<string>();
+  const unique: CandidateAudioFormat[] = [];
+  for (const c of candidates) {
+    const trimmed = c.url.trim();
+    if (!trimmed || seenUrls.has(trimmed)) continue;
+    seenUrls.add(trimmed);
+    unique.push({ ...c, url: trimmed });
+  }
+  unique.sort((a, b) => {
+    const pa = priorityItags.indexOf(a.itag);
+    const pb = priorityItags.indexOf(b.itag);
+    if (pa !== -1 && pb !== -1) return pa - pb;
+    if (pa !== -1) return -1;
+    if (pb !== -1) return 1;
+    return b.bitrate - a.bitrate;
+  });
+  return unique.slice(0, 3);
+}
+
+function collectInnertubeAudioCandidates(info: any): CandidateAudioFormat[] {
+  const candidates: CandidateAudioFormat[] = [];
+  const adaptive: any[] = info?.streaming_data?.adaptive_formats || [];
+  for (const f of adaptive) {
+    const mime = String(f?.mime_type || '');
+    if (mime.startsWith('audio/') && isValidStreamUrl(f?.url)) {
+      candidates.push({
+        url: f.url,
+        itag: Number(f.itag) || 0,
+        bitrate: Number(f.bitrate) || 0,
+        mimeType: mime,
+        approxDurationMs: Number(f.approx_duration_ms) || 0,
+      });
+    }
+  }
+  if (candidates.length === 0) {
+    try {
+      const chosen = info.chooseFormat({ type: 'audio', quality: 'best' });
+      if (chosen && isValidStreamUrl(chosen.url)) {
+        candidates.push({
+          url: chosen.url,
+          itag: Number(chosen.itag) || 0,
+          bitrate: Number(chosen.bitrate) || 0,
+          mimeType: String(chosen.mime_type || ''),
+          approxDurationMs: Number(chosen.approx_duration_ms) || 0,
+        });
+      }
+    } catch {}
+  }
+  return rankAudioFormatCandidates(candidates);
 }
 
 async function tryInnertubeClient(
@@ -410,16 +697,21 @@ async function tryInnertubeClient(
   vId: string,
   budgetMs: number,
   checkStatus: (status?: string, reason?: string) => void,
-  retryParseError = false
+  retryParseError = false,
+  signal?: AbortSignal
 ): Promise<ResolveResult | null> {
+  if (signal?.aborted) return null;
   const stepDeadline = Date.now() + budgetMs;
   try {
     const remainingForInfo = () => Math.max(500, stepDeadline - Date.now());
     const yt = await withTimeout(getClient(), remainingForInfo(), `${label} client timed out`);
+    if (signal?.aborted) return null;
+
     let info: any;
     try {
       info = await withTimeout(yt.getBasicInfo(vId), remainingForInfo(), `${label} getBasicInfo timed out`);
     } catch (parseErr: any) {
+      if (signal?.aborted) return null;
       if (
         retryParseError &&
         stepDeadline - Date.now() > 1500 &&
@@ -430,27 +722,31 @@ async function tryInnertubeClient(
         throw parseErr;
       }
     }
+    if (signal?.aborted) return null;
+
+    // Verify YouTube returned the exact requested videoId
+    const returnedId = info?.basic_info?.id || info?.video_details?.videoId;
+    if (returnedId && returnedId !== vId) {
+      console.warn(`[YTResolver] ${label} videoId mismatch: expected ${vId}, got ${returnedId}`);
+      return null;
+    }
 
     checkStatus(info.playability_status?.status, info.playability_status?.reason);
     if (!info.playability_status || info.playability_status.status === 'OK') {
-      const audioFormat = info.chooseFormat({ type: 'audio', quality: 'best' });
-      if (audioFormat && isValidStreamUrl(audioFormat.url)) {
-        const remainingVerify = stepDeadline - Date.now();
-        if (remainingVerify <= 300) return null;
-        const isReachable = await verifyStreamUrl(
-          audioFormat.url,
-          Math.min(VERIFY_TIMEOUT_MS, remainingVerify)
-        );
-        if (isReachable) {
-          const durSec =
-            Math.round(Number(audioFormat.approx_duration_ms || 0) / 1000) ||
-            Math.round(info.basic_info?.duration || 0);
-          return {
-            url: audioFormat.url.trim(),
-            format: audioFormat.mime_type?.includes('opus') ? 'opus' : 'm4a',
-            duration: durSec,
-          };
-        }
+      const candidates = collectInnertubeAudioCandidates(info);
+      const reachable = await pickFirstReachableFormat(candidates, stepDeadline, signal);
+      if (reachable && !signal?.aborted) {
+        const durSec =
+          Math.round(reachable.approxDurationMs / 1000) ||
+          Math.round(info.basic_info?.duration || 0);
+        return {
+          url: reachable.url,
+          format: reachable.mimeType.includes('opus') ? 'opus' : 'm4a',
+          duration: durSec,
+          resolvedVideoId: vId,
+          isAlternative: false,
+          clientUsed: label,
+        };
       }
     } else if (label === 'VisionOS') {
       console.warn(
@@ -458,161 +754,346 @@ async function tryInnertubeClient(
       );
     }
   } catch (err: any) {
-    console.warn(`[YTResolver] ${label} failed for ${vId}:`, err?.message || err);
+    if (!signal?.aborted) {
+      console.warn(`[YTResolver] ${label} failed for ${vId}:`, err?.message || err);
+    }
+  }
+  return null;
+}
+
+/**
+ * Stateless Direct IOS InnerTube player call — 0ms cold-start overhead,
+ * cookie-free, passes contentCheckOk/racyCheckOk for mature tracks.
+ */
+async function tryDirectIosClient(
+  vId: string,
+  budgetMs: number,
+  checkStatus: (status?: string, reason?: string) => void,
+  signal?: AbortSignal
+): Promise<ResolveResult | null> {
+  if (signal?.aborted || budgetMs <= 500) return null;
+  const stepDeadline = Date.now() + budgetMs;
+  try {
+    const endpoint = 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
+    const body = {
+      context: {
+        client: {
+          clientName: 'IOS',
+          clientVersion: '20.03.02',
+          deviceMake: 'Apple',
+          deviceModel: 'iPhone16,2',
+          osName: 'iPhone',
+          osVersion: '18.2.1.22C161',
+          hl: 'en',
+          gl: 'US',
+        },
+      },
+      videoId: vId,
+      contentCheckOk: true,
+      racyCheckOk: true,
+    };
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'User-Agent': 'com.google.ios.youtube/20.03.02 (iPhone16,2; U; CPU iOS 18_2 like Mac OS X;)',
+    };
+
+    const response = await timedElectronFetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (signal?.aborted || !response.ok) return null;
+
+    const data: any = await withTimeout(
+      response.json(),
+      Math.max(500, stepDeadline - Date.now()),
+      'Direct IOS json parse timed out'
+    );
+    if (signal?.aborted) return null;
+
+    const returnedId = data?.videoDetails?.videoId;
+    if (returnedId && returnedId !== vId) {
+      console.warn(`[YTResolver] Direct IOS videoId mismatch: expected ${vId}, got ${returnedId}`);
+      return null;
+    }
+
+    checkStatus(data?.playabilityStatus?.status, data?.playabilityStatus?.reason);
+    if (!data?.playabilityStatus || data.playabilityStatus.status === 'OK') {
+      const adaptiveFormats: any[] = data?.streamingData?.adaptiveFormats || [];
+      const candidates = rankAudioFormatCandidates(
+        adaptiveFormats
+          .filter((f) => f.mimeType && f.mimeType.startsWith('audio/') && isValidStreamUrl(f.url))
+          .map((f) => ({
+            url: f.url,
+            itag: Number(f.itag) || 0,
+            bitrate: Number(f.bitrate) || 0,
+            mimeType: String(f.mimeType || ''),
+            approxDurationMs: Number(f.approxDurationMs) || 0,
+          }))
+      );
+      const reachable = await pickFirstReachableFormat(candidates, stepDeadline, signal);
+      if (reachable && !signal?.aborted) {
+        const durSec =
+          Math.round(reachable.approxDurationMs / 1000) ||
+          Math.round(Number(data?.videoDetails?.lengthSeconds) || 0);
+        return {
+          url: reachable.url,
+          format: reachable.mimeType.includes('opus') ? 'opus' : 'm4a',
+          duration: durSec,
+          resolvedVideoId: vId,
+          isAlternative: false,
+          clientUsed: 'Direct IOS',
+        };
+      }
+    }
+  } catch (err: any) {
+    if (!signal?.aborted) {
+      console.warn(`[YTResolver] Direct IOS failed for ${vId}:`, err?.message || err);
+    }
   }
   return null;
 }
 
 export async function extractFromVideoId(
   vId: string,
-  deadlineMs?: number
+  deadlineMs?: number,
+  externalSignal?: AbortSignal
 ): Promise<ExtractionResponse> {
   const effectiveDeadline = deadlineMs ?? Date.now() + EXTRACT_BUDGET_MS;
   let isBotChallenge = false;
+  let isPlayabilityUnavailable = false;
+
+  if (externalSignal?.aborted) {
+    return { stream: null, isBotChallenge: false, isPlayabilityUnavailable: false };
+  }
 
   const checkStatus = (status?: string, reason?: string) => {
-    if (reason && /bot|sign in to confirm you'?re not a bot|unusual traffic|automated queries/i.test(reason)) {
+    const isBot = Boolean(
+      reason && /bot|sign in to confirm you'?re not a bot|unusual traffic|automated queries/i.test(reason)
+    );
+    if (isBot) {
       isBotChallenge = true;
+      return;
+    }
+    if (
+      status === 'UNPLAYABLE' ||
+      status === 'ERROR' ||
+      status === 'CONTENT_CHECK_REQUIRED' ||
+      status === 'AGE_CHECK_REQUIRED' ||
+      (status === 'LOGIN_REQUIRED' && !isBot)
+    ) {
+      isPlayabilityUnavailable = true;
     }
   };
 
-  const innertubeSteps: Array<{
+  type ExtractRunner = {
     label: string;
-    getClient: () => Promise<Innertube>;
-    retryParseError?: boolean;
-  }> = [
-    { label: 'VisionOS', getClient: getVisionClient, retryParseError: true },
-    { label: 'Android VR', getClient: getVrClient },
-    { label: 'iOS', getClient: getIosClient },
-    { label: 'TV', getClient: getTvClient },
-  ];
+    run: (budgetMs: number, signal: AbortSignal) => Promise<ResolveResult | null>;
+  };
 
-  // Promote the last working client on this network/VPN to index 0 for faster playback
-  if (lastWorkingClientLabel && Date.now() - lastWorkingClientAtMs < STICKY_CLIENT_TTL_MS) {
-    const idx = innertubeSteps.findIndex((s) => s.label === lastWorkingClientLabel);
+  // 4 empirically verified cookie-free direct-URL clients
+  // If VisionOS is still warming up on cold app boot, start with 0ms-init Direct IOS immediately!
+  const visionStep: ExtractRunner = {
+    label: 'VisionOS',
+    run: (budgetMs, sig) =>
+      tryInnertubeClient('VisionOS', getVisionClient, vId, budgetMs, checkStatus, true, sig),
+  };
+  const directIosStep: ExtractRunner = {
+    label: 'Direct IOS',
+    run: (budgetMs, sig) => tryDirectIosClient(vId, budgetMs, checkStatus, sig),
+  };
+  const vrStep: ExtractRunner = {
+    label: 'Android VR',
+    run: (budgetMs, sig) =>
+      tryInnertubeClient('Android VR', getVrClient, vId, budgetMs, checkStatus, false, sig),
+  };
+  const iosSessionStep: ExtractRunner = {
+    label: 'iOS',
+    run: (budgetMs, sig) =>
+      tryInnertubeClient('iOS', getIosClient, vId, budgetMs, checkStatus, false, sig),
+  };
+
+  const baseSteps: ExtractRunner[] = visionClientReady
+    ? [visionStep, directIosStep, vrStep, iosSessionStep]
+    : [directIosStep, visionStep, vrStep, iosSessionStep];
+
+  // Promote sticky last-working client (unless cooling down)
+  if (
+    lastWorkingClientLabel &&
+    Date.now() - lastWorkingClientAtMs < STICKY_CLIENT_TTL_MS &&
+    !isClientCoolingDown(lastWorkingClientLabel) &&
+    (lastWorkingClientLabel !== 'VisionOS' || visionClientReady)
+  ) {
+    const idx = baseSteps.findIndex((s) => s.label === lastWorkingClientLabel);
     if (idx > 0) {
-      const [promoted] = innertubeSteps.splice(idx, 1);
-      innertubeSteps.unshift(promoted);
+      const [promoted] = baseSteps.splice(idx, 1);
+      baseSteps.unshift(promoted);
     }
   }
 
-  for (const step of innertubeSteps) {
-    const remaining = effectiveDeadline - Date.now();
-    if (remaining <= 500) {
-      return { stream: null, isBotChallenge };
-    }
-    const stream = await tryInnertubeClient(
-      step.label,
-      step.getClient,
-      vId,
-      Math.min(EXTRACT_STEP_TIMEOUT_MS, remaining),
-      checkStatus,
-      Boolean(step.retryParseError)
-    );
-    if (stream) {
-      lastWorkingClientLabel = step.label;
-      lastWorkingClientAtMs = Date.now();
-      return { stream, isBotChallenge: false };
-    }
+  // Demote any clients currently in health cooldown to the back
+  const healthySteps = baseSteps.filter((s) => !isClientCoolingDown(s.label));
+  const cooledSteps = baseSteps.filter((s) => isClientCoolingDown(s.label));
+  const steps = [...healthySteps, ...cooledSteps];
+
+  // Hedged parallel execution:
+  // Wave 0 (t=0ms): primary/sticky client immediately
+  // Wave 1 (+700ms or immediate on Wave 0 fail): next 2 clients in parallel
+  // Wave 2 (+1800ms or immediate on Waves 0+1 fail): 4th backup client
+  const raceController = new AbortController();
+  const onExternalAbort = () => raceController.abort();
+  if (externalSignal) {
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
   }
 
-  // 5. ANDROID_MUSIC endpoint
-  const remainingMusic = effectiveDeadline - Date.now();
-  if (remainingMusic <= 500) {
-    return { stream: null, isBotChallenge };
-  }
+  return await new Promise<ExtractionResponse>((resolveRace) => {
+    let settled = false;
+    const launched = new Set<number>();
+    let pendingCount = 0;
+    let wave1Timer: ReturnType<typeof setTimeout> | null = null;
+    let wave2Timer: ReturnType<typeof setTimeout> | null = null;
+    let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
 
-  try {
-    const endpoint = 'https://music.youtube.com/youtubei/v1/player';
-    const body = {
-      context: {
-        client: {
-          clientName: 'ANDROID_MUSIC',
-          clientVersion: '7.27.52',
-          androidSdkVersion: 30,
-          hl: 'en',
-          gl: 'US',
-        },
-      },
-      videoId: vId,
-    };
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'User-Agent': 'com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 11; en_US) gzip',
-    };
-
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(Math.min(FETCH_TIMEOUT_MS, remainingMusic)),
-    });
-
-    if (response.ok) {
-      const data: any = await withTimeout(
-        response.json(),
-        Math.max(500, effectiveDeadline - Date.now()),
-        'ANDROID_MUSIC json parse timed out'
-      );
-      checkStatus(data?.playabilityStatus?.status, data?.playabilityStatus?.reason);
-      if (!data?.playabilityStatus || data.playabilityStatus.status === 'OK') {
-        const adaptiveFormats: any[] = data?.streamingData?.adaptiveFormats || [];
-        const audioFormats = adaptiveFormats.filter(
-          (f) => f.mimeType && f.mimeType.startsWith('audio/') && isValidStreamUrl(f.url)
-        );
-        if (audioFormats.length > 0) {
-          const chosen =
-            audioFormats.find((f) => f.itag === 251) ||
-            audioFormats.find((f) => f.itag === 140) ||
-            audioFormats[0];
-          const remainingVerify = effectiveDeadline - Date.now();
-          if (chosen && isValidStreamUrl(chosen.url) && remainingVerify > 300) {
-            const isReachable = await verifyStreamUrl(
-              chosen.url,
-              Math.min(VERIFY_TIMEOUT_MS, remainingVerify)
-            );
-            if (isReachable) {
-              const durSec = Math.round(Number(chosen.approxDurationMs) / 1000) || 0;
-              return {
-                stream: {
-                  url: chosen.url.trim(),
-                  format: chosen.mimeType?.includes('opus') ? 'opus' : 'm4a',
-                  duration: durSec,
-                },
-                isBotChallenge: false,
-              };
-            }
-          }
-        }
+    const cleanup = () => {
+      if (wave1Timer) {
+        clearTimeout(wave1Timer);
+        wave1Timer = null;
       }
-    }
-  } catch (err: any) {
-    console.warn(`[YTResolver] ANDROID_MUSIC failed for ${vId}:`, err?.message || err);
-  }
+      if (wave2Timer) {
+        clearTimeout(wave2Timer);
+        wave2Timer = null;
+      }
+      if (deadlineTimer) {
+        clearTimeout(deadlineTimer);
+        deadlineTimer = null;
+      }
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    };
 
-  return { stream: null, isBotChallenge };
+    const finish = (resp: ExtractionResponse) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      raceController.abort();
+      resolveRace(resp);
+    };
+
+    const maybeFinishExhausted = () => {
+      if (settled) return;
+      if (pendingCount === 0 && launched.size >= steps.length) {
+        finish({ stream: null, isBotChallenge, isPlayabilityUnavailable });
+      }
+    };
+
+    const launchIndices = (indices: number[]) => {
+      if (settled || raceController.signal.aborted) return;
+      const remaining = effectiveDeadline - Date.now();
+      if (remaining <= 400) {
+        maybeFinishExhausted();
+        return;
+      }
+      const stepBudget = Math.min(EXTRACT_STEP_TIMEOUT_MS, remaining);
+      for (const idx of indices) {
+        if (idx < 0 || idx >= steps.length || launched.has(idx)) continue;
+        launched.add(idx);
+        pendingCount++;
+        const step = steps[idx];
+        void step
+          .run(stepBudget, raceController.signal)
+          .then((stream) => {
+            pendingCount--;
+            if (settled) return;
+            if (stream && isValidStreamUrl(stream.url)) {
+              recordClientSuccess(step.label);
+              finish({ stream, isBotChallenge: false, isPlayabilityUnavailable: false });
+              return;
+            }
+            if (!raceController.signal.aborted) {
+              recordClientFailure(step.label);
+            }
+            // If Wave 0 failed early, kick Wave 1 immediately without waiting 700ms
+            if (idx === 0 && !launched.has(1)) {
+              if (wave1Timer) {
+                clearTimeout(wave1Timer);
+                wave1Timer = null;
+              }
+              launchIndices([1, 2]);
+            } else if (pendingCount === 0 && launched.size < steps.length) {
+              // If Waves 0+1 all failed early, kick Wave 2 immediately
+              if (wave2Timer) {
+                clearTimeout(wave2Timer);
+                wave2Timer = null;
+              }
+              launchIndices([3]);
+            } else {
+              maybeFinishExhausted();
+            }
+          })
+          .catch(() => {
+            pendingCount--;
+            if (!settled && !raceController.signal.aborted) {
+              recordClientFailure(step.label);
+            }
+            maybeFinishExhausted();
+          });
+      }
+    };
+
+    if (externalSignal) {
+      externalSignal.addEventListener(
+        'abort',
+        () => finish({ stream: null, isBotChallenge: false, isPlayabilityUnavailable: false }),
+        { once: true }
+      );
+    }
+
+    const totalRemaining = Math.max(500, effectiveDeadline - Date.now());
+    deadlineTimer = setTimeout(() => {
+      finish({ stream: null, isBotChallenge, isPlayabilityUnavailable });
+    }, totalRemaining);
+
+    launchIndices([0]);
+    wave1Timer = setTimeout(() => {
+      wave1Timer = null;
+      launchIndices([1, 2]);
+    }, HEDGE_WAVE1_DELAY_MS);
+    wave2Timer = setTimeout(() => {
+      wave2Timer = null;
+      launchIndices([3]);
+    }, HEDGE_WAVE2_DELAY_MS);
+  });
 }
 
 async function extractWithClientRecovery(
   vId: string,
-  forceRefresh = false,
-  deadlineMs?: number
+  _forceRefresh = false,
+  deadlineMs?: number,
+  signal?: AbortSignal
 ): Promise<ExtractionResponse> {
-  if (forceRefresh) {
-    resetClientPromisesOnly();
+  if (signal?.aborted) {
+    return { stream: null, isBotChallenge: false, isPlayabilityUnavailable: false };
   }
-  const res = await extractFromVideoId(vId, deadlineMs);
-  if (res.stream) {
-    consecutiveExtractFailures = 0;
+  // IMPORTANT: Do NOT reset warm Innertube clients on forceRefresh!
+  // forceRefresh only bypasses streamCache; keep warm sessions alive for ~150ms resolves.
+  const res = await extractFromVideoId(vId, deadlineMs, signal);
+  if (res.stream || signal?.aborted) {
+    if (res.stream) consecutiveExtractFailures = 0;
     return res;
   }
   consecutiveExtractFailures++;
-  const hasBudgetForRetry = !deadlineMs || deadlineMs - Date.now() > 4000;
-  if (consecutiveExtractFailures >= 2 && hasBudgetForRetry) {
+  const now = Date.now();
+  const hasBudgetForRetry = !deadlineMs || deadlineMs - now > 3500;
+  const canResetSessions = now - lastSessionResetAtMs >= SESSION_RESET_COOLDOWN_MS;
+  if (consecutiveExtractFailures >= 2 && hasBudgetForRetry && canResetSessions) {
     console.warn('[YTResolver] Multiple consecutive failures detected, refreshing YouTube client sessions...');
+    lastSessionResetAtMs = now;
     resetClientPromisesOnly();
+    clientHealth.clear();
     consecutiveExtractFailures = 0;
-    return await extractFromVideoId(vId, deadlineMs);
+    return await extractFromVideoId(vId, deadlineMs, signal);
   }
   return res;
 }
@@ -624,8 +1105,13 @@ export async function resolve(
   userCookie?: string,
   excludeIds: string[] = [],
   originalDurationSec?: number,
-  forceRefresh = false
+  forceRefresh = false,
+  signal?: AbortSignal
 ): Promise<ResolveResult> {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+
   const resolveDeadline = Date.now() + RESOLVE_BUDGET_MS;
 
   if (forceRefresh && videoId) {
@@ -641,9 +1127,9 @@ export async function resolve(
     try {
       const q = `${title || ''} ${artist || ''}`.trim() || videoId;
       const remaining = resolveDeadline - Date.now();
-      if (remaining > 1000) {
+      if (remaining > 1000 && !signal?.aborted) {
         const hits = await withTimeout(
-          search(q),
+          search(q, signal),
           Math.min(FETCH_TIMEOUT_MS, remaining),
           'VideoId lookup search timed out'
         );
@@ -652,24 +1138,32 @@ export async function resolve(
         }
       }
     } catch (err) {
+      if (signal?.aborted) throw createAbortError();
       console.warn('[YTResolver] VideoId lookup failed:', err);
     }
   }
 
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+
   const now = Date.now();
   const excludedSet = new Set<string>(excludeIds || []);
-  let hadBotChallenge = false;
+  const wasExplicitlyExcluded = Boolean(actualVideoId && excludedSet.has(actualVideoId));
 
   // 0. Check in-memory LRU stream cache (skip if forceRefresh requested)
   if (actualVideoId && forceRefresh) {
     invalidateStreamCache(actualVideoId);
-  } else if (actualVideoId && !excludedSet.has(actualVideoId)) {
+  } else if (actualVideoId && !wasExplicitlyExcluded) {
     const cached = streamCache.get(actualVideoId);
     if (cached && cached.expiresAt > now && isValidStreamUrl(cached.url)) {
       return {
         url: cached.url,
         format: cached.format,
         duration: cached.duration,
+        resolvedVideoId: cached.resolvedVideoId || actualVideoId,
+        isAlternative: false,
+        clientUsed: cached.clientUsed,
       };
     }
     if (cached) {
@@ -677,79 +1171,137 @@ export async function resolve(
     }
   }
 
-  // 1. Try primary video ID
-  if (actualVideoId && !excludedSet.has(actualVideoId) && resolveDeadline - Date.now() > 1000) {
-    const primaryRes = await extractWithClientRecovery(actualVideoId, forceRefresh, resolveDeadline);
-    if (primaryRes.stream && isValidStreamUrl(primaryRes.stream.url)) {
-      cacheResolvedStream(actualVideoId, primaryRes.stream);
-      return primaryRes.stream;
+  // Coalesce identical non-forceRefresh primary resolves (e.g. prefetch + immediate user click)
+  if (actualVideoId && !forceRefresh && !wasExplicitlyExcluded && !signal) {
+    const existing = inFlightPrimaryResolves.get(actualVideoId);
+    if (existing) {
+      return existing;
     }
-    if (primaryRes.isBotChallenge) {
-      hadBotChallenge = true;
-    }
-    excludedSet.add(actualVideoId);
   }
 
-  // 2. If primary video is unavailable/geo-blocked, search YouTube for alternative uploads of this song
-  const remainingBeforeAlt = resolveDeadline - Date.now();
-  if (remainingBeforeAlt > 2000) {
-    const query = `${title || ''} ${artist || ''}`.trim() || videoId;
-    console.warn(
-      `[YTResolver] Primary video "${actualVideoId}" is unavailable or restricted (botChallenge=${hadBotChallenge}). Searching YouTube for alternative official uploads of "${query}"...`
-    );
+  const runResolve = async (): Promise<ResolveResult> => {
+    let hadBotChallenge = false;
+    let primaryPlayabilityUnavailable = false;
 
-    try {
-      const hits = await withTimeout(
-        search(query),
-        Math.min(FETCH_TIMEOUT_MS, remainingBeforeAlt),
-        'Alternative YouTube search timed out'
+    // 1. Try primary video ID
+    if (actualVideoId && !excludedSet.has(actualVideoId) && resolveDeadline - Date.now() > 1000) {
+      const primaryRes = await extractWithClientRecovery(
+        actualVideoId,
+        forceRefresh,
+        resolveDeadline,
+        signal
       );
-      let altAttempts = 0;
-      for (const cand of hits) {
-        if (altAttempts >= MAX_ALT_EXTRACTIONS) break;
-        if (resolveDeadline - Date.now() <= 1000) break;
-        if (!cand.sourceId || excludedSet.has(cand.sourceId)) continue;
-        excludedSet.add(cand.sourceId);
-
-        // Strict anti-cover, anti-remix, anti-karaoke filter!
-        if (!isStrictAlternativeMatch(cand, title, artist, originalDurationSec)) {
-          console.log(`[YTResolver] Rejecting alternative "${cand.title}" by "${cand.artist}" (failed strict filter)`);
-          continue;
-        }
-
-        altAttempts++;
-        const altRes = await extractWithClientRecovery(cand.sourceId, false, resolveDeadline);
-        if (altRes.stream && isValidStreamUrl(altRes.stream.url)) {
-          console.log(
-            `[YTResolver] Found working alternative YouTube stream: ${cand.sourceId} ("${cand.title}" by ${cand.artist})`
-          );
-          if (actualVideoId) {
-            cacheResolvedStream(actualVideoId, altRes.stream);
-          }
-          return altRes.stream;
-        }
-        if (altRes.isBotChallenge) {
-          hadBotChallenge = true;
-        }
+      if (signal?.aborted) {
+        throw createAbortError();
       }
-    } catch (searchErr) {
-      console.warn('[YTResolver] YouTube alternative search failed:', searchErr);
+      if (primaryRes.stream && isValidStreamUrl(primaryRes.stream.url)) {
+        cacheResolvedStream(actualVideoId, primaryRes.stream);
+        return primaryRes.stream;
+      }
+      if (primaryRes.isBotChallenge) {
+        hadBotChallenge = true;
+      }
+      if (primaryRes.isPlayabilityUnavailable) {
+        primaryPlayabilityUnavailable = true;
+      }
+      excludedSet.add(actualVideoId);
     }
+
+    // 2. ONLY search YouTube for alternative official uploads if the video itself was explicitly
+    //    reported unavailable/geo-blocked/deleted (or caller explicitly excluded it) — NEVER on
+    //    a transient VPN timeout, so we never substitute a different song by mistake!
+    const shouldTryAlternative =
+      !signal?.aborted && (primaryPlayabilityUnavailable || wasExplicitlyExcluded);
+    const remainingBeforeAlt = resolveDeadline - Date.now();
+    if (shouldTryAlternative && remainingBeforeAlt > 2000 && title) {
+      const query = `${title || ''} ${artist || ''}`.trim() || videoId;
+      console.warn(
+        `[YTResolver] Primary video "${actualVideoId}" unavailable/restricted (playabilityUnavailable=${primaryPlayabilityUnavailable}, botChallenge=${hadBotChallenge}). Searching strictly verified alternative for "${query}"...`
+      );
+
+      try {
+        const hits = await withTimeout(
+          search(query, signal),
+          Math.min(FETCH_TIMEOUT_MS, remainingBeforeAlt),
+          'Alternative YouTube search timed out'
+        );
+        let altAttempts = 0;
+        for (const cand of hits) {
+          if (signal?.aborted) throw createAbortError();
+          if (altAttempts >= MAX_ALT_EXTRACTIONS) break;
+          if (resolveDeadline - Date.now() <= 1000) break;
+          if (!cand.sourceId || excludedSet.has(cand.sourceId)) continue;
+          excludedSet.add(cand.sourceId);
+
+          // Strict title + artist + duration + anti-cover/remix filter!
+          if (!isStrictAlternativeMatch(cand, title, artist, originalDurationSec)) {
+            console.log(
+              `[YTResolver] Rejecting alternative "${cand.title}" by "${cand.artist}" (failed strict title/artist/duration filter)`
+            );
+            continue;
+          }
+
+          altAttempts++;
+          const altRes = await extractWithClientRecovery(
+            cand.sourceId,
+            false,
+            resolveDeadline,
+            signal
+          );
+          if (signal?.aborted) throw createAbortError();
+          if (altRes.stream && isValidStreamUrl(altRes.stream.url)) {
+            console.log(
+              `[YTResolver] Found strictly verified alternative YouTube stream: ${cand.sourceId} ("${cand.title}" by ${cand.artist})`
+            );
+            return {
+              ...altRes.stream,
+              resolvedVideoId: cand.sourceId,
+              isAlternative: true,
+            };
+          }
+          if (altRes.isBotChallenge) {
+            hadBotChallenge = true;
+          }
+        }
+      } catch (searchErr: any) {
+        if (signal?.aborted || searchErr?.name === 'AbortError') {
+          throw createAbortError();
+        }
+        console.warn('[YTResolver] YouTube alternative search failed:', searchErr);
+      }
+    }
+
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
+
+    if (hadBotChallenge) {
+      const botErr = new Error("YOUTUBE_BOT_CHALLENGE: Sign in to confirm you're not a bot");
+      (botErr as any).code = 'YOUTUBE_BOT_CHALLENGE';
+      throw botErr;
+    }
+
+    const err = new Error(`Could not resolve playable audio stream for video: ${videoId}`);
+    if (primaryPlayabilityUnavailable) {
+      (err as any).code = 'YOUTUBE_PLAYABILITY_UNAVAILABLE';
+    }
+    throw err;
+  };
+
+  if (actualVideoId && !forceRefresh && !wasExplicitlyExcluded && !signal) {
+    const p = runResolve().finally(() => {
+      if (inFlightPrimaryResolves.get(actualVideoId) === p) {
+        inFlightPrimaryResolves.delete(actualVideoId);
+      }
+    });
+    inFlightPrimaryResolves.set(actualVideoId, p);
+    return p;
   }
 
-  // Note: Cross-source SoundCloud fallback during normal playback is removed
-  // to guarantee no mismatched covers/bootlegs are played.
-
-  if (hadBotChallenge) {
-    const botErr = new Error("YOUTUBE_BOT_CHALLENGE: Sign in to confirm you're not a bot");
-    (botErr as any).code = 'YOUTUBE_BOT_CHALLENGE';
-    throw botErr;
-  }
-
-  throw new Error(`Could not resolve playable audio stream for video: ${videoId}`);
+  return runResolve();
 }
 
-export async function search(query: string): Promise<YTSearchResult[]> {
+export async function search(query: string, signal?: AbortSignal): Promise<YTSearchResult[]> {
   const endpoint = 'https://music.youtube.com/youtubei/v1/search';
   const body = {
     context: {
@@ -763,9 +1315,9 @@ export async function search(query: string): Promise<YTSearchResult[]> {
     query,
   };
 
-  const response = await fetch(endpoint, {
+  const response = await timedElectronFetch(endpoint, {
     method: 'POST',
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    signal,
     headers: {
       'Content-Type': 'application/json',
       'User-Agent':
@@ -932,9 +1484,8 @@ export async function getArtistDetails(artistName: string): Promise<ArtistDetail
       query: cleanName,
     };
 
-    const sRes = await fetch(endpoint, {
+    const sRes = await timedElectronFetch(endpoint, {
       method: 'POST',
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       headers: {
         'Content-Type': 'application/json',
         'User-Agent':
@@ -1008,9 +1559,8 @@ export async function getArtistDetails(artistName: string): Promise<ArtistDetail
 
     // 2. Browse official channel if browseId found
     if (browseId) {
-      const bRes = await fetch('https://music.youtube.com/youtubei/v1/browse', {
+      const bRes = await timedElectronFetch('https://music.youtube.com/youtubei/v1/browse', {
         method: 'POST',
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         headers: {
           'Content-Type': 'application/json',
           'User-Agent':
@@ -1167,5 +1717,6 @@ export default {
   formatDuration,
   resetClients,
   invalidateStreamCache,
+  invalidateAllStreams,
   getGoogleVideoHeaders,
 };

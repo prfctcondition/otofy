@@ -745,15 +745,70 @@ function setIpcCache<T>(key: string, data: T): void {
   IPC_CACHE.set(key, data);
 }
 
+let activePlaybackResolveController: AbortController | null = null;
+
 ipcMain.handle(
   'music:resolve-stream',
   async (
     _event,
-    { trackId, source, title, artist, excludeIds, durationSec, forceRefresh }: { trackId: string; source: string; title?: string; artist?: string; excludeIds?: string[]; durationSec?: number; forceRefresh?: boolean }
+    {
+      trackId,
+      source,
+      title,
+      artist,
+      excludeIds,
+      durationSec,
+      forceRefresh,
+      isPrefetch,
+    }: {
+      trackId: string;
+      source: string;
+      title?: string;
+      artist?: string;
+      excludeIds?: string[];
+      durationSec?: number;
+      forceRefresh?: boolean;
+      isPrefetch?: boolean;
+    }
   ) => {
     const normalizedSource = source?.toUpperCase();
     if (normalizedSource === 'YT' || source?.toLowerCase() === 'youtube') {
-      return await ytResolver.resolve(trackId, title, artist, undefined, excludeIds, durationSec, Boolean(forceRefresh));
+      if (isPrefetch) {
+        return await ytResolver.resolve(
+          trackId,
+          title,
+          artist,
+          undefined,
+          excludeIds,
+          durationSec,
+          Boolean(forceRefresh)
+        );
+      }
+
+      // Cancel any superseded active playback resolve so rapid skips never saturate the VPN
+      if (activePlaybackResolveController) {
+        try {
+          activePlaybackResolveController.abort();
+        } catch {}
+      }
+      const controller = new AbortController();
+      activePlaybackResolveController = controller;
+      try {
+        return await ytResolver.resolve(
+          trackId,
+          title,
+          artist,
+          undefined,
+          excludeIds,
+          durationSec,
+          Boolean(forceRefresh),
+          controller.signal
+        );
+      } finally {
+        if (activePlaybackResolveController === controller) {
+          activePlaybackResolveController = null;
+        }
+      }
     }
     if (normalizedSource === 'SC' || source?.toLowerCase() === 'soundcloud') {
       return await scResolver.resolve(trackId, false, Boolean(forceRefresh), {
@@ -2083,6 +2138,24 @@ app.whenReady().then(() => {
       callback({ responseHeaders: details.responseHeaders });
     }
   });
+
+  // Self-heal stale IP-bound YouTube CDN URLs if user switches/reconnects VPN mid-session
+  let lastGv403FlushAt = 0;
+  session.defaultSession.webRequest.onCompleted(
+    { urls: ['*://*.googlevideo.com/*'] },
+    (details) => {
+      if (details.statusCode === 403 || details.statusCode === 410) {
+        const now = Date.now();
+        if (now - lastGv403FlushAt >= 5000) {
+          lastGv403FlushAt = now;
+          ytResolver.invalidateAllStreams();
+          console.warn(
+            `[Main] Detected googlevideo HTTP ${details.statusCode} — cleared stale IP-bound stream cache`
+          );
+        }
+      }
+    }
+  );
 
   // Handle local file streaming for downloaded audio via atom:// protocol with RFC 7233 Range support
   protocol.handle('atom', async (request) => {

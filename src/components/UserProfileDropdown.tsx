@@ -10,6 +10,7 @@ interface UserProfileDropdownProps {
   onOpenEqualizer?: () => void;
   userName: string;
   userAvatar: string | null;
+  userSubtitle?: string;
 }
 
 export const UserProfileDropdown: React.FC<UserProfileDropdownProps> = ({
@@ -19,6 +20,7 @@ export const UserProfileDropdown: React.FC<UserProfileDropdownProps> = ({
   onOpenEqualizer,
   userName,
   userAvatar,
+  userSubtitle,
 }) => {
   const { t } = useTranslation();
   const menuRef = useRef<HTMLDivElement>(null);
@@ -90,7 +92,7 @@ export const UserProfileDropdown: React.FC<UserProfileDropdownProps> = ({
           <div className="flex items-center gap-1 mt-0.5">
             <ShieldCheck size={11} className="text-[#142347] dark:text-white shrink-0" />
             <span className="text-[10px] text-[#64748B] dark:text-white/60 font-medium truncate">
-              {t.profile.otofyDesktop}
+              {userSubtitle || t.profile.otofyDesktop}
             </span>
           </div>
         </div>

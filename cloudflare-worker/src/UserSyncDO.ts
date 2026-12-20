@@ -34,6 +34,20 @@ export class UserSyncDO extends DurableObject {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  async saveAvatar(bytes: Uint8Array): Promise<void> {
+    await this.ctx.storage.put('avatar_webp', bytes);
+  }
+
+  async getAvatar(): Promise<Uint8Array | null> {
+    const stored = await this.ctx.storage.get<Uint8Array | ArrayBuffer>('avatar_webp');
+    if (!stored) return null;
+    return stored instanceof Uint8Array ? stored : new Uint8Array(stored);
+  }
+
+  async deleteAvatar(): Promise<void> {
+    await this.ctx.storage.delete('avatar_webp');
+  }
+
   async notifyRevision(rev: number, senderDeviceId?: string): Promise<void> {
     const payload = JSON.stringify({
       type: 'sync:updated',

@@ -14,6 +14,7 @@ export interface ListenTogetherMember {
   name: string;
   computerName?: string;
   avatar?: string;
+  badge?: 'creator';
   device: 'desktop' | 'mobile';
 }
 
@@ -22,6 +23,7 @@ export interface ListenTogetherJoinRequest {
   name: string;
   computerName: string;
   avatar?: string;
+  badge?: 'creator';
   device: 'desktop' | 'mobile';
   receivedAtMs: number;
 }
@@ -125,6 +127,9 @@ class ListenTogetherService {
   private members: ListenTogetherMember[] = [];
   private joinRequests: ListenTogetherJoinRequest[] = [];
   private localComputerName: string = 'Desktop';
+  private localDisplayName: string = '';
+  private localAvatar: string | undefined = undefined;
+  private localBadge: 'creator' | undefined = undefined;
   private computerNamePromise: Promise<string> | null = null;
   private onEventCallback: ((event: 'pending_approval' | 'rejected' | 'kicked' | 'session_ended' | 'host_offline') => void) | null = null;
 
@@ -330,8 +335,11 @@ class ListenTogetherService {
     });
   }
 
-  public ensureHosting(displayName: string, avatar?: string): void {
+  public ensureHosting(displayName: string, avatar?: string, badge?: 'creator'): void {
     if (this.role === 'guest') return;
+    this.localDisplayName = displayName?.trim() || '';
+    this.localAvatar = avatar;
+    this.localBadge = badge;
     if (
       this.role === 'host' &&
       this.ws &&
@@ -341,11 +349,11 @@ class ListenTogetherService {
     }
     this.role = 'host';
     this.activeRoomToken = this.sessionToken;
-    this.hostName = displayName || 'Host';
-    this.connectSocket(this.sessionToken, 'host', this.hostName, avatar);
+    this.hostName = this.localDisplayName || this.localComputerName || 'Host';
+    this.connectSocket(this.sessionToken, 'host', this.localDisplayName, avatar, badge);
   }
 
-  public joinRoom(roomToken: string, displayName: string, avatar?: string): void {
+  public joinRoom(roomToken: string, displayName: string, avatar?: string, badge?: 'creator'): void {
     const cleaned = roomToken.trim();
     if (!/^[a-zA-Z0-9_-]{6,32}$/.test(cleaned)) return;
     if (cleaned === this.sessionToken && this.role === 'host') return;
@@ -357,8 +365,41 @@ class ListenTogetherService {
     this.bestPingRttMs = null;
     this.guestStreamStatus = 'idle';
     this.guestRetryAttempt = 0;
-    this.connectSocket(cleaned, 'guest', displayName || 'Listener', avatar);
+    this.localDisplayName = displayName?.trim() || '';
+    this.localAvatar = avatar;
+    this.localBadge = badge;
+    this.connectSocket(cleaned, 'guest', this.localDisplayName, avatar, badge);
     this.emit();
+  }
+
+  public updateLocalProfile(
+    displayName?: string | null,
+    avatar?: string | null,
+    badge?: 'creator' | null
+  ): void {
+    if (displayName !== undefined) {
+      this.localDisplayName = displayName?.trim() || '';
+    }
+    if (avatar !== undefined) {
+      this.localAvatar = avatar || undefined;
+    }
+    if (badge !== undefined) {
+      this.localBadge = badge || undefined;
+    }
+
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.role !== 'idle') {
+      const effectiveName = this.localDisplayName || this.localComputerName || (this.role === 'host' ? 'Host' : 'Listener');
+      try {
+        this.ws.send(
+          JSON.stringify({
+            type: 'room:profile_update',
+            name: effectiveName,
+            avatar: this.localAvatar ?? null,
+            badge: this.localBadge ?? null,
+          })
+        );
+      } catch {}
+    }
   }
 
   public leaveRoom(): void {
@@ -629,11 +670,22 @@ class ListenTogetherService {
     } catch {}
   }
 
-  private connectSocket(roomToken: string, role: 'host' | 'guest', name: string, avatar?: string): void {
+  private connectSocket(
+    roomToken: string,
+    role: 'host' | 'guest',
+    name: string,
+    avatar?: string,
+    badge?: 'creator'
+  ): void {
     this.disconnectInternal();
     void this.resolveComputerName().then((computerName) => {
       if (this.role !== role || this.activeRoomToken !== roomToken) return;
-      this.openSocketWithComputerName(roomToken, role, name, computerName, avatar);
+      const effectiveName = name.trim() || computerName || (role === 'host' ? 'Host' : 'Listener');
+      const effectiveComputerName = name.trim() ? name.trim() : computerName;
+      if (role === 'host') {
+        this.hostName = effectiveName;
+      }
+      this.openSocketWithComputerName(roomToken, role, effectiveName, effectiveComputerName, avatar, badge);
     });
   }
 
@@ -642,7 +694,8 @@ class ListenTogetherService {
     role: 'host' | 'guest',
     name: string,
     computerName: string,
-    avatar?: string
+    avatar?: string,
+    badge?: 'creator'
   ): void {
     const wsBase = OTOFY_CLOUD_URL.replace(/^http/, 'ws');
     const params = new URLSearchParams({
@@ -654,6 +707,9 @@ class ListenTogetherService {
     });
     if (avatar && (avatar.startsWith('http://') || avatar.startsWith('https://'))) {
       params.set('avatar', avatar);
+    }
+    if (badge === 'creator') {
+      params.set('badge', 'creator');
     }
     const url = `${wsBase}/v1/room/${encodeURIComponent(roomToken)}/ws?${params.toString()}`;
 
@@ -676,7 +732,13 @@ class ListenTogetherService {
                 this.reconnectTimer = null;
               }
               this.reconnectAttempt = 0;
-              this.connectSocket(this.activeRoomToken, this.role, this.hostName);
+              this.connectSocket(
+                this.activeRoomToken,
+                this.role,
+                this.localDisplayName,
+                this.localAvatar,
+                this.localBadge
+              );
             }
             if (this.role === 'guest' && (this.guestStreamStatus === 'retrying' || this.guestStreamStatus === 'error')) {
               this.guestRetryHandler?.();
@@ -781,7 +843,13 @@ class ListenTogetherService {
           this.reconnectAttempt++;
           this.reconnectTimer = setTimeout(() => {
             if (this.role !== 'idle' && this.activeRoomToken === roomToken) {
-              this.connectSocket(roomToken, role, name, avatar);
+              this.connectSocket(
+                roomToken,
+                role,
+                this.localDisplayName || name,
+                this.localAvatar ?? avatar,
+                this.localBadge ?? badge
+              );
             }
           }, delayMs);
         }
@@ -866,6 +934,7 @@ class ListenTogetherService {
               name: typeof msg.name === 'string' ? msg.name : 'Listener',
               computerName: typeof msg.computerName === 'string' ? msg.computerName : (typeof msg.name === 'string' ? msg.name : 'Desktop'),
               avatar: typeof msg.avatar === 'string' ? msg.avatar : undefined,
+              badge: msg.badge === 'creator' ? 'creator' : undefined,
               device: msg.device === 'mobile' ? 'mobile' : 'desktop',
               receivedAtMs: Date.now(),
             },

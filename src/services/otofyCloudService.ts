@@ -277,6 +277,41 @@ export async function cloudFetchMe(accessToken: string): Promise<CloudUserProfil
   };
 }
 
+export async function cloudUploadAvatar(
+  accessToken: string,
+  webpBlob: Blob
+): Promise<{ avatarUrl: string; bytes: number }> {
+  const res = await fetch(`${OTOFY_CLOUD_URL}/v1/profile/avatar`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'image/webp',
+    },
+    body: webpBlob,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.avatarUrl) {
+    throw new Error(data?.error || 'Failed to upload avatar');
+  }
+  return {
+    avatarUrl: data.avatarUrl,
+    bytes: Number(data.bytes) || webpBlob.size,
+  };
+}
+
+export async function cloudDeleteAvatar(accessToken: string): Promise<void> {
+  const res = await fetch(`${OTOFY_CLOUD_URL}/v1/profile/avatar`, {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data?.error || 'Failed to remove avatar');
+  }
+}
+
 export async function enqueueSyncOp(op: CloudSyncOp): Promise<void> {
   try {
     await db.syncOutbox.add({ op, createdAt: Date.now() });

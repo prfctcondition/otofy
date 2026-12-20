@@ -11,6 +11,7 @@ interface Deck {
   hlsCleanup: (() => void) | null;
   isUnloading: boolean;
   unloadToken: number;
+  trackKey: string | null;
   onFatalAbort: ((err: Error) => void) | null;
 }
 
@@ -121,6 +122,7 @@ export class AudioEngine {
   private activeCrossfadeToken = 0;
   private isCrossfadePreparing = false;
   private isLoadingTrack = false;
+  private activeLoadToken = 0;
   private abortActiveCrossfadePrep: ((reason?: string) => void) | null = null;
   private idleSuspendTimer: ReturnType<typeof setTimeout> | null = null;
   private wantsPlaying = false;
@@ -142,6 +144,7 @@ export class AudioEngine {
       hlsCleanup: null,
       isUnloading: false,
       unloadToken: 0,
+      trackKey: null,
       onFatalAbort: null,
     };
     this.deckB = {
@@ -153,6 +156,7 @@ export class AudioEngine {
       hlsCleanup: null,
       isUnloading: false,
       unloadToken: 0,
+      trackKey: null,
       onFatalAbort: null,
     };
 
@@ -296,9 +300,10 @@ export class AudioEngine {
     return false;
   }
 
-  private attachTrackToDeck(deck: Deck, url: string): void {
+  private attachTrackToDeck(deck: Deck, url: string, trackKey?: string): void {
     ++deck.unloadToken;
     deck.isUnloading = true;
+    deck.trackKey = null;
     this.destroyHlsInstance(deck);
     try {
       deck.audio.pause();
@@ -308,6 +313,7 @@ export class AudioEngine {
       deck.audio.load();
     }
     deck.isUnloading = false;
+    deck.trackKey = trackKey || null;
 
     if (this.isHlsUrl(url) && Hls.isSupported()) {
       const hls = new Hls({
@@ -393,6 +399,7 @@ export class AudioEngine {
   private stopAndUnloadDeck(deck: Deck): void {
     const token = ++deck.unloadToken;
     deck.isUnloading = true;
+    deck.trackKey = null;
     deck.onFatalAbort = null;
     if (deck === (this.activeDeckId === 'A' ? this.deckA : this.deckB)) {
       this.clearPendingSeek();
@@ -577,12 +584,18 @@ export class AudioEngine {
     this.isInitialized = true;
   }
 
-  async loadTrack(url: string): Promise<void> {
+  async loadTrack(url: string, trackKey?: string): Promise<void> {
+    const loadToken = ++this.activeLoadToken;
     this.isLoadingTrack = true;
     try {
       this.cancelIdleSuspend();
       this.clearCrossfadeTimer();
       const ctx = await this.ensureAudioContextResumed();
+      if (loadToken !== this.activeLoadToken) {
+        const abortErr = new Error('loadTrack superseded by a newer track');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
 
       const active = this.activeDeckId === 'A' ? this.deckA : this.deckB;
       const inactive = this.activeDeckId === 'A' ? this.deckB : this.deckA;
@@ -603,9 +616,11 @@ export class AudioEngine {
       } catch {}
 
       // Attach to active deck (whether HLS SoundCloud or direct YouTube/local)
-      this.attachTrackToDeck(active, url);
+      this.attachTrackToDeck(active, url, trackKey);
     } finally {
-      this.isLoadingTrack = false;
+      if (loadToken === this.activeLoadToken) {
+        this.isLoadingTrack = false;
+      }
     }
   }
 
@@ -722,11 +737,46 @@ export class AudioEngine {
     return Boolean(el && (el.currentSrc || el.src) && !el.error);
   }
 
+  get activeTrackKey(): string | null {
+    const active = this.activeDeckId === 'A' ? this.deckA : this.deckB;
+    return active.trackKey;
+  }
+
+  get activeStreamUrl(): string {
+    const el = this.activeAudioElement;
+    return el?.currentSrc || el?.src || '';
+  }
+
+  isAudioForTrack(el: EventTarget | null, trackKey: string): boolean {
+    if (!trackKey) return false;
+    const active = this.activeDeckId === 'A' ? this.deckA : this.deckB;
+    if (el !== active.audio) return false;
+    if (active.isUnloading || !this.hasActiveSource) return false;
+    return active.trackKey === trackKey;
+  }
+
   clearPendingSeek(): void {
     if (this.pendingSeekCleanup) {
       this.pendingSeekCleanup();
       this.pendingSeekCleanup = null;
     }
+  }
+
+  /**
+   * Immediately stops and unloads the active deck (clearing src, HLS instance,
+   * and any pending seeks) so late events from a previous/heavy stream can never
+   * overwrite the newly selected track's duration or continue playing.
+   */
+  stopAndClearActiveTrack(): void {
+    this.activeLoadToken++;
+    this.isLoadingTrack = false;
+    this.wantsPlaying = false;
+    this.clearPendingSeek();
+    this.clearCrossfadeTimer();
+    const active = this.activeDeckId === 'A' ? this.deckA : this.deckB;
+    const inactive = this.activeDeckId === 'A' ? this.deckB : this.deckA;
+    this.stopAndUnloadDeck(active);
+    this.stopAndUnloadDeck(inactive);
   }
 
   seek(time: number): void {
@@ -836,7 +886,8 @@ export class AudioEngine {
     incoming: Deck,
     url: string,
     token: number,
-    timeoutMs: number = 10000
+    timeoutMs: number = 10000,
+    trackKey?: string
   ): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -897,7 +948,7 @@ export class AudioEngine {
         fail(new Error(`Crossfade incoming deck timed out after ${timeoutMs}ms`));
       }, timeoutMs);
 
-      this.attachTrackToDeck(incoming, url);
+      this.attachTrackToDeck(incoming, url, trackKey);
       if (incoming.audio.readyState >= 1) {
         try {
           incoming.audio.currentTime = 0;
@@ -924,7 +975,8 @@ export class AudioEngine {
    * Dual Deck Crossfade Transition:
    * Smoothly crossfades from current active deck to the incoming deck over durationSec.
    */
-  async crossfadeTo(nextTrackUrl: string, durationSec: number): Promise<void> {
+  async crossfadeTo(nextTrackUrl: string, durationSec: number, trackKey?: string): Promise<void> {
+    this.activeLoadToken++;
     this.wantsPlaying = true;
     this.cancelIdleSuspend();
     this.clearCrossfadeTimer();
@@ -949,7 +1001,7 @@ export class AudioEngine {
       }
 
       // 2. Attach track and await play() with error listener and 10s timeout guard
-      await this.prepareAndStartIncomingDeck(incoming, nextTrackUrl, token, 10000);
+      await this.prepareAndStartIncomingDeck(incoming, nextTrackUrl, token, 10000, trackKey);
 
       if (token !== this.activeCrossfadeToken) {
         throw new Error('Crossfade superseded');

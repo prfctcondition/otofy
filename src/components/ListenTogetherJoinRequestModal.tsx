@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Monitor, Smartphone, Radio, Check, X } from 'lucide-react';
+import { Monitor, Smartphone, Radio, Check, X, Sparkles } from 'lucide-react';
 import { useCloudAccountStore } from '../store/cloudAccountStore';
 import { useTranslation } from '../i18n';
 
@@ -28,11 +28,10 @@ export const ListenTogetherJoinRequestModal: React.FC = () => {
 
   if (!current) return null;
 
-  const initial = (current.name || current.computerName || '?').trim().charAt(0).toUpperCase();
+  const displayName = current.name || current.computerName || 'Listener';
+  const initial = displayName.trim().charAt(0).toUpperCase();
   const isMobile = current.device === 'mobile';
-  const showComputerSeparate =
-    Boolean(current.computerName) &&
-    current.computerName.trim().toLowerCase() !== current.name.trim().toLowerCase();
+  const isCreator = current.badge === 'creator';
 
   return (
     <div
@@ -57,11 +56,17 @@ export const ListenTogetherJoinRequestModal: React.FC = () => {
 
         {/* User Identity */}
         <div className="flex items-center gap-3.5 mb-5">
-          <div className="relative w-12 h-12 rounded-2xl overflow-hidden shrink-0 bg-[#142347] dark:bg-white text-white dark:text-black flex items-center justify-center text-lg font-extrabold shadow-sm border border-black/5 dark:border-white/15">
+          <div
+            className={`relative w-12 h-12 rounded-2xl overflow-hidden shrink-0 bg-[#142347] dark:bg-white text-white dark:text-black flex items-center justify-center text-lg font-extrabold shadow-sm border border-black/5 dark:border-white/15 ${
+              isCreator
+                ? 'ring-2 ring-[#2563EB]/75 dark:ring-sky-300/80 shadow-[0_0_14px_rgba(37,99,235,0.4)] dark:shadow-[0_0_16px_rgba(125,211,252,0.55)]'
+                : ''
+            }`}
+          >
             {current.avatar ? (
               <img
                 src={current.avatar}
-                alt={current.name}
+                alt={displayName}
                 className="w-full h-full object-cover"
                 referrerPolicy="no-referrer"
               />
@@ -78,27 +83,42 @@ export const ListenTogetherJoinRequestModal: React.FC = () => {
               {t.player.ltJoinRequestTitle}
             </h3>
             <p className="text-xs text-[#475569] dark:text-white/70 mt-0.5 leading-relaxed">
-              <span className="font-bold text-[#142347] dark:text-white">{current.name}</span>{' '}
+              <span
+                className={`inline-flex items-center gap-1 font-bold ${
+                  isCreator ? 'creator-name-glow font-extrabold' : 'text-[#142347] dark:text-white'
+                }`}
+              >
+                {displayName}
+                {isCreator && (
+                  <Sparkles
+                    size={11}
+                    className="text-[#2563EB] dark:text-sky-300 shrink-0"
+                    aria-label="Otofy Creator"
+                  />
+                )}
+              </span>{' '}
               {t.player.ltJoinRequestDesc}
             </p>
           </div>
         </div>
 
-        {/* Computer / Device Pill */}
+        {/* Device Pill */}
         <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-black/[0.04] dark:bg-white/[0.06] border border-black/[0.05] dark:border-white/[0.08] mb-5">
           {isMobile ? (
             <Smartphone size={14} className="text-[#475569] dark:text-white/70 shrink-0" />
           ) : (
             <Monitor size={14} className="text-[#475569] dark:text-white/70 shrink-0" />
           )}
-          <span className="text-xs font-semibold text-[#142347] dark:text-white truncate">
-            {current.computerName || current.name}
+          <span
+            className={`text-xs font-semibold truncate ${
+              isCreator ? 'creator-name-glow font-extrabold' : 'text-[#142347] dark:text-white'
+            }`}
+          >
+            {displayName}
           </span>
-          {showComputerSeparate && (
-            <span className="ml-auto text-[10px] font-medium text-[#64748B] dark:text-white/45 shrink-0">
-              {isMobile ? 'Mobile' : 'PC'}
-            </span>
-          )}
+          <span className="ml-auto text-[10px] font-medium text-[#64748B] dark:text-white/45 shrink-0">
+            {isMobile ? 'Mobile' : 'Desktop'}
+          </span>
         </div>
 
         {/* Actions */}

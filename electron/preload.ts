@@ -1,8 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.exposeInMainWorld('electronAPI', {
-  resolveStream: (trackId: string, source: string, title?: string, artist?: string, excludeIds?: string[], durationSec?: number, forceRefresh?: boolean) =>
-    ipcRenderer.invoke('music:resolve-stream', { trackId, source, title, artist, excludeIds, durationSec, forceRefresh }),
+  resolveStream: (trackId: string, source: string, title?: string, artist?: string, excludeIds?: string[], durationSec?: number, forceRefresh?: boolean, isPrefetch?: boolean) =>
+    ipcRenderer.invoke('music:resolve-stream', { trackId, source, title, artist, excludeIds, durationSec, forceRefresh, isPrefetch }),
   invalidateStreamCache: (trackId: string, source: string) =>
     ipcRenderer.invoke('music:invalidate-stream', { trackId, source }),
   resolveTrackUrl: (trackId: string, source: string) =>

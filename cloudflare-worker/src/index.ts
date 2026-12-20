@@ -13,9 +13,30 @@ export interface Env {
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Id',
 };
+
+const MAX_AVATAR_BYTES = 128 * 1024; // 128 KB max for 512x512 WebP
+
+function isValidWebP(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 12) return false;
+  // RIFF....WEBP
+  return (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  );
+}
+
+function isValidUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -80,7 +101,7 @@ export default {
       return jsonResponse({
         ok: true,
         service: 'otofy-cloud',
-        version: '1.2.1',
+        version: '1.2.2',
         serverNowMs: Date.now(),
         ...(dbOk !== undefined ? { dbOk } : {}),
       });
@@ -192,6 +213,98 @@ export default {
       const redirectTo = url.searchParams.get('redirect_to') || `${env.JOIN_BASE_URL.replace(/join\.html$/, 'auth.html')}`;
       const oauthUrl = `${env.SUPABASE_URL}/auth/v1/authorize?provider=discord&redirect_to=${encodeURIComponent(redirectTo)}`;
       return Response.redirect(oauthUrl, 302);
+    }
+
+    // 2.5 Profile Avatar Upload / Delete / Edge-Cached Serve (WebP stored in UserSyncDO SQLite)
+    if (path === '/v1/profile/avatar' && request.method === 'POST') {
+      const jwt = extractBearerToken(request, url);
+      if (!jwt) return jsonResponse({ error: 'Unauthorized' }, 401);
+      const user = await fetchSupabaseUser(env, jwt);
+      if (!user?.id) return jsonResponse({ error: 'Invalid or expired token' }, 401);
+
+      const buf = await request.arrayBuffer();
+      if (buf.byteLength === 0 || buf.byteLength > MAX_AVATAR_BYTES) {
+        return jsonResponse({ error: `Avatar must be between 1 byte and ${MAX_AVATAR_BYTES} bytes` }, 400);
+      }
+      const bytes = new Uint8Array(buf);
+      if (!isValidWebP(bytes)) {
+        return jsonResponse({ error: 'Avatar must be a valid WebP image' }, 400);
+      }
+
+      const syncStub = env.USER_SYNC.getByName(user.id);
+      await syncStub.saveAvatar(bytes);
+
+      const avatarUrl = `${url.origin}/v1/avatars/${user.id}?v=${Date.now()}`;
+      const updateRes = await fetch(`${env.SUPABASE_URL}/auth/v1/user`, {
+        method: 'PUT',
+        headers: {
+          apikey: env.SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${jwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ data: { avatar_url: avatarUrl } }),
+      });
+
+      if (!updateRes.ok) {
+        const errBody = await updateRes.text().catch(() => '');
+        return jsonResponse({ error: `Failed to save avatar metadata: ${updateRes.status} ${errBody}` }, 502);
+      }
+
+      return jsonResponse({ ok: true, avatarUrl, bytes: bytes.byteLength });
+    }
+
+    if (path === '/v1/profile/avatar' && request.method === 'DELETE') {
+      const jwt = extractBearerToken(request, url);
+      if (!jwt) return jsonResponse({ error: 'Unauthorized' }, 401);
+      const user = await fetchSupabaseUser(env, jwt);
+      if (!user?.id) return jsonResponse({ error: 'Invalid or expired token' }, 401);
+
+      const syncStub = env.USER_SYNC.getByName(user.id);
+      await syncStub.deleteAvatar();
+
+      await fetch(`${env.SUPABASE_URL}/auth/v1/user`, {
+        method: 'PUT',
+        headers: {
+          apikey: env.SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${jwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ data: { avatar_url: null } }),
+      }).catch(() => {});
+
+      return jsonResponse({ ok: true, avatarUrl: null });
+    }
+
+    const avatarMatch = path.match(/^\/v1\/avatars\/([^/]+)$/);
+    if (avatarMatch && request.method === 'GET') {
+      const targetUserId = decodeURIComponent(avatarMatch[1]).trim();
+      if (!isValidUuid(targetUserId)) {
+        return new Response('Invalid avatar ID', { status: 400, headers: CORS_HEADERS });
+      }
+
+      const cache = (caches as unknown as { default: Cache }).default;
+      const cacheKey = new Request(url.toString(), { method: 'GET' });
+      const cached = await cache.match(cacheKey);
+      if (cached) return cached;
+
+      const syncStub = env.USER_SYNC.getByName(targetUserId);
+      const bytes = await syncStub.getAvatar();
+      if (!bytes || bytes.byteLength === 0) {
+        return new Response('Avatar not found', { status: 404, headers: CORS_HEADERS });
+      }
+
+      const hasVersion = url.searchParams.has('v');
+      const response = new Response(bytes, {
+        status: 200,
+        headers: {
+          'Content-Type': 'image/webp',
+          'Cache-Control': hasVersion ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
+          'Cross-Origin-Resource-Policy': 'cross-origin',
+          ...CORS_HEADERS,
+        },
+      });
+      await cache.put(cacheKey, response.clone()).catch(() => {});
+      return response;
     }
 
     // 3. Delta Sync Endpoints

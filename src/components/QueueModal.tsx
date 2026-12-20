@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { CoverImage } from './CoverImage';
-import { ListMusic, X, Play, Trash2, Music, Volume2, FolderPlus, Plus } from 'lucide-react';
+import { ListMusic, X, Play, Trash2, Music, Volume2, FolderPlus, Plus, GripVertical } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { usePlayerStore } from '../store/playerStore';
 import { useLibraryStore } from '../store/libraryStore';
+import { useCloudAccountStore } from '../store/cloudAccountStore';
 import { useContextMenuStore } from '../store/contextMenuStore';
 import { useToastStore } from '../store/toastStore';
 import { useTranslation } from '../i18n';
@@ -23,6 +24,9 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
   const openCreatePlaylistModal = useLibraryStore((state) => state.openCreatePlaylistModal);
   const [openDropdownId, setOpenDropdownId] = useState<string | null>(null);
   const [isAddQueueOpen, setIsAddQueueOpen] = useState(false);
+  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ index: number; position: 'above' | 'below' } | null>(null);
+  const isLtGuest = useCloudAccountStore((s) => s.ltRole === 'guest');
 
   const userPlaylists = React.useMemo(() => {
     return playlists.filter((p) => p.type === 'Playlist' && p.creator !== 'System');
@@ -69,6 +73,7 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
     isPlaying,
     jumpToQueueIndex,
     removeFromQueue,
+    reorderQueue,
     clearQueue,
   } = usePlayerStore(
     useShallow((s) => ({
@@ -78,6 +83,7 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
       isPlaying: s.isPlaying,
       jumpToQueueIndex: s.jumpToQueueIndex,
       removeFromQueue: s.removeFromQueue,
+      reorderQueue: s.reorderQueue,
       clearQueue: s.clearQueue,
     }))
   );
@@ -143,7 +149,7 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
           </div>
 
           <div className="flex items-center gap-2">
-            {queue.length > 0 && (
+            {queue.length > 0 && !isLtGuest && (
               <div className="relative">
                 <button
                   onClick={(e) => {
@@ -207,7 +213,7 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
                 )}
               </div>
             )}
-            {queue.length > 1 && (
+            {queue.length > 1 && !isLtGuest && (
               <button
                 onClick={clearQueue}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold text-slate-600 dark:text-white/70 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 border border-slate-200/80 dark:border-white/10 hover:border-red-200 dark:hover:border-red-900 transition-colors cursor-pointer"
@@ -287,6 +293,7 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
                   <span className="text-xs font-semibold text-slate-500 dark:text-white/60 tabular-nums">
                     {currentPlaying.duration}
                   </span>
+                  {!isLtGuest && (
                   <div className="relative">
                     <button
                       onClick={(e) => {
@@ -324,6 +331,7 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
                       </div>
                     )}
                   </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -346,22 +354,98 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
               <div className="space-y-1.5">
                 {upcomingTracks.map((track, i) => {
                   const actualIndex = queueIndex + 1 + i;
+                  const isDraggingThis = draggedIndex === actualIndex;
+                  const showLineAbove = dropTarget?.index === actualIndex && dropTarget.position === 'above';
+                  const showLineBelow = dropTarget?.index === actualIndex && dropTarget.position === 'below';
                   return (
                     <div
                       key={`${track.id}-${actualIndex}`}
-                      className="group flex items-center justify-between gap-3 p-2 rounded-xl hover:bg-slate-100/80 dark:hover:bg-white/[0.06] transition-all border border-transparent hover:border-slate-200/60 dark:hover:border-white/10"
+                      draggable={!isLtGuest}
+                      onDragStart={(e) => {
+                        if (isLtGuest) {
+                          e.preventDefault();
+                          return;
+                        }
+                        setDraggedIndex(actualIndex);
+                        e.dataTransfer.effectAllowed = 'move';
+                        try {
+                          e.dataTransfer.setData('text/plain', String(actualIndex));
+                        } catch {}
+                      }}
+                      onDragOver={(e) => {
+                        if (isLtGuest || draggedIndex === null || draggedIndex === actualIndex) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const position = e.clientY - rect.top < rect.height / 2 ? 'above' : 'below';
+                        if (dropTarget?.index !== actualIndex || dropTarget.position !== position) {
+                          setDropTarget({ index: actualIndex, position });
+                        }
+                      }}
+                      onDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                          if (dropTarget?.index === actualIndex) {
+                            setDropTarget(null);
+                          }
+                        }
+                      }}
+                      onDrop={(e) => {
+                        if (isLtGuest || draggedIndex === null) return;
+                        e.preventDefault();
+                        const fromIdx = draggedIndex;
+                        let targetIdx = actualIndex;
+                        if (dropTarget?.position === 'below') {
+                          targetIdx = fromIdx < actualIndex ? actualIndex : actualIndex + 1;
+                        } else {
+                          targetIdx = fromIdx < actualIndex ? actualIndex - 1 : actualIndex;
+                        }
+                        targetIdx = Math.max(queueIndex + 1, Math.min(queue.length - 1, targetIdx));
+                        if (fromIdx !== targetIdx) {
+                          reorderQueue(fromIdx, targetIdx);
+                        }
+                        setDraggedIndex(null);
+                        setDropTarget(null);
+                      }}
+                      onDragEnd={() => {
+                        setDraggedIndex(null);
+                        setDropTarget(null);
+                      }}
+                      title={isLtGuest ? t.player.ltGuestLocked : undefined}
+                      className={`relative group flex items-center justify-between gap-3 p-2 rounded-xl transition-all border border-transparent ${
+                        isLtGuest
+                          ? 'opacity-80 cursor-not-allowed'
+                          : 'hover:bg-slate-100/80 dark:hover:bg-white/[0.06] hover:border-slate-200/60 dark:hover:border-white/10'
+                      } ${isDraggingThis ? 'opacity-40 scale-[0.99]' : ''} ${
+                        showLineAbove
+                          ? 'before:content-[""] before:absolute before:top-[-3px] before:left-2 before:right-2 before:h-[2.5px] before:bg-[#142347] dark:before:bg-white before:rounded-full before:z-20'
+                          : ''
+                      } ${
+                        showLineBelow
+                          ? 'after:content-[""] after:absolute after:bottom-[-3px] after:left-2 after:right-2 after:h-[2.5px] after:bg-[#142347] dark:after:bg-white after:rounded-full after:z-20'
+                          : ''
+                      }`}
                     >
-                      <div className="flex items-center gap-3 min-w-0 flex-1">
-                        <span className="w-5 text-center text-xs font-bold text-slate-400 dark:text-white/50 group-hover:hidden">
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        {!isLtGuest && (
+                          <span
+                            className="text-slate-300 dark:text-white/25 group-hover:text-slate-500 dark:group-hover:text-white/60 cursor-grab active:cursor-grabbing shrink-0 transition-colors"
+                            title="Drag to reorder"
+                          >
+                            <GripVertical size={14} />
+                          </span>
+                        )}
+                        <span className={`w-5 text-center text-xs font-bold text-slate-400 dark:text-white/50 ${isLtGuest ? '' : 'group-hover:hidden'}`}>
                           {i + 1}
                         </span>
-                        <button
-                          onClick={() => jumpToQueueIndex(actualIndex)}
-                          className="w-5 hidden group-hover:flex items-center justify-center text-[#142347] dark:text-white hover:scale-110 transition-transform cursor-pointer"
-                          title={t.queueModal?.playNow || 'Play now'}
-                        >
-                          <Play size={14} fill="currentColor" />
-                        </button>
+                        {!isLtGuest && (
+                          <button
+                            onClick={() => jumpToQueueIndex(actualIndex)}
+                            className="w-5 hidden group-hover:flex items-center justify-center text-[#142347] dark:text-white hover:scale-110 transition-transform cursor-pointer"
+                            title={t.queueModal?.playNow || 'Play now'}
+                          >
+                            <Play size={14} fill="currentColor" />
+                          </button>
+                        )}
 
                         <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 border border-slate-200 dark:border-white/10 shadow-2xs">
                           {track.artworkUrl ? (
@@ -404,6 +488,8 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
                           {track.duration}
                         </span>
 
+                        {!isLtGuest && (
+                        <>
                         <div className="relative">
                           <button
                             onClick={(e) => {
@@ -450,6 +536,8 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
                         >
                           <X size={14} />
                         </button>
+                        </>
+                        )}
                       </div>
                     </div>
                   );

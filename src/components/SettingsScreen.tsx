@@ -449,15 +449,31 @@ export const SettingsScreen: React.FC = () => {
           </div>
 
           <div className="flex items-center justify-between gap-4 py-2">
-            <div className="max-w-xl">
-              <span className="text-sm font-semibold block">
-                {cloudUser
-                  ? `Signed in as ${cloudUser.username} (${cloudUser.email || 'Otofy Cloud'})`
-                  : t.settings?.cloud?.rowTitle || 'Otofy Cloud, YouTube Music & SoundCloud'}
-              </span>
-              <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
-                {t.settings?.cloud?.rowDesc || 'Sign in to Otofy Cloud to sync liked songs & playlists across Desktop and Mobile, or connect YouTube Music and SoundCloud.'}
-              </p>
+            <div className="flex items-center gap-3 max-w-xl min-w-0">
+              {cloudUser && (
+                <div className="w-10 h-10 rounded-xl bg-[#142347] dark:bg-white text-white dark:text-black font-extrabold text-sm flex items-center justify-center uppercase shrink-0 overflow-hidden border border-black/10 dark:border-white/15">
+                  {cloudUser.avatarUrl ? (
+                    <img
+                      src={cloudUser.avatarUrl}
+                      alt={cloudUser.username}
+                      className="w-full h-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <span>{cloudUser.username.charAt(0)}</span>
+                  )}
+                </div>
+              )}
+              <div className="min-w-0">
+                <span className="text-sm font-semibold block truncate">
+                  {cloudUser
+                    ? `Signed in as ${cloudUser.username} (${cloudUser.email || 'Otofy Cloud'})`
+                    : t.settings?.cloud?.rowTitle || 'Otofy Cloud, YouTube Music & SoundCloud'}
+                </span>
+                <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
+                  {t.settings?.cloud?.rowDesc || 'Sign in to Otofy Cloud to sync liked songs & playlists across Desktop and Mobile, or connect YouTube Music and SoundCloud.'}
+                </p>
+              </div>
             </div>
             <button
               onClick={() => useLibraryStore.getState().toggleSyncModal()}

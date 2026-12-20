@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Monitor, Smartphone, LogOut, Crown, Loader2, X, UserX, RotateCw } from 'lucide-react';
+import { Monitor, Smartphone, LogOut, Crown, Loader2, X, UserX, RotateCw, Sparkles } from 'lucide-react';
 import { useCloudAccountStore } from '../store/cloudAccountStore';
 import { useTranslation } from '../i18n';
 
@@ -63,11 +63,11 @@ export const ListenTogetherBarWidget: React.FC = () => {
     return (
       <div className="flex items-center gap-0.5 shrink-0 mr-0.5">
         <div
-          className="flex items-center gap-1.5 px-2 py-1 rounded-full text-[11px] font-medium text-[#64748B] dark:text-white/70 max-w-[140px]"
+          className="flex items-center gap-1.5 px-1.5 xl:px-2 py-1 rounded-full text-[11px] font-medium text-[#64748B] dark:text-white/70 bg-black/[0.04] dark:bg-white/[0.06] shrink-0"
           title={t.player.ltWaitingApproval}
         >
           <Loader2 size={13} strokeWidth={1.7} className="animate-spin shrink-0" />
-          <span className="truncate">{t.player.ltWaitingApproval}</span>
+          <span className="hidden xl:inline max-w-[115px] truncate">{t.player.ltWaitingApproval}</span>
         </div>
         <button
           type="button"
@@ -162,8 +162,10 @@ export const ListenTogetherBarWidget: React.FC = () => {
 
           <div className="space-y-0.5">
             {sortedMembers.map((member, idx) => {
-              const initial = (member.computerName || member.name || '?').trim().charAt(0).toUpperCase();
+              const displayName = member.name || member.computerName || '?';
+              const initial = displayName.trim().charAt(0).toUpperCase();
               const isHost = member.role === 'host';
+              const isCreator = member.badge === 'creator';
               const accent = TILE_ACCENTS[idx % TILE_ACCENTS.length];
               const canKick = ltRole === 'host' && !isHost;
               return (
@@ -174,12 +176,16 @@ export const ListenTogetherBarWidget: React.FC = () => {
                   <div
                     className={`w-6 h-6 rounded-[7px] overflow-hidden shrink-0 flex items-center justify-center text-[10px] font-extrabold ${
                       member.avatar ? 'bg-slate-200 dark:bg-white/10' : accent
+                    } ${
+                      isCreator
+                        ? 'ring-[1.5px] ring-[#2563EB]/70 dark:ring-sky-300/80 shadow-[0_0_8px_rgba(37,99,235,0.35)] dark:shadow-[0_0_10px_rgba(125,211,252,0.55)]'
+                        : ''
                     }`}
                   >
                     {member.avatar ? (
                       <img
                         src={member.avatar}
-                        alt={member.name}
+                        alt={displayName}
                         className="w-full h-full object-cover"
                         referrerPolicy="no-referrer"
                       />
@@ -189,9 +195,22 @@ export const ListenTogetherBarWidget: React.FC = () => {
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1">
-                      <span className="text-xs font-bold text-[#142347] dark:text-white truncate">
-                        {member.computerName || member.name}
+                      <span
+                        className={`text-xs font-bold truncate ${
+                          isCreator
+                            ? 'creator-name-glow font-extrabold'
+                            : 'text-[#142347] dark:text-white'
+                        }`}
+                      >
+                        {displayName}
                       </span>
+                      {isCreator && (
+                        <Sparkles
+                          size={10}
+                          className="text-[#2563EB] dark:text-sky-300 shrink-0 drop-shadow-[0_0_4px_rgba(59,130,246,0.55)]"
+                          aria-label="Otofy Creator"
+                        />
+                      )}
                       {isHost && (
                         <Crown
                           size={10}
@@ -200,13 +219,6 @@ export const ListenTogetherBarWidget: React.FC = () => {
                         />
                       )}
                     </div>
-                    {member.name &&
-                      member.computerName &&
-                      member.name.trim().toLowerCase() !== member.computerName.trim().toLowerCase() && (
-                        <div className="text-[10px] text-[#64748B] dark:text-white/50 truncate">
-                          {member.name}
-                        </div>
-                      )}
                   </div>
 
                   {canKick ? (

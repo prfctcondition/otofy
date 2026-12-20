@@ -18,6 +18,7 @@ import {
 import { ViewportMode } from '../types';
 import { useSearchStore } from '../store/searchStore';
 import { useLibraryStore } from '../store/libraryStore';
+import { useCloudAccountStore } from '../store/cloudAccountStore';
 import { useThemeStore } from '../store/themeStore';
 import { useTranslation } from '../i18n';
 import { LanguageDropdown } from './LanguageDropdown';
@@ -57,8 +58,9 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const [isMaximized, setIsMaximized] = useState<boolean>(false);
   const { theme, toggleTheme } = useThemeStore();
-  const [userAvatar, setUserAvatar] = useState<string | null>(null);
-  const [userName, setUserName] = useState<string>('User');
+  const cloudUser = useCloudAccountStore((s) => s.user);
+  const [osUserAvatar, setOsUserAvatar] = useState<string | null>(null);
+  const [osUserName, setOsUserName] = useState<string>('User');
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState<boolean>(false);
   const [isLanguageMenuOpen, setIsLanguageMenuOpen] = useState<boolean>(false);
 
@@ -68,10 +70,10 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
     if (isElectron && window.electronAPI?.getUserProfile) {
       window.electronAPI.getUserProfile().then((profile) => {
         if (profile?.avatarUrl) {
-          setUserAvatar(profile.avatarUrl);
+          setOsUserAvatar(profile.avatarUrl);
         }
         if (profile?.username) {
-          setUserName(profile.username);
+          setOsUserName(profile.username);
         }
       }).catch(() => {});
     }
@@ -384,8 +386,9 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
             onClose={() => setIsProfileMenuOpen(false)}
             onOpenSettings={() => useLibraryStore.getState().openSettings()}
             onOpenEqualizer={() => useLibraryStore.getState().toggleEqModal()}
-            userName={userName}
-            userAvatar={userAvatar}
+            userName={cloudUser?.username || osUserName}
+            userAvatar={cloudUser?.avatarUrl || osUserAvatar}
+            userSubtitle={cloudUser ? (cloudUser.email || 'Otofy Cloud') : undefined}
           />
         </div>
 

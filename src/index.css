@@ -420,4 +420,24 @@ body.theme-switching *::after {
   );
 }
 
+@keyframes creator-shimmer {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+
+.creator-name-glow {
+  background-image: linear-gradient(90deg, #142347 0%, #2563EB 35%, #60A5FA 50%, #2563EB 65%, #142347 100%);
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: creator-shimmer 3.2s linear infinite;
+  filter: drop-shadow(0 0 6px rgba(37, 99, 235, 0.35));
+}
+
+.dark .creator-name-glow {
+  background-image: linear-gradient(90deg, #FFFFFF 0%, #7DD3FC 35%, #E0F2FE 50%, #7DD3FC 65%, #FFFFFF 100%);
+  filter: drop-shadow(0 0 8px rgba(125, 211, 252, 0.65));
+}
+
 

@@ -339,6 +339,9 @@ export interface StreamInfo {
   url: string;
   format: string;
   duration?: number;
+  resolvedVideoId?: string;
+  isAlternative?: boolean;
+  clientUsed?: string;
 }
 
 export interface EqPreset {
@@ -428,7 +431,7 @@ declare global {
   const __APP_VERSION__: string;
   interface Window {
     electronAPI?: {
-      resolveStream: (trackId: string, source: string, title?: string, artist?: string, excludeIds?: string[], durationSec?: number, forceRefresh?: boolean) => Promise<StreamInfo>;
+      resolveStream: (trackId: string, source: string, title?: string, artist?: string, excludeIds?: string[], durationSec?: number, forceRefresh?: boolean, isPrefetch?: boolean) => Promise<StreamInfo>;
       invalidateStreamCache?: (trackId: string, source: string) => Promise<boolean>;
       resolveTrackUrl?: (trackId: string, source: string) => Promise<string | null>;
       searchMusic: (query: string, source?: SearchSourceFilter, filterMode?: SearchFilterMode) => Promise<UnifiedSearchResponse | SearchResult[]>;

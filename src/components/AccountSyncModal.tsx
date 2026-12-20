@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useState } from 'react';
+﻿import React, { useEffect, useRef, useState } from 'react';
 import {
   Cloud,
   X,
@@ -9,6 +9,9 @@ import {
   RefreshCw,
   LogOut,
   ExternalLink,
+  Camera,
+  Loader2,
+  Trash2,
 } from 'lucide-react';
 import { useLibraryStore } from '../store/libraryStore';
 import { useCloudAccountStore } from '../store/cloudAccountStore';
@@ -27,11 +30,16 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
   const {
     user: cloudUser,
     isSyncing: isCloudSyncing,
+    isUploadingAvatar,
     lastSyncedAt,
     syncError: cloudSyncError,
     logout: cloudLogout,
     syncNow,
+    uploadAvatar,
+    removeAvatar,
   } = useCloudAccountStore();
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
 
   // External services (YouTube Music / SoundCloud) state
   const [ytConnected, setYtConnected] = useState(false);
@@ -337,9 +345,52 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
               <div className="space-y-4">
                 <div className="p-4 rounded-2xl bg-white/80 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-11 h-11 rounded-2xl bg-[#142347] dark:bg-white text-white dark:text-black font-extrabold text-base flex items-center justify-center uppercase shrink-0">
-                      {cloudUser.username.charAt(0)}
-                    </div>
+                    <input
+                      ref={avatarInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        setAvatarError(null);
+                        try {
+                          await uploadAvatar(file);
+                        } catch (err: any) {
+                          setAvatarError(err?.message || 'Failed to upload avatar');
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={isUploadingAvatar}
+                      onClick={() => avatarInputRef.current?.click()}
+                      title="Change avatar (512×512 WebP)"
+                      className="group relative w-12 h-12 rounded-2xl bg-[#142347] dark:bg-white text-white dark:text-black font-extrabold text-base flex items-center justify-center uppercase shrink-0 overflow-hidden cursor-pointer border border-black/10 dark:border-white/15 shadow-xs disabled:opacity-60"
+                    >
+                      {cloudUser.avatarUrl ? (
+                        <img
+                          src={cloudUser.avatarUrl}
+                          alt={cloudUser.username}
+                          className="w-full h-full object-cover"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <span>{cloudUser.username.charAt(0)}</span>
+                      )}
+                      <div
+                        className={`absolute inset-0 bg-black/50 flex items-center justify-center transition-opacity ${
+                          isUploadingAvatar ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                        }`}
+                      >
+                        {isUploadingAvatar ? (
+                          <Loader2 size={16} className="text-white animate-spin" />
+                        ) : (
+                          <Camera size={16} className="text-white" />
+                        )}
+                      </div>
+                    </button>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-bold text-[#142347] dark:text-white truncate">
@@ -354,7 +405,33 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
                       </p>
                     </div>
                   </div>
+
+                  {cloudUser.avatarUrl && (
+                    <button
+                      type="button"
+                      disabled={isUploadingAvatar}
+                      onClick={async () => {
+                        setAvatarError(null);
+                        try {
+                          await removeAvatar();
+                        } catch (err: any) {
+                          setAvatarError(err?.message || 'Failed to remove avatar');
+                        }
+                      }}
+                      title="Remove avatar"
+                      className="p-2 rounded-xl text-[#64748B] dark:text-white/50 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer shrink-0 disabled:opacity-40"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  )}
                 </div>
+
+                {avatarError && (
+                  <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400 bg-rose-500/10 border border-rose-500/20 p-3 rounded-xl text-xs font-medium">
+                    <AlertCircle size={15} className="shrink-0" />
+                    <span>{avatarError}</span>
+                  </div>
+                )}
 
                 <div className="p-3.5 rounded-xl bg-black/[0.03] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.08] flex items-center justify-between text-xs text-[#475569] dark:text-white/65">
                   <span>Real-time library sync</span>

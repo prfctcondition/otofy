@@ -74,6 +74,7 @@ interface PlayerActions {
   toggleActiveTrackLike: (isLiked?: boolean) => void;
   jumpToQueueIndex: (index: number, isBackwardNavigation?: boolean) => Promise<void>;
   removeFromQueue: (index: number) => void;
+  reorderQueue: (fromIndex: number, toIndex: number) => void;
   clearQueue: () => void;
   initAudioListeners: () => () => void;
   appendAutoplayTracks: () => Promise<void>;
@@ -152,6 +153,7 @@ let currentPlayRequestId = 0;
 let lastErrorHandledRequestId = 0;
 let recoveringRequestId = 0;
 let currentPrefetchTimer: ReturnType<typeof setTimeout> | null = null;
+let currentSecondPrefetchTimer: ReturnType<typeof setTimeout> | null = null;
 let hasLoggedCurrentTrackHistory = false;
 let currentTrackHistoryId: string | null = null;
 let activeTrackPlayDuration = 0;
@@ -330,7 +332,12 @@ const syncDiscordPresence = (
   const cloudUser = useCloudAccountStore.getState().user;
 
   if (isPlaying && track && ltEnabled && ltSnap.role !== 'guest') {
-    listenTogetherService.ensureHosting(cloudUser?.username || 'Host', cloudUser?.avatarUrl || undefined);
+    const isCreator = cloudUser?.email?.trim().toLowerCase() === 'redacted@example.invalid';
+    listenTogetherService.ensureHosting(
+      cloudUser?.username || '',
+      cloudUser?.avatarUrl || undefined,
+      isCreator ? 'creator' : undefined
+    );
     if (reason === 'event') {
       listenTogetherService.notifyHostEvent(track, true, currentSec, usePlayerStore.getState().queue);
     }
@@ -560,8 +567,15 @@ const notifyBotChallengeOrRepeatedErrors = (onRetry?: () => void) => {
 const resolveStreamUrl = async (
   track: Track,
   excludeIds: string[] = [],
-  forceRefresh = false
-): Promise<{ url: string; error?: string }> => {
+  forceRefresh = false,
+  isPrefetch = false
+): Promise<{
+  url: string;
+  error?: string;
+  errorCode?: string;
+  resolvedVideoId?: string;
+  isAlternative?: boolean;
+}> => {
   // 0. Check if track is downloaded locally on disk
   if (!excludeIds.length && !forceRefresh) {
     const dlState = useDownloadStore.getState().downloads[track.id];
@@ -614,6 +628,7 @@ const resolveStreamUrl = async (
     return { url: '', error: 'Track stream is unavailable because no valid source ID exists.' };
   }
   let lastError = '';
+  let lastErrorCode: string | undefined;
 
   // 1. Try Electron IPC resolver
   if (window.electronAPI && targetId) {
@@ -625,12 +640,45 @@ const resolveStreamUrl = async (
         track.artist,
         excludeIds,
         track.durationSec,
-        forceRefresh
+        forceRefresh,
+        isPrefetch
       );
-      if (info && info.url) return { url: toPlayableStreamUrl(info.url) };
+      if (info && info.url) {
+        // Verify stream identity for direct 11-char YouTube videoIds
+        const isDirectYtId =
+          track.source !== 'SC' && /^[a-zA-Z0-9_-]{11}$/.test(targetId);
+        if (
+          isDirectYtId &&
+          !info.isAlternative &&
+          info.resolvedVideoId &&
+          info.resolvedVideoId !== targetId
+        ) {
+          console.warn(
+            `[Player] Discarding mismatched stream for "${track.title}": expected ${targetId}, got ${info.resolvedVideoId}`
+          );
+          invalidatePoisonedStream(track);
+          return { url: '', error: 'Stream videoId mismatch' };
+        }
+        return {
+          url: toPlayableStreamUrl(info.url),
+          resolvedVideoId: info.resolvedVideoId,
+          isAlternative: info.isAlternative,
+        };
+      }
     } catch (err: any) {
+      const msg = err?.message || '';
+      if (err?.name === 'AbortError' || msg.includes('Stream resolve aborted')) {
+        return { url: '', error: msg, errorCode: 'ABORTED' };
+      }
       console.warn('[Player] Stream resolve via Electron IPC failed:', err);
-      lastError = err?.message || '';
+      lastError = msg;
+      if (err?.code) {
+        lastErrorCode = err.code;
+      } else if (msg.includes('YOUTUBE_PLAYABILITY_UNAVAILABLE')) {
+        lastErrorCode = 'YOUTUBE_PLAYABILITY_UNAVAILABLE';
+      } else if (msg.includes('YOUTUBE_BOT_CHALLENGE')) {
+        lastErrorCode = 'YOUTUBE_BOT_CHALLENGE';
+      }
     }
   }
 
@@ -679,18 +727,24 @@ const resolveStreamUrl = async (
     }
   }
 
-  return { url: '', error: lastError };
+  return { url: '', error: lastError, errorCode: lastErrorCode };
 };
 
 const recoverAndPlayTrack = async (
   failedTrack: Track,
   requestId: number,
-  set: any
+  set: any,
+  allowAlternative = false
 ): Promise<'recovered' | 'aborted' | 'failed'> => {
   if (requestId !== currentPlayRequestId) return 'aborted';
   if (recoveringRequestId === requestId) return 'aborted';
   recoveringRequestId = requestId;
   invalidatePoisonedStream(failedTrack);
+
+  const trackCanonical = getTrackCanonicalKey(failedTrack);
+  const isStillActiveTrack = () =>
+    requestId === currentPlayRequestId &&
+    getTrackCanonicalKey(usePlayerStore.getState().activeTrack) === trackCanonical;
 
   console.warn(`[Player] Primary stream failed for "${failedTrack.title}". Invalidating cache and retrying with forceRefresh...`);
   set({ isBuffering: true, playbackError: null });
@@ -699,65 +753,73 @@ const recoverAndPlayTrack = async (
     const rawId = failedTrack.sourceId || failedTrack.id;
     const targetId = cleanTrackId(rawId);
 
-    // Step 1: 1 retry with forceRefresh: true bypassing main-process stream cache
-    const { url: freshUrl } = await resolveStreamUrl(failedTrack, [], true);
-    if (requestId !== currentPlayRequestId) return 'aborted';
+    // Step 1: 1 retry of the EXACT same videoId with forceRefresh: true (bypassing stream cache)
+    const freshRes = await resolveStreamUrl(failedTrack, [], true);
+    if (!isStillActiveTrack()) return 'aborted';
 
-    if (freshUrl) {
+    if (freshRes.url) {
       try {
-        await audioEngine.loadTrack(freshUrl);
-        if (requestId !== currentPlayRequestId) return 'aborted';
+        await audioEngine.loadTrack(freshRes.url, trackCanonical);
+        if (!isStillActiveTrack()) return 'aborted';
         await audioEngine.play();
-        if (requestId !== currentPlayRequestId) return 'aborted';
-        failedTrack.streamUrl = freshUrl;
+        if (!isStillActiveTrack()) return 'aborted';
+        failedTrack.streamUrl = freshRes.url;
         set((s: any) => ({
           isPlaying: true,
           isBuffering: false,
           playbackError: null,
           duration: audioEngine.duration || failedTrack.durationSec || s.duration || 0,
-          cachedTracks: upsertCachedTrack(s.cachedTracks, failedTrack, freshUrl),
+          cachedTracks: upsertCachedTrack(s.cachedTracks, failedTrack, freshRes.url),
         }));
         return 'recovered';
       } catch (playErr: any) {
-        if (requestId !== currentPlayRequestId) {
+        if (!isStillActiveTrack()) {
           return 'aborted';
         }
-        console.warn('[Player] forceRefresh play failed, trying alternative source:', playErr);
+        console.warn('[Player] forceRefresh play failed:', playErr);
       }
     }
 
-    // Step 2: Try alternative upload excluding failed targetId
-    const { url: altUrl } = await resolveStreamUrl(failedTrack, targetId ? [targetId] : [], true);
-    if (requestId !== currentPlayRequestId) return 'aborted';
+    // Step 2: ONLY try an alternative upload if the video itself was explicitly reported unavailable
+    // by YouTube (or for SoundCloud). NEVER substitute another upload on transient VPN/network timeouts!
+    const shouldTryAlt =
+      failedTrack.source === 'SC' ||
+      allowAlternative ||
+      freshRes.errorCode === 'YOUTUBE_PLAYABILITY_UNAVAILABLE';
 
-    if (altUrl) {
-      try {
-        await audioEngine.loadTrack(altUrl);
-        if (requestId !== currentPlayRequestId) return 'aborted';
-        await audioEngine.play();
-        if (requestId !== currentPlayRequestId) return 'aborted';
-        failedTrack.streamUrl = altUrl;
-        set((s: any) => ({
-          isPlaying: true,
-          isBuffering: false,
-          playbackError: null,
-          duration: audioEngine.duration || failedTrack.durationSec || s.duration || 0,
-          cachedTracks: upsertCachedTrack(s.cachedTracks, failedTrack, altUrl),
-        }));
-        useToastStore.getState().success(
-          'Stream Restored',
-          `Connected to alternative official source for "${failedTrack.title}".`
-        );
-        return 'recovered';
-      } catch (altPlayErr: any) {
-        if (requestId !== currentPlayRequestId) {
-          return 'aborted';
+    if (shouldTryAlt) {
+      const altRes = await resolveStreamUrl(failedTrack, targetId ? [targetId] : [], true);
+      if (!isStillActiveTrack()) return 'aborted';
+
+      if (altRes.url) {
+        try {
+          await audioEngine.loadTrack(altRes.url, trackCanonical);
+          if (!isStillActiveTrack()) return 'aborted';
+          await audioEngine.play();
+          if (!isStillActiveTrack()) return 'aborted';
+          failedTrack.streamUrl = altRes.url;
+          set((s: any) => ({
+            isPlaying: true,
+            isBuffering: false,
+            playbackError: null,
+            duration: audioEngine.duration || failedTrack.durationSec || s.duration || 0,
+            cachedTracks: upsertCachedTrack(s.cachedTracks, failedTrack, altRes.url),
+          }));
+          useToastStore.getState().success(
+            'Stream Restored',
+            `Connected to alternative official source for "${failedTrack.title}".`
+          );
+          return 'recovered';
+        } catch (altPlayErr: any) {
+          if (!isStillActiveTrack()) {
+            return 'aborted';
+          }
+          console.warn('[Player] Alternative source play failed:', altPlayErr);
         }
-        console.warn('[Player] Alternative source play failed:', altPlayErr);
       }
     }
   } catch (err: any) {
-    if (requestId !== currentPlayRequestId) {
+    if (!isStillActiveTrack()) {
       return 'aborted';
     }
     console.warn('[Player] Stream recovery error:', err);
@@ -767,7 +829,7 @@ const recoverAndPlayTrack = async (
     }
   }
 
-  return requestId !== currentPlayRequestId ? 'aborted' : 'failed';
+  return !isStillActiveTrack() ? 'aborted' : 'failed';
 };
 
 const STORAGE_KEY_VOLUME = 'otofy_saved_volume';
@@ -913,12 +975,21 @@ let guestLoadedCanonicalId: string | null = null;
 let guestRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let guestRetryCanonicalId: string | null = null;
 let guestRetryAttempts = 0;
+let guestSwitchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let lastGuestHardSeekMs = 0;
 const GUEST_HARD_SEEK_COOLDOWN_MS = 5000;
+const GUEST_TRACK_SWITCH_DEBOUNCE_MS = 220;
 
 function getTrackCanonicalKey(track: Track | null | undefined): string {
   if (!track) return '';
   return `${track.source === 'SC' ? 'SC' : 'YT'}:${track.sourceId || track.id}`;
+}
+
+function clearGuestSwitchDebounce(): void {
+  if (guestSwitchDebounceTimer) {
+    clearTimeout(guestSwitchDebounceTimer);
+    guestSwitchDebounceTimer = null;
+  }
 }
 
 function clearGuestRetryTimer(): void {
@@ -930,6 +1001,7 @@ function clearGuestRetryTimer(): void {
 }
 
 function resetGuestRecoveryState(): void {
+  clearGuestSwitchDebounce();
   clearGuestRetryTimer();
   guestLoadingCanonicalId = null;
   guestLoadedCanonicalId = null;
@@ -1093,10 +1165,21 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       clearTimeout(currentPrefetchTimer);
       currentPrefetchTimer = null;
     }
+    if (currentSecondPrefetchTimer) {
+      clearTimeout(currentSecondPrefetchTimer);
+      currentSecondPrefetchTimer = null;
+    }
 
-    // Stop any existing audio immediately to prevent old track from continuing in background
+    // Stop and unload any previous track immediately so slow/heavy streams (e.g. 30-min mixes)
+    // can never keep playing or emit late durationchange/timeupdate events into the new track.
+    const prevActive = get().activeTrack;
+    const isSwitchingTrack = !prevActive || getTrackCanonicalKey(prevActive) !== trackCanonical;
     try {
-      audioEngine.pause();
+      if (isSwitchingTrack) {
+        audioEngine.stopAndClearActiveTrack();
+      } else {
+        audioEngine.pause();
+      }
     } catch {}
 
     if (get().isCrossfading) {
@@ -1156,14 +1239,21 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
     });
     syncTaskbarState({ track, isPlaying: Boolean(get().isPlaying), isBuffering: true });
 
-    const handleFailureWithCircuitBreaker = async () => {
+    let watchdogSuperseded = false;
+    const isStillCurrentPlay = () =>
+      !watchdogSuperseded &&
+      requestId === currentPlayRequestId &&
+      getTrackCanonicalKey(get().activeTrack) === trackCanonical;
+
+    const handleFailureWithCircuitBreaker = async (allowAlternative = false) => {
       clearLoadWatchdog();
       if (requestId !== currentPlayRequestId) return;
       if (lastErrorHandledRequestId === requestId) return;
       lastErrorHandledRequestId = requestId;
+      watchdogSuperseded = true;
 
       invalidatePoisonedStream(track);
-      const outcome = await recoverAndPlayTrack(track, requestId, set);
+      const outcome = await recoverAndPlayTrack(track, requestId, set, allowAlternative);
       if (outcome === 'aborted' || requestId !== currentPlayRequestId) return;
 
       if (outcome === 'recovered') {
@@ -1238,24 +1328,25 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       syncDiscordPresence(track, true, 0, finalDur);
     };
 
-    // Watchdog prevents infinite loading/buffering (especially on SC HLS or background throttling)
+    // Watchdog prevents infinite loading/buffering (aligned with backend 18s hedged resolve budget)
     loadWatchdogKey = `play-${requestId}`;
     loadWatchdogTimer = setTimeout(() => {
       if (requestId !== currentPlayRequestId || loadWatchdogKey !== `play-${requestId}`) return;
-      console.warn(`[Player] Load/buffer watchdog expired (12s) for "${track.title}"`);
-      handleFailureWithCircuitBreaker();
-    }, 12000);
+      console.warn(`[Player] Load/buffer watchdog expired (20s) for "${track.title}"`);
+      handleFailureWithCircuitBreaker(false);
+    }, 20000);
 
     try {
-      const { url } = await resolveStreamUrl(track);
-      if (requestId !== currentPlayRequestId) {
+      const resolved = await resolveStreamUrl(track);
+      if (!isStillCurrentPlay()) {
         clearLoadWatchdog();
         return;
       }
 
-      if (url) {
-        await audioEngine.loadTrack(url);
-        if (requestId !== currentPlayRequestId) {
+      if (resolved.url) {
+        const url = resolved.url;
+        await audioEngine.loadTrack(url, trackCanonical);
+        if (!isStillCurrentPlay()) {
           clearLoadWatchdog();
           return;
         }
@@ -1270,7 +1361,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
         }
 
         await audioEngine.play();
-        if (requestId !== currentPlayRequestId) {
+        if (!isStillCurrentPlay()) {
           clearLoadWatchdog();
           return;
         }
@@ -1294,51 +1385,87 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
           };
         });
 
-        // Background Prefetch next track in queue for seamless instant 0ms switching
-        // Skip prefetch in Listen Together guest mode so struggling VPNs give 100% bandwidth to the active stream
+        // Background Prefetch upcoming tracks for instant 0ms switching:
+        // - Normal playback: +1 track at 1000ms, +2 track at 2500ms (non-shuffle)
+        // - Listen Together guest: +1 track at 3000ms ONLY after stable playback (lightweight JSON resolve, no audio bytes)
+        const prefetchTrackAt = (candidate: Track | undefined) => {
+          if (!candidate || candidate.streamUrl) return;
+          resolveStreamUrl(candidate, [], false, true)
+            .then(({ url: nextUrl }) => {
+              if (nextUrl && requestId === currentPlayRequestId) {
+                candidate.streamUrl = nextUrl;
+              }
+            })
+            .catch(() => {});
+        };
+
         if (!listenTogetherService.isGuestMode()) {
           currentPrefetchTimer = setTimeout(() => {
-          if (requestId !== currentPlayRequestId) return;
-          const { queue: currentQueue, queueIndex: curIdx, isShuffle: shuffle } = get();
-          if (currentQueue.length > 1) {
-            let nextIdx: number;
-            if (curIdx + 1 < currentQueue.length && currentQueue[curIdx + 1]?.isSongRequest) {
-              nextIdx = curIdx + 1;
-            } else if (get().activeTrack?.isSongRequest) {
-              const resumeIdx =
-                resumeIndexAfterSongRequests !== null ? resumeIndexAfterSongRequests : curIdx + 1;
-              nextIdx = resumeIdx >= 0 && resumeIdx < currentQueue.length ? resumeIdx : 0;
-            } else if (shuffle) {
-              nextIdx = peekNextShuffleQueueIndex(currentQueue.length, curIdx);
-            } else {
-              nextIdx = curIdx + 1;
-              if (nextIdx >= currentQueue.length) nextIdx = 0;
+            if (requestId !== currentPlayRequestId) return;
+            const { queue: currentQueue, queueIndex: curIdx, isShuffle: shuffle } = get();
+            if (currentQueue.length > 1) {
+              let nextIdx: number;
+              if (curIdx + 1 < currentQueue.length && currentQueue[curIdx + 1]?.isSongRequest) {
+                nextIdx = curIdx + 1;
+              } else if (get().activeTrack?.isSongRequest) {
+                const resumeIdx =
+                  resumeIndexAfterSongRequests !== null ? resumeIndexAfterSongRequests : curIdx + 1;
+                nextIdx = resumeIdx >= 0 && resumeIdx < currentQueue.length ? resumeIdx : 0;
+              } else if (shuffle) {
+                nextIdx = peekNextShuffleQueueIndex(currentQueue.length, curIdx);
+              } else {
+                nextIdx = curIdx + 1;
+                if (nextIdx >= currentQueue.length) nextIdx = 0;
+              }
+              prefetchTrackAt(currentQueue[nextIdx]);
+
+              // Prefetch +2 track when playing sequentially so 2 rapid skips in a row are both 0ms
+              if (!shuffle && currentQueue.length > 2) {
+                const nextNextIdx = (nextIdx + 1) % currentQueue.length;
+                if (nextNextIdx !== curIdx && nextNextIdx !== nextIdx) {
+                  currentSecondPrefetchTimer = setTimeout(() => {
+                    if (requestId !== currentPlayRequestId) return;
+                    const latestSt = get();
+                    if (!latestSt.isPlaying || latestSt.isBuffering) return;
+                    prefetchTrackAt(latestSt.queue[nextNextIdx]);
+                  }, 1500);
+                }
+              }
             }
-            const nextTrackCandidate = currentQueue[nextIdx];
-            if (nextTrackCandidate && !nextTrackCandidate.streamUrl) {
-              resolveStreamUrl(nextTrackCandidate)
-                .then(({ url: nextUrl }) => {
-                  if (nextUrl && requestId === currentPlayRequestId) {
-                    nextTrackCandidate.streamUrl = nextUrl;
-                  }
-                })
-                .catch(() => {});
+          }, 1000);
+        } else {
+          currentPrefetchTimer = setTimeout(() => {
+            if (requestId !== currentPlayRequestId) return;
+            if (!listenTogetherService.isGuestMode()) return;
+            const latestSt = get();
+            if (!latestSt.isPlaying || latestSt.isBuffering) return;
+            const { queue: currentQueue, queueIndex: curIdx } = latestSt;
+            if (currentQueue.length > 1) {
+              const nextIdx = curIdx + 1 < currentQueue.length ? curIdx + 1 : 0;
+              if (nextIdx !== curIdx) {
+                prefetchTrackAt(currentQueue[nextIdx]);
+              }
             }
-          }
-        }, 1500);
+          }, 3000);
         }
 
         finalizePlayStart();
       } else {
-        await handleFailureWithCircuitBreaker();
+        if (resolved.errorCode === 'ABORTED') {
+          clearLoadWatchdog();
+          return;
+        }
+        await handleFailureWithCircuitBreaker(
+          resolved.errorCode === 'YOUTUBE_PLAYABILITY_UNAVAILABLE'
+        );
       }
     } catch (err: any) {
-      if (requestId !== currentPlayRequestId) {
+      if (!isStillCurrentPlay()) {
         clearLoadWatchdog();
         return;
       }
       console.error('[Player] Playback failed:', err);
-      await handleFailureWithCircuitBreaker();
+      await handleFailureWithCircuitBreaker(false);
     }
   },
 
@@ -1911,6 +2038,57 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       return { queue: nextQ, queueIndex: nextIdx };
     });
     scheduleSongRequestSnapshotSync(true);
+    if (listenTogetherService.isHostMode()) {
+      const st = get();
+      listenTogetherService.notifyHostEvent(
+        st.activeTrack,
+        st.isPlaying,
+        audioEngine.currentTime || st.currentTime || 0,
+        st.queue
+      );
+    }
+  },
+
+  reorderQueue: (fromIndex: number, toIndex: number) => {
+    if (listenTogetherService.isGuestMode()) return;
+    set((s) => {
+      if (
+        fromIndex === toIndex ||
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= s.queue.length ||
+        toIndex >= s.queue.length
+      ) {
+        return s;
+      }
+      const nextQ = [...s.queue];
+      const [moved] = nextQ.splice(fromIndex, 1);
+      if (!moved) return s;
+      nextQ.splice(toIndex, 0, moved);
+
+      let nextIdx = s.queueIndex;
+      if (s.queueIndex === fromIndex) {
+        nextIdx = toIndex;
+      } else if (fromIndex < s.queueIndex && toIndex >= s.queueIndex) {
+        nextIdx = s.queueIndex - 1;
+      } else if (fromIndex > s.queueIndex && toIndex <= s.queueIndex) {
+        nextIdx = s.queueIndex + 1;
+      }
+
+      plannedNextShuffleIndex = null;
+      persistLastQueue(nextQ, nextIdx, s.queueSource);
+      return { queue: nextQ, queueIndex: nextIdx };
+    });
+    scheduleSongRequestSnapshotSync(true);
+    if (listenTogetherService.isHostMode()) {
+      const st = get();
+      listenTogetherService.notifyHostEvent(
+        st.activeTrack,
+        st.isPlaying,
+        audioEngine.currentTime || st.currentTime || 0,
+        st.queue
+      );
+    }
   },
 
   clearQueue: () => {
@@ -1985,7 +2163,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
             'crossfade',
             `sr-interrupt from="${prevTrack?.title || ''}" to="${srTrack.title}" dur=${crossfadeSec}s`
           );
-          await audioEngine.crossfadeTo(url, crossfadeSec);
+          await audioEngine.crossfadeTo(url, crossfadeSec, getTrackCanonicalKey(srTrack));
           if (requestId !== currentPlayRequestId) {
             set({ isCrossfading: false });
             return;
@@ -2248,7 +2426,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
             'crossfade',
             `sr-play-now from="${prevTrack?.title || ''}" to="${targetTrack.title}" dur=${crossfadeSec}s`
           );
-          await audioEngine.crossfadeTo(url, crossfadeSec);
+          await audioEngine.crossfadeTo(url, crossfadeSec, getTrackCanonicalKey(targetTrack));
           if (requestId !== currentPlayRequestId) {
             set({ isCrossfading: false });
             return;
@@ -2521,7 +2699,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
                 if (url) {
                   const prevTrack = get().activeTrack;
                   logPlaybackEvent('crossfade', `from="${prevTrack?.title || ''}" to="${nextTrack.title}" dur=${crossfadeDuration}s`);
-                  await audioEngine.crossfadeTo(url, crossfadeDuration);
+                  await audioEngine.crossfadeTo(url, crossfadeDuration, getTrackCanonicalKey(nextTrack));
                   if (crossfadeReqId !== currentPlayRequestId) {
                     set({ isCrossfading: false });
                     return;
@@ -2645,11 +2823,19 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
     const onDurationChange = (e: Event) => {
       const target = e.target as HTMLAudioElement;
       if (target === audioEngine.activeAudioElement) {
+        const active = get().activeTrack;
+        const activeKey = getTrackCanonicalKey(active);
+        if (
+          audioEngine.isElementUnloading(target) ||
+          !audioEngine.hasActiveSource ||
+          (activeKey && audioEngine.activeTrackKey && !audioEngine.isAudioForTrack(target, activeKey))
+        ) {
+          return;
+        }
         const rawDur = target.duration;
         if (Number.isFinite(rawDur) && rawDur > 0) {
           set({ duration: rawDur });
         } else {
-          const active = get().activeTrack;
           const fallback = active?.durationSec || parseDurationToSeconds(active?.duration) || get().duration || 0;
           if (fallback > 0) {
             set({ duration: fallback });
@@ -2810,13 +2996,17 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
     const onCanPlay = (e: Event) => {
       const target = e.target as HTMLAudioElement;
       if (target === audioEngine.activeAudioElement) {
+        const active = get().activeTrack;
+        const activeKey = getTrackCanonicalKey(active);
+        if (activeKey && audioEngine.activeTrackKey && !audioEngine.isAudioForTrack(target, activeKey)) {
+          return;
+        }
         set({ isBuffering: false });
         syncTaskbarState({ isBuffering: false });
         listenTogetherService.notifyHostBuffering(false, target.currentTime);
         if (listenTogetherService.isGuestMode()) {
-          const active = get().activeTrack;
-          if (active) {
-            guestLoadedCanonicalId = getTrackCanonicalKey(active);
+          if (active && audioEngine.isAudioForTrack(target, activeKey)) {
+            guestLoadedCanonicalId = activeKey;
             guestRetryAttempts = 0;
             clearGuestRetryTimer();
             listenTogetherService.setGuestStreamStatus('idle', 0);
@@ -3203,9 +3393,9 @@ if (typeof window !== 'undefined' && initialSavedTrack) {
 
       // 2. Pre-resolve stream URL in background so clicking Play is instantaneous
       const bootReqId = currentPlayRequestId;
-      const { url } = await resolveStreamUrl(initialSavedTrack);
+      const { url } = await resolveStreamUrl(initialSavedTrack, [], false, true);
       if (url && bootReqId === currentPlayRequestId && !usePlayerStore.getState().isPlaying) {
-        await audioEngine.loadTrack(url);
+        await audioEngine.loadTrack(url, getTrackCanonicalKey(initialSavedTrack));
       }
     } catch (err) {
       console.warn('[PlayerStore] Cold start preparation failed:', err);
@@ -3316,37 +3506,74 @@ function applyGuestAnchorSync(
   }
 
   const currentCanonical = getTrackCanonicalKey(st.activeTrack);
-  const dur = st.duration || track.durationSec || 0;
-  const clampedTarget = dur > 1 ? Math.min(Math.max(0, livePositionSec), Math.max(0, dur - 0.25)) : Math.max(0, livePositionSec);
+  const incomingDur = track.durationSec || parseDurationToSeconds(track.duration) || 0;
 
-  // Track changed: reset retry backoff and load the new track cleanly
+  // Track changed: NEVER inherit st.duration from the previous track (e.g. a 30-min mix),
+  // immediately clear any previous audio deck, reset retry backoff, and load the new track cleanly.
   if (currentCanonical !== canonicalId) {
+    const clampedIncoming =
+      incomingDur > 1
+        ? Math.min(Math.max(0, livePositionSec), Math.max(0, incomingDur - 0.25))
+        : Math.max(0, livePositionSec);
+
     if (guestLoadingCanonicalId === canonicalId) {
       // Keep UI timer aligned while loading
-      usePlayerStore.setState({ currentTime: clampedTarget });
+      usePlayerStore.setState({ currentTime: clampedIncoming, duration: incomingDur });
       return;
     }
     guestRetryAttempts = 0;
+    clearGuestSwitchDebounce();
     clearGuestRetryTimer();
+    guestLoadedCanonicalId = null;
+    guestLoadingCanonicalId = null;
+    currentPlayRequestId++;
+    clearLoadWatchdog();
+    audioEngine.setPlaybackRate(1);
+    audioEngine.stopAndClearActiveTrack();
+
     if (!isPlaying) {
-      // Show track metadata at host position without wasting network on a paused room
-      guestLoadedCanonicalId = null;
-      guestLoadingCanonicalId = null;
-      audioEngine.setPlaybackRate(1);
+      // Discard previous audio completely and show new track metadata at host position
       usePlayerStore.setState({
         activeTrack: track,
         queue: anchor.queue.length > 0 ? anchor.queue : [track],
-        currentTime: clampedTarget,
-        duration: dur,
+        currentTime: clampedIncoming,
+        duration: incomingDur,
         isPlaying: false,
         isBuffering: false,
+        playbackError: null,
       });
       listenTogetherService.setGuestStreamStatus('idle', 0);
       return;
     }
-    loadGuestTrack(anchor, false);
+
+    // Show the new track in UI immediately, then debounce actual YouTube stream resolve by 220ms
+    // so rapid host skipping (e.g. 5 skips in 1 second) only resolves the final destination track.
+    usePlayerStore.setState({
+      activeTrack: track,
+      queue: anchor.queue.length > 0 ? anchor.queue : [track],
+      currentTime: clampedIncoming,
+      duration: incomingDur,
+      isPlaying: false,
+      isBuffering: true,
+      playbackError: null,
+    });
+    listenTogetherService.setGuestStreamStatus('loading', 0);
+    guestSwitchDebounceTimer = setTimeout(() => {
+      guestSwitchDebounceTimer = null;
+      if (!listenTogetherService.isGuestMode()) return;
+      const latest = listenTogetherService.getGuestAnchor();
+      if (!latest?.track || !latest.isPlaying) return;
+      if (latest.canonicalId !== canonicalId) {
+        applyGuestAnchorSync(latest, listenTogetherService.getGuestLiveTargetPositionSec(), 'update');
+        return;
+      }
+      loadGuestTrack(latest, false);
+    }, GUEST_TRACK_SWITCH_DEBOUNCE_MS);
     return;
   }
+
+  const dur = st.duration || incomingDur;
+  const clampedTarget = dur > 1 ? Math.min(Math.max(0, livePositionSec), Math.max(0, dur - 0.25)) : Math.max(0, livePositionSec);
 
   const hasLoadedAudio =
     guestLoadedCanonicalId === canonicalId &&
@@ -3367,8 +3594,9 @@ function applyGuestAnchorSync(
       return;
     }
 
-    // Never spawn overlapping playTrack calls while already loading or waiting in backoff
+    // Never spawn overlapping playTrack calls while already loading, debouncing, or waiting in backoff
     if (guestLoadingCanonicalId === canonicalId) return;
+    if (guestSwitchDebounceTimer !== null) return;
     if (guestRetryTimer !== null) return;
 
     // On explicit host update (play/seek) or if retries were exhausted, trigger one fresh retry attempt
@@ -3464,6 +3692,7 @@ listenTogetherService.setGuestRetryHandler(() => {
 
 listenTogetherService.subscribe((snap) => {
   if (snap.role !== 'guest') {
+    clearGuestSwitchDebounce();
     clearGuestRetryTimer();
     guestLoadingCanonicalId = null;
     guestLoadedCanonicalId = null;

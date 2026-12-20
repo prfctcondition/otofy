@@ -20,6 +20,7 @@ export interface RoomMemberAttachment {
   name: string;
   computerName?: string;
   avatar?: string;
+  badge?: 'creator';
   device: 'desktop' | 'mobile';
   joinedAtMs: number;
   approved: boolean;
@@ -76,6 +77,7 @@ export class ListenRoomDO extends DurableObject {
     name: string;
     computerName?: string;
     avatar?: string;
+    badge?: 'creator';
     device: 'desktop' | 'mobile';
   }> {
     const sockets = this.ctx.getWebSockets();
@@ -85,6 +87,7 @@ export class ListenRoomDO extends DurableObject {
       name: string;
       computerName?: string;
       avatar?: string;
+      badge?: 'creator';
       device: 'desktop' | 'mobile';
     }> = [];
     for (const ws of sockets) {
@@ -96,6 +99,7 @@ export class ListenRoomDO extends DurableObject {
           name: att.name,
           computerName: att.computerName || att.name,
           avatar: att.avatar,
+          ...(att.badge ? { badge: att.badge } : {}),
           device: att.device,
         });
       }
@@ -172,6 +176,7 @@ export class ListenRoomDO extends DurableObject {
     const name = (url.searchParams.get('name') || (roleParam === 'host' ? 'Host' : 'Listener')).slice(0, 48);
     const computerName = (url.searchParams.get('computerName') || name).slice(0, 64);
     const avatar = url.searchParams.get('avatar') || undefined;
+    const badge = url.searchParams.get('badge') === 'creator' ? 'creator' : undefined;
     const device = url.searchParams.get('device') === 'mobile' ? 'mobile' : 'desktop';
     const clientId = url.searchParams.get('clientId') || crypto.randomUUID();
 
@@ -184,6 +189,7 @@ export class ListenRoomDO extends DurableObject {
       name,
       computerName,
       avatar,
+      ...(badge ? { badge } : {}),
       device,
       joinedAtMs: Date.now(),
       approved: roleParam === 'host',
@@ -261,6 +267,7 @@ export class ListenRoomDO extends DurableObject {
       name,
       computerName,
       avatar,
+      ...(badge ? { badge } : {}),
       device,
     });
     for (const hws of hostSockets) {
@@ -379,6 +386,37 @@ export class ListenRoomDO extends DurableObject {
         members: this.getMembers().filter((m) => m.role === 'host'),
         hostName: state.hostName,
         active: false,
+      });
+      return;
+    }
+
+    if (msg.type === 'room:profile_update') {
+      if (typeof msg.name === 'string' && msg.name.trim()) {
+        att.name = msg.name.trim().slice(0, 48);
+      }
+      if (msg.avatar === null) {
+        att.avatar = undefined;
+      } else if (typeof msg.avatar === 'string' && (msg.avatar.startsWith('http://') || msg.avatar.startsWith('https://'))) {
+        att.avatar = msg.avatar.slice(0, 512);
+      }
+      if (msg.badge === 'creator') {
+        att.badge = 'creator';
+      } else if (msg.badge === null) {
+        att.badge = undefined;
+      }
+      ws.serializeAttachment(att);
+
+      if (att.role === 'host') {
+        state.hostName = att.name;
+        state.hostAvatar = att.avatar;
+        await this.saveState(state);
+      }
+
+      this.broadcast({
+        type: 'room:members',
+        members: this.getMembers(),
+        hostName: state.hostName,
+        active: state.active,
       });
       return;
     }

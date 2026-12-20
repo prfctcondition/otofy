@@ -4,6 +4,8 @@ import {
   cloudRegister,
   cloudRefreshToken,
   cloudFetchMe,
+  cloudUploadAvatar,
+  cloudDeleteAvatar,
   flushSyncOutbox,
   pullAndApplySyncDelta,
   pushInitialLibrarySnapshot,
@@ -14,6 +16,7 @@ import {
   resetLocalLibraryForAccountSwitch,
   userSyncSocket,
   OTOFY_CLOUD_URL,
+  type CloudAuthSession,
   type CloudUserProfile,
 } from '../services/otofyCloudService';
 import {
@@ -22,6 +25,12 @@ import {
   type ListenTogetherJoinRequest,
 } from '../services/listenTogetherService';
 import { useToastStore } from './toastStore';
+
+import { compressAvatarToWebP } from '../utils/avatarCompression';
+
+const CREATOR_EMAIL = 'redacted@example.invalid';
+const getBadgeForUser = (user?: CloudUserProfile | null): 'creator' | undefined =>
+  user?.email?.trim().toLowerCase() === CREATOR_EMAIL ? 'creator' : undefined;
 
 const AUTH_STORAGE_KEY = 'otofy_cloud_auth_v1';
 
@@ -58,6 +67,7 @@ interface CloudAccountState {
   refreshToken: string | null;
   expiresAtMs: number;
   isSyncing: boolean;
+  isUploadingAvatar: boolean;
   lastSyncedAt: number | null;
   syncError: string | null;
 
@@ -83,6 +93,8 @@ interface CloudAccountState {
   openDiscordOAuth: () => void;
   logout: () => void;
   syncNow: (options?: { uploadSnapshotIfFirst?: boolean }) => Promise<void>;
+  uploadAvatar: (file: File) => Promise<{ bytes: number; width: number }>;
+  removeAvatar: () => Promise<void>;
 
   // Listen Together Actions
   joinListenTogether: (token: string) => void;
@@ -179,6 +191,11 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
       refreshToken: session.refreshToken,
       expiresAtMs: session.expiresAtMs,
     });
+    listenTogetherService.updateLocalProfile(
+      session.user.username,
+      session.user.avatarUrl || null,
+      getBadgeForUser(session.user) ?? null
+    );
     connectSyncWs(session.accessToken);
     await get().syncNow({ uploadSnapshotIfFirst: !isAccountSwitch });
   };
@@ -189,6 +206,7 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
     refreshToken: initialAuth?.refreshToken || null,
     expiresAtMs: initialAuth?.expiresAtMs || 0,
     isSyncing: false,
+    isUploadingAvatar: false,
     lastSyncedAt: null,
     syncError: null,
 
@@ -277,6 +295,7 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
       userSyncSocket.disconnect();
       saveStoredAuth(null);
       void clearSyncOutbox();
+      listenTogetherService.updateLocalProfile('', null, null);
       set({
         user: null,
         accessToken: null,
@@ -286,6 +305,72 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
         syncError: null,
       });
       useToastStore.getState().info('Otofy Cloud', 'Signed out');
+    },
+
+    uploadAvatar: async (file: File) => {
+      const token = await ensureValidToken();
+      const cur = get();
+      if (!token || !cur.user) {
+        throw new Error('Please sign in to Otofy Cloud first.');
+      }
+      set({ isUploadingAvatar: true });
+      let previewUrlToRevoke: string | null = null;
+      try {
+        const compressed = await compressAvatarToWebP(file);
+        previewUrlToRevoke = compressed.previewUrl;
+        const { avatarUrl, bytes } = await cloudUploadAvatar(token, compressed.blob);
+        const updatedUser: CloudUserProfile = { ...cur.user, avatarUrl };
+        const session: CloudAuthSession = {
+          accessToken: token,
+          refreshToken: get().refreshToken || cur.refreshToken || '',
+          expiresAtMs: get().expiresAtMs || cur.expiresAtMs,
+          user: updatedUser,
+        };
+        saveStoredAuth(session);
+        set({ user: updatedUser });
+        listenTogetherService.updateLocalProfile(
+          updatedUser.username,
+          avatarUrl,
+          getBadgeForUser(updatedUser) ?? null
+        );
+        const kb = (bytes / 1024).toFixed(1);
+        useToastStore.getState().success('Avatar Updated', `Compressed to ${compressed.width}×${compressed.height} WebP (${kb} KB).`);
+        return { bytes, width: compressed.width };
+      } finally {
+        if (previewUrlToRevoke) {
+          try {
+            URL.revokeObjectURL(previewUrlToRevoke);
+          } catch {}
+        }
+        set({ isUploadingAvatar: false });
+      }
+    },
+
+    removeAvatar: async () => {
+      const token = await ensureValidToken();
+      const cur = get();
+      if (!token || !cur.user) return;
+      set({ isUploadingAvatar: true });
+      try {
+        await cloudDeleteAvatar(token);
+        const updatedUser: CloudUserProfile = { ...cur.user, avatarUrl: null };
+        const session: CloudAuthSession = {
+          accessToken: token,
+          refreshToken: get().refreshToken || cur.refreshToken || '',
+          expiresAtMs: get().expiresAtMs || cur.expiresAtMs,
+          user: updatedUser,
+        };
+        saveStoredAuth(session);
+        set({ user: updatedUser });
+        listenTogetherService.updateLocalProfile(
+          updatedUser.username,
+          null,
+          getBadgeForUser(updatedUser) ?? null
+        );
+        useToastStore.getState().info('Avatar Removed', 'Reverted to default initial badge.');
+      } finally {
+        set({ isUploadingAvatar: false });
+      }
     },
 
     syncNow: async (options) => {
@@ -316,8 +401,13 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
 
     joinListenTogether: (token) => {
       const user = get().user;
-      const name = user?.username || 'Listener';
-      listenTogetherService.joinRoom(token, name, user?.avatarUrl || undefined);
+      const name = user?.username || '';
+      listenTogetherService.joinRoom(
+        token,
+        name,
+        user?.avatarUrl || undefined,
+        getBadgeForUser(user)
+      );
       useToastStore.getState().info('Listen Together', 'Waiting for host approval...');
     },
 
@@ -366,7 +456,11 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
     copyListenTogetherLink: async () => {
       const user = get().user;
       if (get().ltRole === 'idle') {
-        listenTogetherService.ensureHosting(user?.username || 'Host', user?.avatarUrl || undefined);
+        listenTogetherService.ensureHosting(
+          user?.username || '',
+          user?.avatarUrl || undefined,
+          getBadgeForUser(user)
+        );
       }
       const url = listenTogetherService.getInviteUrl();
       try {

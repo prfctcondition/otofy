@@ -193,7 +193,7 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
   return (
     <footer
       id="dock-player-bar"
-      className="h-[84px] w-full shrink-0 px-3 sm:px-6 grid grid-cols-[minmax(0,1fr)_minmax(240px,460px)_minmax(0,1fr)] items-center gap-2 sm:gap-4 select-none liquid-glass-panel rounded-2xl relative z-40"
+      className="h-[84px] w-full shrink-0 px-3 sm:px-5 grid grid-cols-[minmax(140px,1fr)_minmax(210px,min(440px,38vw))_auto] items-center gap-2 sm:gap-3 select-none liquid-glass-panel rounded-2xl relative z-40"
     >
       <div
         onContextMenu={(e) => {
@@ -423,7 +423,7 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
       </div>
 
       {/* Right side controls */}
-      <div className="flex items-center justify-end gap-1 sm:gap-1.5 text-[#64748B] dark:text-white/70 min-w-0">
+      <div className="flex items-center justify-end gap-0.5 sm:gap-1 lg:gap-1.5 text-[#64748B] dark:text-white/70 shrink-0 justify-self-end">
         <ListenTogetherBarWidget />
         <ConnectDevicesButton />
         <button
@@ -479,7 +479,7 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
             onPointerMove={handleVolumePointerMove}
             onPointerUp={handleVolumePointerUp}
             onPointerCancel={handleVolumePointerUp}
-            className="relative w-14 sm:w-20 md:w-24 flex items-center group h-6 cursor-pointer shrink-0 touch-none select-none"
+            className="relative w-12 md:w-20 lg:w-24 flex items-center group h-6 cursor-pointer shrink-0 touch-none select-none"
             title={`Volume: ${Math.round((isMuted ? 0 : volume) * 100)}%`}
           >
             <div className="w-full h-1.5 group-hover:h-2 bg-black/[0.08] dark:bg-white/[0.12] rounded-full overflow-hidden transition-all duration-200 shadow-[inset_0_1px_1.5px_rgba(0,0,0,0.06)]">
