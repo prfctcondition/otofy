@@ -14,6 +14,7 @@ export interface CloudUserProfile {
   email?: string;
   username: string;
   avatarUrl?: string | null;
+  badge?: 'creator' | 'crimson' | null;
 }
 
 export interface CloudAuthSession {
@@ -274,6 +275,7 @@ export async function cloudFetchMe(accessToken: string): Promise<CloudUserProfil
     email: data.email,
     username: data.username || data.email?.split('@')[0] || 'User',
     avatarUrl: data.avatarUrl || null,
+    badge: data.badge === 'creator' || data.badge === 'crimson' ? data.badge : null,
   };
 }
 

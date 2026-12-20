@@ -57,7 +57,10 @@ function extractBearerToken(request: Request, url: URL): string | null {
   return qToken ? qToken.trim() : null;
 }
 
-async function fetchSupabaseUser(env: Env, jwt: string): Promise<{ id: string; email?: string; user_metadata?: any } | null> {
+async function fetchSupabaseUser(
+  env: Env,
+  jwt: string
+): Promise<{ id: string; email?: string; user_metadata?: any; app_metadata?: any } | null> {
   const res = await fetch(`${env.SUPABASE_URL}/auth/v1/user`, {
     headers: {
       apikey: env.SUPABASE_ANON_KEY,
@@ -101,7 +104,7 @@ export default {
       return jsonResponse({
         ok: true,
         service: 'otofy-cloud',
-        version: '1.2.3',
+        version: '1.2.4',
         serverNowMs: Date.now(),
         ...(dbOk !== undefined ? { dbOk } : {}),
       });
@@ -201,11 +204,15 @@ export default {
       if (!jwt) return jsonResponse({ error: 'Missing bearer token' }, 401);
       const user = await fetchSupabaseUser(env, jwt);
       if (!user) return jsonResponse({ error: 'Invalid or expired token' }, 401);
+      const rawBadge = user.app_metadata?.otofy_badge;
+      const badge: 'creator' | 'crimson' | null =
+        rawBadge === 'creator' || rawBadge === 'crimson' ? rawBadge : null;
       return jsonResponse({
         id: user.id,
         email: user.email,
         username: user.user_metadata?.username || user.user_metadata?.full_name || user.email?.split('@')[0] || 'User',
         avatarUrl: user.user_metadata?.avatar_url || null,
+        badge,
       });
     }
 

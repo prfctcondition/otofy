@@ -235,6 +235,25 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
       }
       connectSyncWs(token);
       void get().syncNow();
+      // Refresh profile (username, avatarUrl, server-assigned badge) silently on startup
+      void cloudFetchMe(token)
+        .then((freshUser) => {
+          const st = get();
+          if (!st.accessToken || st.user?.id !== freshUser.id) return;
+          saveStoredAuth({
+            accessToken: st.accessToken,
+            refreshToken: st.refreshToken || '',
+            expiresAtMs: st.expiresAtMs,
+            user: freshUser,
+          });
+          set({ user: freshUser });
+          listenTogetherService.updateLocalProfile(
+            freshUser.username,
+            freshUser.avatarUrl || null,
+            getBadgeForUser(freshUser) ?? null
+          );
+        })
+        .catch(() => {});
     },
 
     loginWithEmail: async (email, password) => {

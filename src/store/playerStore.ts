@@ -333,7 +333,9 @@ const syncDiscordPresence = (
 
   if (isPlaying && track && ltEnabled && ltSnap.role !== 'guest') {
     const badge: 'creator' | 'crimson' | undefined =
-      cloudUser?.badge === 'creator' || cloudUser?.badge === 'crimson' ? cloudUser.badge : undefined;
+      cloudUser?.badge === 'creator' || cloudUser?.badge === 'crimson'
+        ? cloudUser.badge
+        : undefined;
     listenTogetherService.ensureHosting(
       cloudUser?.username || '',
       cloudUser?.avatarUrl || undefined,
