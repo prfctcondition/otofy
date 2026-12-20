@@ -107,6 +107,19 @@ npm run dist
 
 ---
 
+## Regional Restrictions & VPN Setup
+
+If tracks fail to load, downloads return `403 Forbidden`, or lyrics, covers, cloud sync, or updates do not work due to regional restrictions or DPI filtering (for example, in Russia), see the VPN & DPI-bypass guide:
+
+**[English](docs/VPN_GUIDE.md)** · **[Русский](docs/VPN_GUIDE.ru.md)**
+
+It includes:
+- Full list of Otofy domains and processes (`Otofy.exe`, bundled `ffmpeg.exe`) audited from source
+- Why **TUN mode** is recommended over System Proxy
+- Ready-to-use rules for **NekoBox / NekoRay / Throne**, **v2rayN**, **Hiddify**, **Happ**, **Clash Verge Rev / Mihomo**, **AmneziaVPN**, **Zapret**, and **ByeDPI / Proxifier**
+
+---
+
 ## Stack
 
 Electron 36 · React 19 · TypeScript 5.8 · Tailwind CSS 4 · Zustand · Dexie (IndexedDB) · Web Audio API · hls.js · FFmpeg
