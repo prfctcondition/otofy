@@ -193,14 +193,14 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
   return (
     <footer
       id="dock-player-bar"
-      className="h-[84px] w-full shrink-0 px-3 sm:px-5 grid grid-cols-[minmax(140px,1fr)_minmax(210px,min(440px,38vw))_auto] items-center gap-2 sm:gap-3 select-none liquid-glass-panel rounded-2xl relative z-40"
+      className="h-[84px] w-full shrink-0 px-3 sm:px-5 grid grid-cols-[minmax(140px,1fr)_minmax(210px,min(440px,36vw))_minmax(max-content,1fr)] items-center gap-2 sm:gap-3 select-none liquid-glass-panel rounded-2xl relative z-40"
     >
       <div
         onContextMenu={(e) => {
           e.preventDefault();
           useContextMenuStore.getState().openTrackMenu(activeTrack, e.clientX, e.clientY);
         }}
-        className="flex items-center gap-2 sm:gap-3 min-w-0 w-full max-w-full overflow-hidden cursor-context-menu"
+        className="flex items-center gap-2 sm:gap-3 min-w-0 w-full max-w-[340px] overflow-hidden cursor-context-menu"
       >
         <button
           type="button"
