@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>音 · Otofy — Join Listen Together</title>
+  <title>Otofy - Join Listen Together</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
@@ -225,6 +225,7 @@
       var statusText = document.getElementById('status-text');
 
       if (!token || !/^[a-zA-Z0-9_-]{6,32}$/.test(token)) {
+        document.title = 'Otofy - Invalid Session Link';
         dotEl.classList.add('offline');
         statusText.textContent = 'Invalid Link';
         headline.textContent = 'Session link is invalid';
@@ -245,6 +246,7 @@
         .then(function (info) {
           if (!info) return;
           if (!info.active) {
+            document.title = 'Otofy - Session Ended';
             dotEl.classList.add('offline');
             statusText.textContent = 'Session Ended';
             headline.textContent = 'This session has ended';
@@ -253,6 +255,7 @@
           }
           var host = info.hostName || 'Someone';
           var count = info.listenersCount || 1;
+          document.title = 'Otofy - Listen with ' + host;
           statusText.textContent = host + ' · ' + count + ' listening';
           if (info.track && info.track.title) {
             headline.textContent = info.track.title;
