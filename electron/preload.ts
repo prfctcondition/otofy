@@ -298,6 +298,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('app:consume-pending-deep-link'),
   getComputerName: () =>
     ipcRenderer.invoke('app:get-computer-name'),
+  flashFrame: (flash: boolean) =>
+    ipcRenderer.send('window:flash-frame', Boolean(flash)),
+  setActiveListenTogetherSession: (session: { role: 'host' | 'guest'; token: string; clientId: string } | null) =>
+    ipcRenderer.send('lt:set-active-session', session),
   getConnectStatus: () =>
     ipcRenderer.invoke('connect:get-status'),
   setConnectEnabled: (enabled: boolean) =>

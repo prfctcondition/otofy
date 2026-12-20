@@ -4,6 +4,7 @@ import {
   cloudRegister,
   cloudRefreshToken,
   cloudFetchMe,
+  cloudUpdateUsername,
   cloudUploadAvatar,
   cloudDeleteAvatar,
   flushSyncOutbox,
@@ -26,11 +27,10 @@ import {
 } from '../services/listenTogetherService';
 import { useToastStore } from './toastStore';
 
-import { compressAvatarToWebP } from '../utils/avatarCompression';
+import { compressAvatarToWebP, type AvatarCropRect } from '../utils/avatarCompression';
 
-const CREATOR_EMAIL = 'redacted@example.invalid';
-const getBadgeForUser = (user?: CloudUserProfile | null): 'creator' | undefined =>
-  user?.email?.trim().toLowerCase() === CREATOR_EMAIL ? 'creator' : undefined;
+const getBadgeForUser = (user?: CloudUserProfile | null): 'creator' | 'crimson' | undefined =>
+  user?.badge === 'creator' || user?.badge === 'crimson' ? user.badge : undefined;
 
 const AUTH_STORAGE_KEY = 'otofy_cloud_auth_v1';
 
@@ -68,6 +68,7 @@ interface CloudAccountState {
   expiresAtMs: number;
   isSyncing: boolean;
   isUploadingAvatar: boolean;
+  isUpdatingUsername: boolean;
   lastSyncedAt: number | null;
   syncError: string | null;
 
@@ -93,8 +94,9 @@ interface CloudAccountState {
   openDiscordOAuth: () => void;
   logout: () => void;
   syncNow: (options?: { uploadSnapshotIfFirst?: boolean }) => Promise<void>;
-  uploadAvatar: (file: File) => Promise<{ bytes: number; width: number }>;
+  uploadAvatar: (file: File, crop?: AvatarCropRect) => Promise<{ bytes: number; width: number }>;
   removeAvatar: () => Promise<void>;
+  updateUsername: (newUsername: string) => Promise<string>;
 
   // Listen Together Actions
   joinListenTogether: (token: string) => void;
@@ -207,6 +209,7 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
     expiresAtMs: initialAuth?.expiresAtMs || 0,
     isSyncing: false,
     isUploadingAvatar: false,
+    isUpdatingUsername: false,
     lastSyncedAt: null,
     syncError: null,
 
@@ -307,7 +310,7 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
       useToastStore.getState().info('Otofy Cloud', 'Signed out');
     },
 
-    uploadAvatar: async (file: File) => {
+    uploadAvatar: async (file: File, crop?: AvatarCropRect) => {
       const token = await ensureValidToken();
       const cur = get();
       if (!token || !cur.user) {
@@ -316,7 +319,7 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
       set({ isUploadingAvatar: true });
       let previewUrlToRevoke: string | null = null;
       try {
-        const compressed = await compressAvatarToWebP(file);
+        const compressed = await compressAvatarToWebP(file, crop);
         previewUrlToRevoke = compressed.previewUrl;
         const { avatarUrl, bytes } = await cloudUploadAvatar(token, compressed.blob);
         const updatedUser: CloudUserProfile = { ...cur.user, avatarUrl };
@@ -370,6 +373,40 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
         useToastStore.getState().info('Avatar Removed', 'Reverted to default initial badge.');
       } finally {
         set({ isUploadingAvatar: false });
+      }
+    },
+
+    updateUsername: async (newUsername) => {
+      const cleaned = newUsername.trim().replace(/\s+/g, ' ');
+      if (cleaned.length < 2 || cleaned.length > 32) {
+        throw new Error('Display name must be between 2 and 32 characters.');
+      }
+      const token = await ensureValidToken();
+      const cur = get();
+      if (!token || !cur.user) {
+        throw new Error('Please sign in to Otofy Cloud first.');
+      }
+      set({ isUpdatingUsername: true });
+      try {
+        const { username } = await cloudUpdateUsername(token, cleaned);
+        const updatedUser: CloudUserProfile = { ...cur.user, username };
+        const session: CloudAuthSession = {
+          accessToken: token,
+          refreshToken: get().refreshToken || cur.refreshToken || '',
+          expiresAtMs: get().expiresAtMs || cur.expiresAtMs,
+          user: updatedUser,
+        };
+        saveStoredAuth(session);
+        set({ user: updatedUser });
+        listenTogetherService.updateLocalProfile(
+          username,
+          updatedUser.avatarUrl ?? null,
+          getBadgeForUser(updatedUser) ?? null
+        );
+        useToastStore.getState().success('Display Name Updated', `Now shown as "${username}".`);
+        return username;
+      } finally {
+        set({ isUpdatingUsername: false });
       }
     },
 

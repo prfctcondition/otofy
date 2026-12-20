@@ -166,6 +166,7 @@ export const ListenTogetherBarWidget: React.FC = () => {
               const initial = displayName.trim().charAt(0).toUpperCase();
               const isHost = member.role === 'host';
               const isCreator = member.badge === 'creator';
+              const isCrimson = member.badge === 'crimson';
               const accent = TILE_ACCENTS[idx % TILE_ACCENTS.length];
               const canKick = ltRole === 'host' && !isHost;
               return (
@@ -179,7 +180,9 @@ export const ListenTogetherBarWidget: React.FC = () => {
                     } ${
                       isCreator
                         ? 'ring-[1.5px] ring-[#2563EB]/70 dark:ring-sky-300/80 shadow-[0_0_8px_rgba(37,99,235,0.35)] dark:shadow-[0_0_10px_rgba(125,211,252,0.55)]'
-                        : ''
+                        : isCrimson
+                          ? 'ring-[1.5px] ring-red-600/75 dark:ring-rose-400/85 shadow-[0_0_8px_rgba(220,38,38,0.4)] dark:shadow-[0_0_10px_rgba(248,113,113,0.6)]'
+                          : ''
                     }`}
                   >
                     {member.avatar ? (
@@ -199,7 +202,9 @@ export const ListenTogetherBarWidget: React.FC = () => {
                         className={`text-xs font-bold truncate ${
                           isCreator
                             ? 'creator-name-glow font-extrabold'
-                            : 'text-[#142347] dark:text-white'
+                            : isCrimson
+                              ? 'crimson-name-glow font-extrabold'
+                              : 'text-[#142347] dark:text-white'
                         }`}
                       >
                         {displayName}
@@ -209,6 +214,13 @@ export const ListenTogetherBarWidget: React.FC = () => {
                           size={10}
                           className="text-[#2563EB] dark:text-sky-300 shrink-0 drop-shadow-[0_0_4px_rgba(59,130,246,0.55)]"
                           aria-label="Otofy Creator"
+                        />
+                      )}
+                      {isCrimson && (
+                        <Sparkles
+                          size={10}
+                          className="text-red-600 dark:text-rose-400 shrink-0 drop-shadow-[0_0_4px_rgba(239,68,68,0.6)]"
+                          aria-label="Special Member"
                         />
                       )}
                       {isHost && (

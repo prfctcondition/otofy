@@ -12,7 +12,10 @@ export const ListenTogetherJoinRequestModal: React.FC = () => {
   const current = ltJoinRequests[0] ?? null;
 
   useEffect(() => {
-    if (!current) return;
+    if (!current) {
+      window.electronAPI?.flashFrame?.(false);
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -32,6 +35,7 @@ export const ListenTogetherJoinRequestModal: React.FC = () => {
   const initial = displayName.trim().charAt(0).toUpperCase();
   const isMobile = current.device === 'mobile';
   const isCreator = current.badge === 'creator';
+  const isCrimson = current.badge === 'crimson';
 
   return (
     <div
@@ -60,7 +64,9 @@ export const ListenTogetherJoinRequestModal: React.FC = () => {
             className={`relative w-12 h-12 rounded-2xl overflow-hidden shrink-0 bg-[#142347] dark:bg-white text-white dark:text-black flex items-center justify-center text-lg font-extrabold shadow-sm border border-black/5 dark:border-white/15 ${
               isCreator
                 ? 'ring-2 ring-[#2563EB]/75 dark:ring-sky-300/80 shadow-[0_0_14px_rgba(37,99,235,0.4)] dark:shadow-[0_0_16px_rgba(125,211,252,0.55)]'
-                : ''
+                : isCrimson
+                  ? 'ring-2 ring-red-600/80 dark:ring-rose-400/85 shadow-[0_0_14px_rgba(220,38,38,0.45)] dark:shadow-[0_0_16px_rgba(248,113,113,0.6)]'
+                  : ''
             }`}
           >
             {current.avatar ? (
@@ -85,7 +91,11 @@ export const ListenTogetherJoinRequestModal: React.FC = () => {
             <p className="text-xs text-[#475569] dark:text-white/70 mt-0.5 leading-relaxed">
               <span
                 className={`inline-flex items-center gap-1 font-bold ${
-                  isCreator ? 'creator-name-glow font-extrabold' : 'text-[#142347] dark:text-white'
+                  isCreator
+                    ? 'creator-name-glow font-extrabold'
+                    : isCrimson
+                      ? 'crimson-name-glow font-extrabold'
+                      : 'text-[#142347] dark:text-white'
                 }`}
               >
                 {displayName}
@@ -94,6 +104,13 @@ export const ListenTogetherJoinRequestModal: React.FC = () => {
                     size={11}
                     className="text-[#2563EB] dark:text-sky-300 shrink-0"
                     aria-label="Otofy Creator"
+                  />
+                )}
+                {isCrimson && (
+                  <Sparkles
+                    size={11}
+                    className="text-red-600 dark:text-rose-400 shrink-0"
+                    aria-label="Special Member"
                   />
                 )}
               </span>{' '}
@@ -111,7 +128,11 @@ export const ListenTogetherJoinRequestModal: React.FC = () => {
           )}
           <span
             className={`text-xs font-semibold truncate ${
-              isCreator ? 'creator-name-glow font-extrabold' : 'text-[#142347] dark:text-white'
+              isCreator
+                ? 'creator-name-glow font-extrabold'
+                : isCrimson
+                  ? 'crimson-name-glow font-extrabold'
+                  : 'text-[#142347] dark:text-white'
             }`}
           >
             {displayName}

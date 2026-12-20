@@ -20,7 +20,7 @@ export interface RoomMemberAttachment {
   name: string;
   computerName?: string;
   avatar?: string;
-  badge?: 'creator';
+  badge?: 'creator' | 'crimson';
   device: 'desktop' | 'mobile';
   joinedAtMs: number;
   approved: boolean;
@@ -77,7 +77,7 @@ export class ListenRoomDO extends DurableObject {
     name: string;
     computerName?: string;
     avatar?: string;
-    badge?: 'creator';
+    badge?: 'creator' | 'crimson';
     device: 'desktop' | 'mobile';
   }> {
     const sockets = this.ctx.getWebSockets();
@@ -87,7 +87,7 @@ export class ListenRoomDO extends DurableObject {
       name: string;
       computerName?: string;
       avatar?: string;
-      badge?: 'creator';
+      badge?: 'creator' | 'crimson';
       device: 'desktop' | 'mobile';
     }> = [];
     for (const ws of sockets) {
@@ -160,6 +160,27 @@ export class ListenRoomDO extends DurableObject {
     };
   }
 
+  public async closeByHost(clientId: string): Promise<{ closed: boolean }> {
+    const state = await this.getState();
+    if (!state.hostClientId || (clientId && state.hostClientId !== clientId)) {
+      return { closed: false };
+    }
+    await this.ctx.storage.deleteAlarm();
+    state.active = false;
+    state.isPlaying = false;
+    state.currentTrack = null;
+    state.queue = [];
+    this.broadcast({ type: 'room:closed', reason: 'host_ended' });
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.close(4000, 'Host closed app');
+      } catch {}
+    }
+    await this.ctx.storage.delete('room_state');
+    this.stateCache = null;
+    return { closed: true };
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
 
@@ -176,7 +197,9 @@ export class ListenRoomDO extends DurableObject {
     const name = (url.searchParams.get('name') || (roleParam === 'host' ? 'Host' : 'Listener')).slice(0, 48);
     const computerName = (url.searchParams.get('computerName') || name).slice(0, 64);
     const avatar = url.searchParams.get('avatar') || undefined;
-    const badge = url.searchParams.get('badge') === 'creator' ? 'creator' : undefined;
+    const rawBadge = url.searchParams.get('badge');
+    const badge: 'creator' | 'crimson' | undefined =
+      rawBadge === 'creator' || rawBadge === 'crimson' ? rawBadge : undefined;
     const device = url.searchParams.get('device') === 'mobile' ? 'mobile' : 'desktop';
     const clientId = url.searchParams.get('clientId') || crypto.randomUUID();
 
@@ -369,8 +392,14 @@ export class ListenRoomDO extends DurableObject {
     }
 
     if (msg.type === 'room:end_session' && att.role === 'host') {
+      const closeRoom = Boolean(msg.closeRoom);
       state.active = false;
       state.isPlaying = false;
+      if (closeRoom) {
+        state.currentTrack = null;
+        state.queue = [];
+        await this.ctx.storage.deleteAlarm();
+      }
       await this.saveState(state);
       for (const guestWs of this.ctx.getWebSockets()) {
         const gAtt = guestWs.deserializeAttachment() as RoomMemberAttachment | null;
@@ -381,12 +410,17 @@ export class ListenRoomDO extends DurableObject {
           } catch {}
         }
       }
-      this.broadcast({
-        type: 'room:members',
-        members: this.getMembers().filter((m) => m.role === 'host'),
-        hostName: state.hostName,
-        active: false,
-      });
+      if (closeRoom) {
+        await this.ctx.storage.delete('room_state');
+        this.stateCache = null;
+      } else {
+        this.broadcast({
+          type: 'room:members',
+          members: this.getMembers().filter((m) => m.role === 'host'),
+          hostName: state.hostName,
+          active: false,
+        });
+      }
       return;
     }
 
@@ -399,8 +433,8 @@ export class ListenRoomDO extends DurableObject {
       } else if (typeof msg.avatar === 'string' && (msg.avatar.startsWith('http://') || msg.avatar.startsWith('https://'))) {
         att.avatar = msg.avatar.slice(0, 512);
       }
-      if (msg.badge === 'creator') {
-        att.badge = 'creator';
+      if (msg.badge === 'creator' || msg.badge === 'crimson') {
+        att.badge = msg.badge;
       } else if (msg.badge === null) {
         att.badge = undefined;
       }

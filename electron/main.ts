@@ -673,6 +673,9 @@ function createWindow() {
   });
 
   mainWindow.on('focus', () => {
+    try {
+      mainWindow?.flashFrame(false);
+    } catch {}
     mainWindow?.webContents.send('window:focus-change', true);
   });
 
@@ -2331,8 +2334,56 @@ app.whenReady().then(() => {
   });
 });
 
-app.on('before-quit', () => {
+let activeLtSession: { role: 'host' | 'guest'; token: string; clientId: string } | null = null;
+let ltCloseFlushStarted = false;
+
+ipcMain.on('window:flash-frame', (_event, flash: boolean) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    if (flash) {
+      if (!mainWindow.isFocused()) {
+        mainWindow.flashFrame(true);
+      }
+    } else {
+      mainWindow.flashFrame(false);
+    }
+  } catch {}
+});
+
+ipcMain.on(
+  'lt:set-active-session',
+  (_event, session: { role: 'host' | 'guest'; token: string; clientId: string } | null) => {
+    if (session && session.token && session.clientId) {
+      activeLtSession = {
+        role: session.role === 'host' ? 'host' : 'guest',
+        token: String(session.token),
+        clientId: String(session.clientId),
+      };
+    } else {
+      activeLtSession = null;
+    }
+  }
+);
+
+app.on('before-quit', (event) => {
   isQuitting = true;
+  if (activeLtSession?.role === 'host' && !ltCloseFlushStarted) {
+    ltCloseFlushStarted = true;
+    const { token, clientId } = activeLtSession;
+    activeLtSession = null;
+    event.preventDefault();
+    const closeUrl = `https://otofy-cloud.otofy.workers.dev/v1/room/${encodeURIComponent(token)}/close`;
+    void fetch(closeUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId }),
+      signal: AbortSignal.timeout(1500),
+    })
+      .catch(() => {})
+      .finally(() => {
+        app.quit();
+      });
+  }
 });
 
 app.on('will-quit', () => {

@@ -7,6 +7,9 @@ import {
   toCanonicalCloudTrack,
   type CanonicalCloudTrack,
 } from './otofyCloudService';
+import { playJoinRequestSound } from '../utils/notificationSound';
+
+export type ListenTogetherBadge = 'creator' | 'crimson';
 
 export interface ListenTogetherMember {
   clientId: string;
@@ -14,7 +17,7 @@ export interface ListenTogetherMember {
   name: string;
   computerName?: string;
   avatar?: string;
-  badge?: 'creator';
+  badge?: ListenTogetherBadge;
   device: 'desktop' | 'mobile';
 }
 
@@ -23,7 +26,7 @@ export interface ListenTogetherJoinRequest {
   name: string;
   computerName: string;
   avatar?: string;
-  badge?: 'creator';
+  badge?: ListenTogetherBadge;
   device: 'desktop' | 'mobile';
   receivedAtMs: number;
 }
@@ -129,7 +132,7 @@ class ListenTogetherService {
   private localComputerName: string = 'Desktop';
   private localDisplayName: string = '';
   private localAvatar: string | undefined = undefined;
-  private localBadge: 'creator' | undefined = undefined;
+  private localBadge: ListenTogetherBadge | undefined = undefined;
   private computerNamePromise: Promise<string> | null = null;
   private onEventCallback: ((event: 'pending_approval' | 'rejected' | 'kicked' | 'session_ended' | 'host_offline') => void) | null = null;
 
@@ -335,7 +338,7 @@ class ListenTogetherService {
     });
   }
 
-  public ensureHosting(displayName: string, avatar?: string, badge?: 'creator'): void {
+  public ensureHosting(displayName: string, avatar?: string, badge?: ListenTogetherBadge): void {
     if (this.role === 'guest') return;
     this.localDisplayName = displayName?.trim() || '';
     this.localAvatar = avatar;
@@ -353,7 +356,7 @@ class ListenTogetherService {
     this.connectSocket(this.sessionToken, 'host', this.localDisplayName, avatar, badge);
   }
 
-  public joinRoom(roomToken: string, displayName: string, avatar?: string, badge?: 'creator'): void {
+  public joinRoom(roomToken: string, displayName: string, avatar?: string, badge?: ListenTogetherBadge): void {
     const cleaned = roomToken.trim();
     if (!/^[a-zA-Z0-9_-]{6,32}$/.test(cleaned)) return;
     if (cleaned === this.sessionToken && this.role === 'host') return;
@@ -375,7 +378,7 @@ class ListenTogetherService {
   public updateLocalProfile(
     displayName?: string | null,
     avatar?: string | null,
-    badge?: 'creator' | null
+    badge?: ListenTogetherBadge | null
   ): void {
     if (displayName !== undefined) {
       this.localDisplayName = displayName?.trim() || '';
@@ -408,6 +411,10 @@ class ListenTogetherService {
     this.activeRoomToken = null;
     this.connected = false;
     this.pendingApproval = false;
+    if (typeof window !== 'undefined') {
+      window.electronAPI?.setActiveListenTogetherSession?.(null);
+      window.electronAPI?.flashFrame?.(false);
+    }
     this.members = [];
     this.joinRequests = [];
     this.guestAnchor = null;
@@ -675,7 +682,7 @@ class ListenTogetherService {
     role: 'host' | 'guest',
     name: string,
     avatar?: string,
-    badge?: 'creator'
+    badge?: ListenTogetherBadge
   ): void {
     this.disconnectInternal();
     void this.resolveComputerName().then((computerName) => {
@@ -695,7 +702,7 @@ class ListenTogetherService {
     name: string,
     computerName: string,
     avatar?: string,
-    badge?: 'creator'
+    badge?: ListenTogetherBadge
   ): void {
     const wsBase = OTOFY_CLOUD_URL.replace(/^http/, 'ws');
     const params = new URLSearchParams({
@@ -708,8 +715,8 @@ class ListenTogetherService {
     if (avatar && (avatar.startsWith('http://') || avatar.startsWith('https://'))) {
       params.set('avatar', avatar);
     }
-    if (badge === 'creator') {
-      params.set('badge', 'creator');
+    if (badge === 'creator' || badge === 'crimson') {
+      params.set('badge', badge);
     }
     const url = `${wsBase}/v1/room/${encodeURIComponent(roomToken)}/ws?${params.toString()}`;
 
@@ -720,6 +727,13 @@ class ListenTogetherService {
       ws.onopen = () => {
         this.connected = true;
         this.reconnectAttempt = 0;
+        if (typeof window !== 'undefined') {
+          window.electronAPI?.setActiveListenTogetherSession?.({
+            role,
+            token: roomToken,
+            clientId: this.clientId,
+          });
+        }
         this.emit();
 
         // Bind browser online listener once so VPN reconnects trigger instant WS & guest stream recovery
@@ -753,7 +767,7 @@ class ListenTogetherService {
             if (this.ws && this.ws.readyState === WebSocket.OPEN) {
               try {
                 if (this.role === 'host') {
-                  this.ws.send(JSON.stringify({ type: 'room:end_session' }));
+                  this.ws.send(JSON.stringify({ type: 'room:end_session', closeRoom: true }));
                 }
                 this.ws.close(1000, 'App closed');
               } catch {}
@@ -934,11 +948,16 @@ class ListenTogetherService {
               name: typeof msg.name === 'string' ? msg.name : 'Listener',
               computerName: typeof msg.computerName === 'string' ? msg.computerName : (typeof msg.name === 'string' ? msg.name : 'Desktop'),
               avatar: typeof msg.avatar === 'string' ? msg.avatar : undefined,
-              badge: msg.badge === 'creator' ? 'creator' : undefined,
+              badge:
+                msg.badge === 'creator' || msg.badge === 'crimson' ? msg.badge : undefined,
               device: msg.device === 'mobile' ? 'mobile' : 'desktop',
               receivedAtMs: Date.now(),
             },
           ];
+          playJoinRequestSound();
+          if (typeof window !== 'undefined') {
+            window.electronAPI?.flashFrame?.(true);
+          }
           this.emit();
         }
       }

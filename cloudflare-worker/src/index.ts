@@ -13,7 +13,7 @@ export interface Env {
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-Id',
 };
 
@@ -101,7 +101,7 @@ export default {
       return jsonResponse({
         ok: true,
         service: 'otofy-cloud',
-        version: '1.2.2',
+        version: '1.2.3',
         serverNowMs: Date.now(),
         ...(dbOk !== undefined ? { dbOk } : {}),
       });
@@ -213,6 +213,37 @@ export default {
       const redirectTo = url.searchParams.get('redirect_to') || `${env.JOIN_BASE_URL.replace(/join\.html$/, 'auth.html')}`;
       const oauthUrl = `${env.SUPABASE_URL}/auth/v1/authorize?provider=discord&redirect_to=${encodeURIComponent(redirectTo)}`;
       return Response.redirect(oauthUrl, 302);
+    }
+
+    // 2.4 Profile Display Name Update
+    if (path === '/v1/profile/username' && (request.method === 'PATCH' || request.method === 'POST')) {
+      const jwt = extractBearerToken(request, url);
+      if (!jwt) return jsonResponse({ error: 'Unauthorized' }, 401);
+      const user = await fetchSupabaseUser(env, jwt);
+      if (!user?.id) return jsonResponse({ error: 'Invalid or expired token' }, 401);
+
+      const body = await request.json().catch(() => null) as { username?: string } | null;
+      const cleanName = typeof body?.username === 'string' ? body.username.trim().replace(/\s+/g, ' ') : '';
+      if (cleanName.length < 2 || cleanName.length > 32) {
+        return jsonResponse({ error: 'Display name must be between 2 and 32 characters' }, 400);
+      }
+
+      const updateRes = await fetch(`${env.SUPABASE_URL}/auth/v1/user`, {
+        method: 'PUT',
+        headers: {
+          apikey: env.SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${jwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ data: { username: cleanName } }),
+      });
+
+      if (!updateRes.ok) {
+        const errBody = await updateRes.text().catch(() => '');
+        return jsonResponse({ error: `Failed to update display name: ${updateRes.status} ${errBody}` }, 502);
+      }
+
+      return jsonResponse({ ok: true, username: cleanName });
     }
 
     // 2.5 Profile Avatar Upload / Delete / Edge-Cached Serve (WebP stored in UserSyncDO SQLite)
@@ -379,8 +410,8 @@ export default {
       return syncStub.fetch(request);
     }
 
-    // 4. Listen Together Room Endpoints (/v1/room/:token/info & /v1/room/:token/ws)
-    const roomMatch = path.match(/^\/v1\/room\/([^/]+)\/(info|ws)$/);
+    // 4. Listen Together Room Endpoints (/v1/room/:token/info, /ws, /close)
+    const roomMatch = path.match(/^\/v1\/room\/([^/]+)\/(info|ws|close)$/);
     if (roomMatch) {
       const roomToken = sanitizeRoomToken(decodeURIComponent(roomMatch[1]));
       if (!roomToken) {
@@ -392,6 +423,12 @@ export default {
       if (action === 'info' && request.method === 'GET') {
         const info = await roomStub.getPublicInfo();
         return jsonResponse(info);
+      }
+      if (action === 'close' && request.method === 'POST') {
+        const body = await request.json().catch(() => null) as { clientId?: string } | null;
+        const clientId = typeof body?.clientId === 'string' ? body.clientId : '';
+        const res = await roomStub.closeByHost(clientId);
+        return jsonResponse(res);
       }
       if (action === 'ws') {
         return roomStub.fetch(request);

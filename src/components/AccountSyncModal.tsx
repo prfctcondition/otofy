@@ -12,10 +12,14 @@ import {
   Camera,
   Loader2,
   Trash2,
+  Pencil,
+  Check,
 } from 'lucide-react';
 import { useLibraryStore } from '../store/libraryStore';
 import { useCloudAccountStore } from '../store/cloudAccountStore';
 import { CloudAuthForm } from './CloudAuthForm';
+import { AvatarCropModal } from './AvatarCropModal';
+import type { AvatarCropRect } from '../utils/avatarCompression';
 import repo from '../db/repository';
 
 interface AccountSyncModalProps {
@@ -31,15 +35,21 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
     user: cloudUser,
     isSyncing: isCloudSyncing,
     isUploadingAvatar,
+    isUpdatingUsername,
     lastSyncedAt,
     syncError: cloudSyncError,
     logout: cloudLogout,
     syncNow,
     uploadAvatar,
     removeAvatar,
+    updateUsername,
   } = useCloudAccountStore();
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const [avatarError, setAvatarError] = useState<string | null>(null);
+  const [pendingCropFile, setPendingCropFile] = useState<File | null>(null);
+  const [isEditingName, setIsEditingName] = useState(false);
+  const [draftName, setDraftName] = useState('');
+  const [nameError, setNameError] = useState<string | null>(null);
 
   // External services (YouTube Music / SoundCloud) state
   const [ytConnected, setYtConnected] = useState(false);
@@ -350,16 +360,12 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
                       type="file"
                       accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
                       className="hidden"
-                      onChange={async (e) => {
+                      onChange={(e) => {
                         const file = e.target.files?.[0];
                         e.target.value = '';
                         if (!file) return;
                         setAvatarError(null);
-                        try {
-                          await uploadAvatar(file);
-                        } catch (err: any) {
-                          setAvatarError(err?.message || 'Failed to upload avatar');
-                        }
+                        setPendingCropFile(file);
                       }}
                     />
                     <button
@@ -391,15 +397,85 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
                         )}
                       </div>
                     </button>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-bold text-[#142347] dark:text-white truncate">
-                          {cloudUser.username}
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-[#142347]/[0.07] dark:bg-white/12 text-[#142347] dark:text-white shrink-0">
-                          Synced
-                        </span>
-                      </div>
+                    <div className="min-w-0 flex-1">
+                      {isEditingName ? (
+                        <form
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            setNameError(null);
+                            try {
+                              await updateUsername(draftName);
+                              setIsEditingName(false);
+                            } catch (err: any) {
+                              setNameError(err?.message || 'Failed to update display name');
+                            }
+                          }}
+                          className="flex items-center gap-1.5"
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            maxLength={32}
+                            value={draftName}
+                            disabled={isUpdatingUsername}
+                            onChange={(e) => setDraftName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.stopPropagation();
+                                setIsEditingName(false);
+                                setNameError(null);
+                              }
+                            }}
+                            className="min-w-0 flex-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-white dark:bg-white/[0.08] border border-slate-300 dark:border-white/20 text-[#142347] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#142347]/30 dark:focus:ring-white/30"
+                            placeholder="Display name"
+                          />
+                          <button
+                            type="submit"
+                            disabled={isUpdatingUsername || draftName.trim().length < 2}
+                            title="Save"
+                            className="p-1.5 rounded-lg bg-[#142347] dark:bg-white text-white dark:text-black hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0"
+                          >
+                            {isUpdatingUsername ? (
+                              <Loader2 size={13} className="animate-spin" />
+                            ) : (
+                              <Check size={13} />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isUpdatingUsername}
+                            onClick={() => {
+                              setIsEditingName(false);
+                              setNameError(null);
+                            }}
+                            title="Cancel"
+                            className="p-1.5 rounded-lg text-[#64748B] dark:text-white/60 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors shrink-0"
+                          >
+                            <X size={13} />
+                          </button>
+                        </form>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-sm font-bold text-[#142347] dark:text-white truncate">
+                            {cloudUser.username}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDraftName(cloudUser.username);
+                              setNameError(null);
+                              setIsEditingName(true);
+                            }}
+                            title="Edit display name"
+                            className="p-1 rounded-lg text-[#64748B] dark:text-white/45 hover:text-[#142347] dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors shrink-0 cursor-pointer"
+                          >
+                            <Pencil size={12} />
+                          </button>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-[#142347]/[0.07] dark:bg-white/12 text-[#142347] dark:text-white shrink-0">
+                            Synced
+                          </span>
+                        </div>
+                      )}
                       <p className="text-xs text-[#64748B] dark:text-white/55 truncate mt-0.5">
                         {cloudUser.email || cloudUser.id}
                       </p>
@@ -426,12 +502,28 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
                   )}
                 </div>
 
-                {avatarError && (
+                {(avatarError || nameError) && (
                   <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400 bg-rose-500/10 border border-rose-500/20 p-3 rounded-xl text-xs font-medium">
                     <AlertCircle size={15} className="shrink-0" />
-                    <span>{avatarError}</span>
+                    <span>{avatarError || nameError}</span>
                   </div>
                 )}
+
+                <AvatarCropModal
+                  file={pendingCropFile}
+                  isSaving={isUploadingAvatar}
+                  onCancel={() => setPendingCropFile(null)}
+                  onConfirm={async (file: File, crop: AvatarCropRect) => {
+                    setAvatarError(null);
+                    try {
+                      await uploadAvatar(file, crop);
+                      setPendingCropFile(null);
+                    } catch (err: any) {
+                      setAvatarError(err?.message || 'Failed to upload avatar');
+                      setPendingCropFile(null);
+                    }
+                  }}
+                />
 
                 <div className="p-3.5 rounded-xl bg-black/[0.03] dark:bg-white/[0.03] border border-black/[0.05] dark:border-white/[0.08] flex items-center justify-between text-xs text-[#475569] dark:text-white/65">
                   <span>Real-time library sync</span>

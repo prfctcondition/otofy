@@ -1,3 +1,9 @@
+export interface AvatarCropRect {
+  x: number;
+  y: number;
+  size: number;
+}
+
 export interface CompressedAvatarResult {
   blob: Blob;
   previewUrl: string;
@@ -28,12 +34,24 @@ function loadImageElement(file: File): Promise<HTMLImageElement> {
   });
 }
 
-function renderCroppedSquare(img: HTMLImageElement, targetPx: number): HTMLCanvasElement {
+function renderCroppedSquare(
+  img: HTMLImageElement,
+  targetPx: number,
+  crop?: AvatarCropRect
+): HTMLCanvasElement {
   const srcW = img.naturalWidth || img.width;
   const srcH = img.naturalHeight || img.height;
-  const side = Math.min(srcW, srcH);
-  const sx = Math.floor((srcW - side) / 2);
-  const sy = Math.floor((srcH - side) / 2);
+  const defaultSide = Math.min(srcW, srcH);
+
+  const side = crop
+    ? Math.max(16, Math.min(Math.min(srcW, srcH), Math.round(crop.size)))
+    : defaultSide;
+  const sx = crop
+    ? Math.max(0, Math.min(srcW - side, Math.round(crop.x)))
+    : Math.floor((srcW - side) / 2);
+  const sy = crop
+    ? Math.max(0, Math.min(srcH - side, Math.round(crop.y)))
+    : Math.floor((srcH - side) / 2);
 
   // Two-step downscale when source is > 2x larger for noticeably sharper edges
   let sourceCanvas: CanvasImageSource = img;
@@ -93,7 +111,10 @@ function canvasToWebP(canvas: HTMLCanvasElement, quality: number): Promise<Blob>
  * Center-crops and compresses any user-selected image into a crisp 512x512 WebP avatar
  * using adaptive quality stepping for maximum quality at minimal byte size.
  */
-export async function compressAvatarToWebP(file: File): Promise<CompressedAvatarResult> {
+export async function compressAvatarToWebP(
+  file: File,
+  crop?: AvatarCropRect
+): Promise<CompressedAvatarResult> {
   if (!file.type.startsWith('image/')) {
     throw new Error('Please choose a valid image file (PNG, JPG, WebP, GIF).');
   }
@@ -102,7 +123,7 @@ export async function compressAvatarToWebP(file: File): Promise<CompressedAvatar
   }
 
   const img = await loadImageElement(file);
-  const canvas512 = renderCroppedSquare(img, TARGET_SIZE);
+  const canvas512 = renderCroppedSquare(img, TARGET_SIZE, crop);
 
   const qualities = [0.88, 0.82, 0.76, 0.7, 0.62];
   let bestBlob: Blob | null = null;
@@ -118,7 +139,7 @@ export async function compressAvatarToWebP(file: File): Promise<CompressedAvatar
 
   // Fallback to 384x384 only if an extremely noisy photo still exceeds 60 KB at 512x512
   if (bestBlob && bestBlob.size > 60 * 1024) {
-    const canvas384 = renderCroppedSquare(img, FALLBACK_SIZE);
+    const canvas384 = renderCroppedSquare(img, FALLBACK_SIZE, crop);
     for (const q of [0.82, 0.74, 0.66]) {
       const blob = await canvasToWebP(canvas384, q);
       bestBlob = blob;

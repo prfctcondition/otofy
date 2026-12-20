@@ -332,11 +332,12 @@ const syncDiscordPresence = (
   const cloudUser = useCloudAccountStore.getState().user;
 
   if (isPlaying && track && ltEnabled && ltSnap.role !== 'guest') {
-    const isCreator = cloudUser?.email?.trim().toLowerCase() === 'redacted@example.invalid';
+    const badge: 'creator' | 'crimson' | undefined =
+      cloudUser?.badge === 'creator' || cloudUser?.badge === 'crimson' ? cloudUser.badge : undefined;
     listenTogetherService.ensureHosting(
       cloudUser?.username || '',
       cloudUser?.avatarUrl || undefined,
-      isCreator ? 'creator' : undefined
+      badge
     );
     if (reason === 'event') {
       listenTogetherService.notifyHostEvent(track, true, currentSec, usePlayerStore.getState().queue);

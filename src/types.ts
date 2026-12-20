@@ -532,6 +532,10 @@ declare global {
       onAuthSessionUpdated?: (callback: (data: { platform: 'youtube' | 'soundcloud'; connected: boolean }) => void) => () => void;
       getAppVersion?: () => Promise<string>;
       getComputerName?: () => Promise<string>;
+      flashFrame?: (flash: boolean) => void;
+      setActiveListenTogetherSession?: (
+        session: { role: 'host' | 'guest'; token: string; clientId: string } | null
+      ) => void;
       getConnectStatus?: () => Promise<any>;
       setConnectEnabled?: (enabled: boolean) => Promise<any>;
       regenerateConnectPin?: () => Promise<any>;

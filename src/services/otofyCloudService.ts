@@ -277,6 +277,25 @@ export async function cloudFetchMe(accessToken: string): Promise<CloudUserProfil
   };
 }
 
+export async function cloudUpdateUsername(
+  accessToken: string,
+  username: string
+): Promise<{ username: string }> {
+  const res = await fetch(`${OTOFY_CLOUD_URL}/v1/profile/username`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ username }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.username) {
+    throw new Error(data?.error || 'Failed to update display name');
+  }
+  return { username: String(data.username) };
+}
+
 export async function cloudUploadAvatar(
   accessToken: string,
   webpBlob: Blob

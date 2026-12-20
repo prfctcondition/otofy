@@ -440,4 +440,19 @@ body.theme-switching *::after {
   filter: drop-shadow(0 0 8px rgba(125, 211, 252, 0.65));
 }
 
+.crimson-name-glow {
+  background-image: linear-gradient(90deg, #7F1D1D 0%, #DC2626 35%, #FB7185 50%, #DC2626 65%, #7F1D1D 100%);
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: creator-shimmer 3.2s linear infinite;
+  filter: drop-shadow(0 0 6px rgba(220, 38, 38, 0.35));
+}
+
+.dark .crimson-name-glow {
+  background-image: linear-gradient(90deg, #FFE4E6 0%, #F87171 35%, #FECDD3 50%, #F87171 65%, #FFE4E6 100%);
+  filter: drop-shadow(0 0 8px rgba(248, 113, 113, 0.68));
+}
+
 
