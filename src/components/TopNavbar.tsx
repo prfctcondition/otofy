@@ -389,6 +389,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
             userName={cloudUser?.username || osUserName}
             userAvatar={cloudUser?.avatarUrl || osUserAvatar}
             userSubtitle={cloudUser ? (cloudUser.email || 'Otofy Cloud') : undefined}
+            userBadge={cloudUser?.badge ?? null}
           />
         </div>
 
