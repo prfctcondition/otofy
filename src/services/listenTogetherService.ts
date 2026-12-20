@@ -12,8 +12,18 @@ export interface ListenTogetherMember {
   clientId: string;
   role: 'host' | 'guest';
   name: string;
+  computerName?: string;
   avatar?: string;
   device: 'desktop' | 'mobile';
+}
+
+export interface ListenTogetherJoinRequest {
+  clientId: string;
+  name: string;
+  computerName: string;
+  avatar?: string;
+  device: 'desktop' | 'mobile';
+  receivedAtMs: number;
 }
 
 export interface ListenTogetherStateSnapshot {
@@ -21,18 +31,36 @@ export interface ListenTogetherStateSnapshot {
   sessionToken: string;
   activeRoomToken: string | null;
   connected: boolean;
+  pendingApproval: boolean;
   hostName: string;
   allowGuestQueue: boolean;
   members: ListenTogetherMember[];
+  joinRequests: ListenTogetherJoinRequest[];
 }
+
+export interface GuestPlaybackAnchor {
+  track: Track | null;
+  canonicalId: string;
+  isPlaying: boolean;
+  anchorPositionSec: number;
+  anchorServerMs: number;
+  queue: Track[];
+  revision: number;
+}
+
+export type GuestSyncReason = 'update' | 'verify' | 'drift_check';
 
 type StateListener = (state: ListenTogetherStateSnapshot) => void;
 type GuestPlaybackHandler = (payload: {
-  track: Track | null;
-  isPlaying: boolean;
-  targetPositionSec: number;
-  queue: Track[];
+  anchor: GuestPlaybackAnchor;
+  livePositionSec: number;
+  reason: GuestSyncReason;
 }) => void;
+
+const HOST_VERIFY_INTERVAL_MS = 30_000;
+const GUEST_PING_INTERVAL_MS = 45_000;
+const GUEST_LOCAL_DRIFT_CHECK_MS = 2_000;
+const HOST_SEEK_THROTTLE_MS = 140;
 
 function generateEphemeralSessionToken(): string {
   const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -43,6 +71,13 @@ function generateEphemeralSessionToken(): string {
     out += alphabet[bytes[i] % alphabet.length];
   }
   return out;
+}
+
+function getCanonicalId(track: Track | CanonicalCloudTrack | null | undefined): string {
+  if (!track) return '';
+  const source = track.source === 'SC' ? 'SC' : 'YT';
+  const sourceId = track.sourceId || ('id' in track ? track.id : '');
+  return sourceId ? `${source}:${sourceId}` : '';
 }
 
 function canonicalToLocalTrack(ct: CanonicalCloudTrack, index = 0): Track {
@@ -81,19 +116,83 @@ class ListenTogetherService {
   private role: 'idle' | 'host' | 'guest' = 'idle';
   private activeRoomToken: string | null = null;
   private connected = false;
+  private pendingApproval = false;
   private hostName = 'Host';
   private allowGuestQueue = false;
   private members: ListenTogetherMember[] = [];
-  private clockOffsetMs = 0;
+  private joinRequests: ListenTogetherJoinRequest[] = [];
+  private localComputerName: string = 'Desktop';
+  private computerNamePromise: Promise<string> | null = null;
+  private onEventCallback: ((event: 'pending_approval' | 'rejected' | 'session_ended' | 'host_offline') => void) | null = null;
 
+  // NTP-style clock offset (serverNowMs - localNowMs) & VPN latency tracking
+  private clockOffsetMs = 0;
+  private bestPingRttMs: number | null = null;
+  private smoothedRttMs = 80;
+  private reconnectAttempt = 0;
+
+  // Authoritative guest playback anchor for zero-request local interpolation
+  private guestAnchor: GuestPlaybackAnchor | null = null;
+  private anchorRevision = 0;
+
+  // Host state deduplication, buffering stall detection & seek throttling
+  private lastSentCanonicalId = '';
+  private lastSentIsPlaying = false;
+  private lastSentPosSec = 0;
+  private lastSentAtMs = 0;
+  private lastSentQueueSig = '';
+  private lastSeekBroadcastMs = 0;
+  private seekThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+  private hostStallTimer: ReturnType<typeof setTimeout> | null = null;
+  private hostReportedStalled = false;
+  private pendingSeekPayload: {
+    track: Track | null;
+    isPlaying: boolean;
+    positionSec: number;
+    queue: Track[];
+  } | null = null;
+
+  // Timers
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private calibrationTimers: Array<ReturnType<typeof setTimeout>> = [];
+  private guestDriftTimer: ReturnType<typeof setInterval> | null = null;
+  private onlineListenerBound = false;
+
   private listeners = new Set<StateListener>();
   private guestPlaybackHandler: GuestPlaybackHandler | null = null;
-  private lastHostStateProvider: (() => { track: Track | null; isPlaying: boolean; positionSec: number; queue: Track[] }) | null = null;
+  private lastHostStateProvider:
+    | (() => { track: Track | null; isPlaying: boolean; positionSec: number; queue: Track[] })
+    | null = null;
 
   public getSessionToken(): string {
     return this.sessionToken;
+  }
+
+  public isGuestMode(): boolean {
+    return this.role === 'guest';
+  }
+
+  public isHostMode(): boolean {
+    return this.role === 'host';
+  }
+
+  public getGuestAnchor(): GuestPlaybackAnchor | null {
+    return this.guestAnchor;
+  }
+
+  public getNetworkRttMs(): number {
+    return this.smoothedRttMs;
+  }
+
+  public getGuestLiveTargetPositionSec(): number {
+    if (!this.guestAnchor) return 0;
+    if (!this.guestAnchor.isPlaying) {
+      return Math.max(0, this.guestAnchor.anchorPositionSec);
+    }
+    const serverNow = Date.now() + this.clockOffsetMs;
+    const elapsedSec = Math.max(0, (serverNow - this.guestAnchor.anchorServerMs) / 1000);
+    return Math.max(0, this.guestAnchor.anchorPositionSec + elapsedSec);
   }
 
   public getInviteUrl(token?: string): string {
@@ -107,10 +206,67 @@ class ListenTogetherService {
       sessionToken: this.sessionToken,
       activeRoomToken: this.activeRoomToken,
       connected: this.connected,
+      pendingApproval: this.pendingApproval,
       hostName: this.hostName,
       allowGuestQueue: this.allowGuestQueue,
       members: this.members,
+      joinRequests: this.joinRequests,
     };
+  }
+
+  public setEventCallback(
+    cb: (event: 'pending_approval' | 'rejected' | 'session_ended' | 'host_offline') => void
+  ): void {
+    this.onEventCallback = cb;
+  }
+
+  private async resolveComputerName(): Promise<string> {
+    if (this.computerNamePromise) return this.computerNamePromise;
+    this.computerNamePromise = (async () => {
+      try {
+        if (typeof window !== 'undefined' && window.electronAPI?.getComputerName) {
+          const h = await window.electronAPI.getComputerName();
+          if (h && typeof h === 'string' && h.trim()) {
+            this.localComputerName = h.trim().slice(0, 64);
+            return this.localComputerName;
+          }
+        }
+      } catch {}
+      return this.localComputerName;
+    })();
+    return this.computerNamePromise;
+  }
+
+  public approveJoinRequest(clientId: string): void {
+    this.joinRequests = this.joinRequests.filter((r) => r.clientId !== clientId);
+    this.emit();
+    if (this.role === 'host' && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify({ type: 'room:approve_join', clientId }));
+      } catch {}
+    }
+  }
+
+  public rejectJoinRequest(clientId: string): void {
+    this.joinRequests = this.joinRequests.filter((r) => r.clientId !== clientId);
+    this.emit();
+    if (this.role === 'host' && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify({ type: 'room:reject_join', clientId }));
+      } catch {}
+    }
+  }
+
+  public endHostSession(): void {
+    if (this.role !== 'host') return;
+    this.joinRequests = [];
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify({ type: 'room:end_session' }));
+      } catch {}
+    }
+    this.members = this.members.filter((m) => m.role === 'host');
+    this.emit();
   }
 
   public subscribe(listener: StateListener): () => void {
@@ -140,7 +296,11 @@ class ListenTogetherService {
 
   public ensureHosting(displayName: string, avatar?: string): void {
     if (this.role === 'guest') return;
-    if (this.role === 'host' && this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+    if (
+      this.role === 'host' &&
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
+    ) {
       return;
     }
     this.role = 'host';
@@ -156,6 +316,9 @@ class ListenTogetherService {
     this.disconnectInternal();
     this.role = 'guest';
     this.activeRoomToken = cleaned;
+    this.pendingApproval = true;
+    this.guestAnchor = null;
+    this.bestPingRttMs = null;
     this.connectSocket(cleaned, 'guest', displayName || 'Listener', avatar);
     this.emit();
   }
@@ -165,8 +328,138 @@ class ListenTogetherService {
     this.role = 'idle';
     this.activeRoomToken = null;
     this.connected = false;
+    this.pendingApproval = false;
     this.members = [];
+    this.joinRequests = [];
+    this.guestAnchor = null;
+    this.bestPingRttMs = null;
+    this.reconnectAttempt = 0;
+    audioEngine.setPlaybackRate(1);
     this.emit();
+  }
+
+  /**
+   * Host buffering/stall resilience for slow internet or VPN:
+   * Only pauses guests if host stalls > 1.5s; resumes immediately on recovery.
+   */
+  public notifyHostBuffering(isBuffering: boolean, positionSec: number): void {
+    if (this.role !== 'host' || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const hasGuests = this.members.some((m) => m.role === 'guest');
+
+    if (isBuffering) {
+      if (!hasGuests || this.hostStallTimer || this.hostReportedStalled) return;
+      this.hostStallTimer = setTimeout(() => {
+        this.hostStallTimer = null;
+        if (this.role !== 'host' || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+        const cur = this.lastHostStateProvider?.();
+        if (!cur?.track) return;
+        const pos = Number.isFinite(audioEngine.currentTime) ? audioEngine.currentTime : positionSec;
+        this.hostReportedStalled = true;
+        try {
+          this.ws.send(
+            JSON.stringify({
+              type: 'room:verify',
+              canonicalId: getCanonicalId(cur.track),
+              isPlaying: false,
+              positionSec: Math.max(0, pos || 0),
+            })
+          );
+        } catch {}
+      }, 1500);
+    } else {
+      if (this.hostStallTimer) {
+        clearTimeout(this.hostStallTimer);
+        this.hostStallTimer = null;
+      }
+      if (this.hostReportedStalled) {
+        this.hostReportedStalled = false;
+        const cur = this.lastHostStateProvider?.();
+        if (cur?.track && cur.isPlaying && hasGuests) {
+          const pos = Number.isFinite(audioEngine.currentTime) ? audioEngine.currentTime : positionSec;
+          try {
+            this.ws.send(
+              JSON.stringify({
+                type: 'room:verify',
+                canonicalId: getCanonicalId(cur.track),
+                isPlaying: true,
+                positionSec: Math.max(0, pos || 0),
+              })
+            );
+            this.lastSentPosSec = Math.max(0, pos || 0);
+            this.lastSentAtMs = Date.now();
+          } catch {}
+        }
+      }
+    }
+  }
+
+  /**
+   * Event-driven host playback sync (track change, play/pause, seek, queue change).
+   * Automatically deduplicates redundant ticks and coalesces rapid seekbar drags.
+   */
+  public notifyHostEvent(
+    track: Track | null,
+    isPlaying: boolean,
+    positionSec: number,
+    queue: Track[] = [],
+    force = false
+  ): void {
+    if (this.role !== 'host' || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+
+    const safePos = Number.isFinite(positionSec) ? Math.max(0, positionSec) : 0;
+    const canonicalId = getCanonicalId(track);
+    const queueSlice = queue.slice(0, 30);
+    const queueSig = queueSlice.map((t) => getCanonicalId(t)).join(',');
+
+    const structuralChange =
+      force ||
+      canonicalId !== this.lastSentCanonicalId ||
+      isPlaying !== this.lastSentIsPlaying ||
+      queueSig !== this.lastSentQueueSig;
+
+    if (!structuralChange) {
+      // Compare against what guests mathematically expect our position to be
+      const now = Date.now();
+      const predictedPos = this.lastSentIsPlaying
+        ? this.lastSentPosSec + Math.max(0, (now - this.lastSentAtMs) / 1000)
+        : this.lastSentPosSec;
+
+      if (Math.abs(safePos - predictedPos) < 0.45) {
+        return; // Already in sync — don't waste server/network bandwidth
+      }
+
+      // It's a seek! Leading + trailing throttle so clicks are instant and drags don't spam.
+      const elapsedSinceLastSeek = now - this.lastSeekBroadcastMs;
+      if (elapsedSinceLastSeek >= HOST_SEEK_THROTTLE_MS) {
+        this.clearSeekThrottle();
+        this.lastSeekBroadcastMs = now;
+        this.sendPlaybackUpdate(track, isPlaying, safePos, queueSlice, canonicalId, queueSig);
+      } else {
+        this.pendingSeekPayload = { track, isPlaying, positionSec: safePos, queue: queueSlice };
+        if (!this.seekThrottleTimer) {
+          this.seekThrottleTimer = setTimeout(() => {
+            this.seekThrottleTimer = null;
+            const pending = this.pendingSeekPayload;
+            this.pendingSeekPayload = null;
+            if (pending) {
+              this.lastSeekBroadcastMs = Date.now();
+              this.sendPlaybackUpdate(
+                pending.track,
+                pending.isPlaying,
+                pending.positionSec,
+                pending.queue,
+                getCanonicalId(pending.track),
+                pending.queue.map((t) => getCanonicalId(t)).join(',')
+              );
+            }
+          }, HOST_SEEK_THROTTLE_MS - elapsedSinceLastSeek);
+        }
+      }
+      return;
+    }
+
+    this.clearSeekThrottle();
+    this.sendPlaybackUpdate(track, isPlaying, safePos, queueSlice, canonicalId, queueSig);
   }
 
   public broadcastHostPlayback(
@@ -175,10 +468,29 @@ class ListenTogetherService {
     positionSec: number,
     queue: Track[] = []
   ): void {
+    this.notifyHostEvent(track, isPlaying, positionSec, queue, true);
+  }
+
+  private clearSeekThrottle(): void {
+    if (this.seekThrottleTimer) {
+      clearTimeout(this.seekThrottleTimer);
+      this.seekThrottleTimer = null;
+    }
+    this.pendingSeekPayload = null;
+  }
+
+  private sendPlaybackUpdate(
+    track: Track | null,
+    isPlaying: boolean,
+    positionSec: number,
+    queueSlice: Track[],
+    canonicalId: string,
+    queueSig: string
+  ): void {
     if (this.role !== 'host' || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+
     const canonicalTrack = track ? toCanonicalCloudTrack(track) : null;
-    const canonicalQueue = queue
-      .slice(0, 30)
+    const canonicalQueue = queueSlice
       .map((t) => toCanonicalCloudTrack(t))
       .filter((t): t is CanonicalCloudTrack => t !== null);
 
@@ -188,10 +500,44 @@ class ListenTogetherService {
           type: 'room:playback_update',
           currentTrack: canonicalTrack,
           isPlaying,
-          positionSec: Number.isFinite(positionSec) ? Math.max(0, positionSec) : 0,
+          positionSec,
           queue: canonicalQueue,
         })
       );
+      this.lastSentCanonicalId = canonicalId;
+      this.lastSentIsPlaying = isPlaying;
+      this.lastSentPosSec = positionSec;
+      this.lastSentAtMs = Date.now();
+      this.lastSentQueueSig = queueSig;
+    } catch {}
+  }
+
+  private sendLightweightVerify(): void {
+    if (this.role !== 'host' || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.lastHostStateProvider) return;
+
+    // Don't send periodic verification if nobody else is listening in the room
+    const hasGuests = this.members.some((m) => m.role === 'guest');
+    if (!hasGuests) return;
+
+    const cur = this.lastHostStateProvider();
+    if (!cur.isPlaying || !cur.track) return;
+
+    const livePos = Number.isFinite(audioEngine.currentTime) ? audioEngine.currentTime : cur.positionSec;
+    const safePos = Math.max(0, livePos || 0);
+    const canonicalId = getCanonicalId(cur.track);
+
+    try {
+      this.ws.send(
+        JSON.stringify({
+          type: 'room:verify',
+          canonicalId,
+          isPlaying: true,
+          positionSec: safePos,
+        })
+      );
+      this.lastSentPosSec = safePos;
+      this.lastSentAtMs = Date.now();
     } catch {}
   }
 
@@ -207,6 +553,12 @@ class ListenTogetherService {
   }
 
   private disconnectInternal(): void {
+    this.clearSeekThrottle();
+    if (this.hostStallTimer) {
+      clearTimeout(this.hostStallTimer);
+      this.hostStallTimer = null;
+    }
+    this.hostReportedStalled = false;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -214,6 +566,12 @@ class ListenTogetherService {
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
+    }
+    for (const t of this.calibrationTimers) clearTimeout(t);
+    this.calibrationTimers = [];
+    if (this.guestDriftTimer) {
+      clearInterval(this.guestDriftTimer);
+      this.guestDriftTimer = null;
     }
     if (this.ws) {
       try {
@@ -224,12 +582,33 @@ class ListenTogetherService {
     }
   }
 
+  private sendPing(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    try {
+      this.ws.send(JSON.stringify({ type: 'ping', clientSentMs: Date.now() }));
+    } catch {}
+  }
+
   private connectSocket(roomToken: string, role: 'host' | 'guest', name: string, avatar?: string): void {
     this.disconnectInternal();
+    void this.resolveComputerName().then((computerName) => {
+      if (this.role !== role || this.activeRoomToken !== roomToken) return;
+      this.openSocketWithComputerName(roomToken, role, name, computerName, avatar);
+    });
+  }
+
+  private openSocketWithComputerName(
+    roomToken: string,
+    role: 'host' | 'guest',
+    name: string,
+    computerName: string,
+    avatar?: string
+  ): void {
     const wsBase = OTOFY_CLOUD_URL.replace(/^http/, 'ws');
     const params = new URLSearchParams({
       role,
       name: name.slice(0, 48),
+      computerName: computerName.slice(0, 64),
       device: 'desktop',
       clientId: this.clientId,
     });
@@ -244,33 +623,67 @@ class ListenTogetherService {
 
       ws.onopen = () => {
         this.connected = true;
+        this.reconnectAttempt = 0;
         this.emit();
 
-        // Measure clock offset immediately
-        try {
-          ws.send(JSON.stringify({ type: 'ping', clientSentMs: Date.now() }));
-        } catch {}
+        // Bind browser online listener once so VPN reconnects trigger instant WS recovery
+        if (!this.onlineListenerBound && typeof window !== 'undefined') {
+          this.onlineListenerBound = true;
+          window.addEventListener('online', () => {
+            if (this.role !== 'idle' && !this.connected && this.activeRoomToken) {
+              if (this.reconnectTimer) {
+                clearTimeout(this.reconnectTimer);
+                this.reconnectTimer = null;
+              }
+              this.reconnectAttempt = 0;
+              this.connectSocket(this.activeRoomToken, this.role, this.hostName);
+            }
+          });
+        }
+
+        // 3-sample NTP clock calibration to filter out VPN jitter spikes
+        this.sendPing();
+        this.calibrationTimers.push(
+          setTimeout(() => this.sendPing(), 800),
+          setTimeout(() => this.sendPing(), 2000)
+        );
 
         // If hosting, push current playback state right away
         if (role === 'host' && this.lastHostStateProvider) {
           const cur = this.lastHostStateProvider();
-          this.broadcastHostPlayback(cur.track, cur.isPlaying, cur.positionSec, cur.queue);
+          this.notifyHostEvent(
+            cur.track,
+            cur.isPlaying,
+            Number.isFinite(audioEngine.currentTime) ? audioEngine.currentTime : cur.positionSec,
+            cur.queue,
+            true
+          );
         }
 
-        // Periodic heartbeat (host sends playback position every 5s when playing; guest pings every 15s)
+        // Low-frequency verification heartbeat:
+        // - Host: 30s lightweight `room:verify` ONLY when guests are present & playing
+        // - Guest: 45s keepalive + clock-drift ping
         this.heartbeatTimer = setInterval(() => {
           if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-          if (this.role === 'host' && this.lastHostStateProvider) {
-            const cur = this.lastHostStateProvider();
-            if (cur.isPlaying && cur.track) {
-              this.broadcastHostPlayback(cur.track, cur.isPlaying, audioEngine.currentTime || cur.positionSec, cur.queue);
-            }
+          if (this.role === 'host') {
+            this.sendLightweightVerify();
           } else if (this.role === 'guest') {
-            try {
-              this.ws.send(JSON.stringify({ type: 'ping', clientSentMs: Date.now() }));
-            } catch {}
+            this.sendPing();
           }
-        }, role === 'host' ? 5000 : 15000);
+        }, role === 'host' ? HOST_VERIFY_INTERVAL_MS : GUEST_PING_INTERVAL_MS);
+
+        // Purely local guest drift watchdog (zero network traffic)
+        if (role === 'guest') {
+          this.guestDriftTimer = setInterval(() => {
+            if (this.role !== 'guest' || !this.guestAnchor || !this.guestAnchor.isPlaying) return;
+            if (!this.guestPlaybackHandler) return;
+            this.guestPlaybackHandler({
+              anchor: this.guestAnchor,
+              livePositionSec: this.getGuestLiveTargetPositionSec(),
+              reason: 'drift_check',
+            });
+          }, GUEST_LOCAL_DRIFT_CHECK_MS);
+        }
       };
 
       ws.onmessage = (event) => {
@@ -280,21 +693,37 @@ class ListenTogetherService {
         } catch {}
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         this.connected = false;
         if (this.ws === ws) this.ws = null;
         if (this.heartbeatTimer) {
           clearInterval(this.heartbeatTimer);
           this.heartbeatTimer = null;
         }
+        for (const t of this.calibrationTimers) clearTimeout(t);
+        this.calibrationTimers = [];
+        if (this.guestDriftTimer) {
+          clearInterval(this.guestDriftTimer);
+          this.guestDriftTimer = null;
+        }
+
+        // Terminal close codes from server (rejected, session ended, host offline) -> do not reconnect
+        if (ev.code === 4003 || ev.code === 4000 || ev.code === 4004) {
+          this.leaveRoom();
+          return;
+        }
+
         this.emit();
 
         if (this.role !== 'idle' && this.activeRoomToken === roomToken) {
+          const delays = [1500, 3000, 5000, 8000];
+          const delayMs = delays[Math.min(this.reconnectAttempt, delays.length - 1)];
+          this.reconnectAttempt++;
           this.reconnectTimer = setTimeout(() => {
             if (this.role !== 'idle' && this.activeRoomToken === roomToken) {
               this.connectSocket(roomToken, role, name, avatar);
             }
-          }, 3000);
+          }, delayMs);
         }
       };
 
@@ -313,14 +742,38 @@ class ListenTogetherService {
       const now = Date.now();
       const rtt = typeof msg.clientSentMs === 'number' ? Math.max(0, now - msg.clientSentMs) : 0;
       const estimatedServerNow = msg.serverNowMs + rtt / 2;
-      this.clockOffsetMs = estimatedServerNow - now;
+      const sampleOffset = estimatedServerNow - now;
+
+      this.smoothedRttMs = this.smoothedRttMs * 0.7 + rtt * 0.3;
+
+      if (this.bestPingRttMs === null || rtt <= this.bestPingRttMs) {
+        this.bestPingRttMs = rtt;
+        this.clockOffsetMs = sampleOffset;
+      } else if (rtt <= Math.max(this.bestPingRttMs * 1.8, this.bestPingRttMs + 120)) {
+        // Gentle smoothing for normal-RTT follow-up pings; reject VPN spike outliers
+        this.clockOffsetMs = this.clockOffsetMs * 0.75 + sampleOffset * 0.25;
+      }
       return;
     }
 
     if (msg.type === 'room:members') {
+      const prevGuestCount = this.members.filter((m) => m.role === 'guest').length;
       this.members = Array.isArray(msg.members) ? msg.members : [];
       if (typeof msg.hostName === 'string') this.hostName = msg.hostName;
       this.emit();
+
+      // When a new guest joins, push one fresh exact anchor so they lock on immediately
+      const nextGuestCount = this.members.filter((m) => m.role === 'guest').length;
+      if (this.role === 'host' && nextGuestCount > prevGuestCount && this.lastHostStateProvider) {
+        const cur = this.lastHostStateProvider();
+        this.notifyHostEvent(
+          cur.track,
+          cur.isPlaying,
+          Number.isFinite(audioEngine.currentTime) ? audioEngine.currentTime : cur.positionSec,
+          cur.queue,
+          true
+        );
+      }
       return;
     }
 
@@ -332,38 +785,131 @@ class ListenTogetherService {
       return;
     }
 
-    if (msg.type === 'room:closed') {
+    if (msg.type === 'room:pending_approval') {
       if (this.role === 'guest') {
+        this.pendingApproval = true;
+        if (typeof msg.hostName === 'string') this.hostName = msg.hostName;
+        this.emit();
+        this.onEventCallback?.('pending_approval');
+      }
+      return;
+    }
+
+    if (msg.type === 'room:join_request') {
+      if (this.role === 'host' && typeof msg.clientId === 'string') {
+        const exists = this.joinRequests.some((r) => r.clientId === msg.clientId);
+        if (!exists) {
+          this.joinRequests = [
+            ...this.joinRequests,
+            {
+              clientId: msg.clientId,
+              name: typeof msg.name === 'string' ? msg.name : 'Listener',
+              computerName: typeof msg.computerName === 'string' ? msg.computerName : (typeof msg.name === 'string' ? msg.name : 'Desktop'),
+              avatar: typeof msg.avatar === 'string' ? msg.avatar : undefined,
+              device: msg.device === 'mobile' ? 'mobile' : 'desktop',
+              receivedAtMs: Date.now(),
+            },
+          ];
+          this.emit();
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'room:join_request_cancelled') {
+      if (this.role === 'host' && typeof msg.clientId === 'string') {
+        this.joinRequests = this.joinRequests.filter((r) => r.clientId !== msg.clientId);
+        this.emit();
+      }
+      return;
+    }
+
+    if (msg.type === 'room:join_rejected') {
+      if (this.role === 'guest') {
+        this.onEventCallback?.('rejected');
         this.leaveRoom();
       }
       return;
     }
 
+    if (msg.type === 'room:closed') {
+      if (this.role === 'guest') {
+        this.onEventCallback?.(msg.reason === 'host_offline' ? 'host_offline' : 'session_ended');
+        this.leaveRoom();
+      }
+      return;
+    }
+
+    if (msg.type === 'room:verify') {
+      if (this.role !== 'guest') return;
+      const incomingCanonical = typeof msg.canonicalId === 'string' ? msg.canonicalId : '';
+
+      // If we missed a track switch or don't have an anchor yet, ask server for full snapshot
+      if (!this.guestAnchor || (incomingCanonical && incomingCanonical !== this.guestAnchor.canonicalId)) {
+        try {
+          this.ws?.send(JSON.stringify({ type: 'room:resync' }));
+        } catch {}
+        return;
+      }
+
+      const isPlaying = Boolean(msg.isPlaying);
+      const basePos = typeof msg.positionSec === 'number' ? Math.max(0, msg.positionSec) : 0;
+      const updatedAt = typeof msg.updatedAtServerMs === 'number' ? msg.updatedAtServerMs : Date.now() + this.clockOffsetMs;
+
+      this.guestAnchor = {
+        ...this.guestAnchor,
+        isPlaying,
+        anchorPositionSec: basePos,
+        anchorServerMs: updatedAt,
+        revision: ++this.anchorRevision,
+      };
+
+      if (this.guestPlaybackHandler) {
+        this.guestPlaybackHandler({
+          anchor: this.guestAnchor,
+          livePositionSec: this.getGuestLiveTargetPositionSec(),
+          reason: 'verify',
+        });
+      }
+      return;
+    }
+
     if (msg.type === 'room:snapshot' || msg.type === 'room:playback_update') {
+      if (this.role === 'guest') {
+        this.pendingApproval = false;
+      }
       if (Array.isArray(msg.members)) this.members = msg.members;
       if (typeof msg.hostName === 'string') this.hostName = msg.hostName;
       if (typeof msg.allowGuestQueue === 'boolean') this.allowGuestQueue = msg.allowGuestQueue;
       this.emit();
 
-      if (this.role === 'guest' && this.guestPlaybackHandler) {
+      if (this.role === 'guest') {
         const isPlaying = Boolean(msg.isPlaying);
-        const basePos = typeof msg.positionSec === 'number' ? msg.positionSec : 0;
-        const updatedAt = typeof msg.updatedAtServerMs === 'number' ? msg.updatedAtServerMs : Date.now();
-        const serverNow = Date.now() + this.clockOffsetMs;
-        const elapsedSec = isPlaying ? Math.max(0, (serverNow - updatedAt) / 1000) : 0;
-        const targetPositionSec = Math.max(0, basePos + elapsedSec);
+        const basePos = typeof msg.positionSec === 'number' ? Math.max(0, msg.positionSec) : 0;
+        const updatedAt = typeof msg.updatedAtServerMs === 'number' ? msg.updatedAtServerMs : Date.now() + this.clockOffsetMs;
 
         const track = msg.currentTrack ? canonicalToLocalTrack(msg.currentTrack, 0) : null;
         const queue = Array.isArray(msg.queue)
           ? msg.queue.map((q: CanonicalCloudTrack, idx: number) => canonicalToLocalTrack(q, idx))
-          : [];
+          : this.guestAnchor?.queue || [];
 
-        this.guestPlaybackHandler({
+        this.guestAnchor = {
           track,
+          canonicalId: getCanonicalId(track),
           isPlaying,
-          targetPositionSec,
+          anchorPositionSec: basePos,
+          anchorServerMs: updatedAt,
           queue,
-        });
+          revision: ++this.anchorRevision,
+        };
+
+        if (this.guestPlaybackHandler) {
+          this.guestPlaybackHandler({
+            anchor: this.guestAnchor,
+            livePositionSec: this.getGuestLiveTargetPositionSec(),
+            reason: 'update',
+          });
+        }
       }
     }
   }

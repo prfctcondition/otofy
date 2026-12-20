@@ -7,6 +7,11 @@ import {
   flushSyncOutbox,
   pullAndApplySyncDelta,
   pushInitialLibrarySnapshot,
+  getLastSyncedUserId,
+  setLastSyncedUserId,
+  setStoredSyncRev,
+  clearSyncOutbox,
+  resetLocalLibraryForAccountSwitch,
   userSyncSocket,
   OTOFY_CLOUD_URL,
   type CloudUserProfile,
@@ -14,6 +19,7 @@ import {
 import {
   listenTogetherService,
   type ListenTogetherMember,
+  type ListenTogetherJoinRequest,
 } from '../services/listenTogetherService';
 import { useToastStore } from './toastStore';
 
@@ -60,14 +66,16 @@ interface CloudAccountState {
   ltRole: 'idle' | 'host' | 'guest';
   ltRoomToken: string | null;
   ltConnected: boolean;
+  ltPendingApproval: boolean;
   ltHostName: string;
   ltAllowGuestQueue: boolean;
   ltMembers: ListenTogetherMember[];
+  ltJoinRequests: ListenTogetherJoinRequest[];
 
   // Actions
   initCloudSession: () => Promise<void>;
   loginWithEmail: (email: string, password: string) => Promise<void>;
-  registerWithEmail: (email: string, password: string, username?: string) => Promise<void>;
+  registerWithEmail: (email: string, password: string, username?: string) => Promise<'signed_in' | 'confirm_email'>;
   completeOAuthDeepLink: (accessToken: string, refreshToken?: string) => Promise<void>;
   openDiscordOAuth: () => void;
   logout: () => void;
@@ -76,6 +84,9 @@ interface CloudAccountState {
   // Listen Together Actions
   joinListenTogether: (token: string) => void;
   leaveListenTogether: () => void;
+  endListenTogetherSession: () => void;
+  approveJoinRequest: (clientId: string) => void;
+  rejectJoinRequest: (clientId: string) => void;
   copyListenTogetherLink: () => Promise<void>;
   setAllowGuestQueue: (allow: boolean) => void;
 }
@@ -93,10 +104,22 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
       ltRole: snap.role,
       ltRoomToken: snap.activeRoomToken,
       ltConnected: snap.connected,
+      ltPendingApproval: snap.pendingApproval,
       ltHostName: snap.hostName,
       ltAllowGuestQueue: snap.allowGuestQueue,
       ltMembers: snap.members,
+      ltJoinRequests: snap.joinRequests,
     });
+  });
+
+  listenTogetherService.setEventCallback((event) => {
+    if (event === 'rejected') {
+      useToastStore.getState().info('Listen Together', 'Host declined your join request');
+    } else if (event === 'session_ended') {
+      useToastStore.getState().info('Listen Together', 'Listening session ended');
+    } else if (event === 'host_offline') {
+      useToastStore.getState().info('Listen Together', 'Host is currently offline');
+    }
   });
 
   const ensureValidToken = async (): Promise<string | null> => {
@@ -126,6 +149,29 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
     });
   };
 
+  const activateAuthenticatedSession = async (session: StoredAuth) => {
+    const prevUserId = getLastSyncedUserId();
+    const isAccountSwitch = Boolean(prevUserId && prevUserId !== session.user.id);
+
+    if (isAccountSwitch) {
+      await resetLocalLibraryForAccountSwitch();
+      setStoredSyncRev(0, session.user.id);
+      const { useLibraryStore } = await import('./libraryStore');
+      await useLibraryStore.getState().loadLibrary();
+    }
+
+    setLastSyncedUserId(session.user.id);
+    saveStoredAuth(session);
+    set({
+      user: session.user,
+      accessToken: session.accessToken,
+      refreshToken: session.refreshToken,
+      expiresAtMs: session.expiresAtMs,
+    });
+    connectSyncWs(session.accessToken);
+    await get().syncNow({ uploadSnapshotIfFirst: !isAccountSwitch });
+  };
+
   return {
     user: initialAuth?.user || null,
     accessToken: initialAuth?.accessToken || null,
@@ -139,13 +185,19 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
     ltRole: initialLt.role,
     ltRoomToken: initialLt.activeRoomToken,
     ltConnected: initialLt.connected,
+    ltPendingApproval: initialLt.pendingApproval,
     ltHostName: initialLt.hostName,
     ltAllowGuestQueue: initialLt.allowGuestQueue,
     ltMembers: initialLt.members,
+    ltJoinRequests: initialLt.joinRequests,
 
     initCloudSession: async () => {
       const token = await ensureValidToken();
       if (!token) return;
+      const currentUser = get().user;
+      if (currentUser?.id && !getLastSyncedUserId()) {
+        setLastSyncedUserId(currentUser.id);
+      }
       connectSyncWs(token);
       void get().syncNow();
     },
@@ -154,15 +206,7 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
       set({ isSyncing: true, syncError: null });
       try {
         const session = await cloudLogin(email, password);
-        saveStoredAuth(session);
-        set({
-          user: session.user,
-          accessToken: session.accessToken,
-          refreshToken: session.refreshToken,
-          expiresAtMs: session.expiresAtMs,
-        });
-        connectSyncWs(session.accessToken);
-        await get().syncNow({ uploadSnapshotIfFirst: true });
+        await activateAuthenticatedSession(session);
         useToastStore.getState().success('Otofy Cloud', `Signed in as ${session.user.username}`);
       } catch (err: any) {
         set({ syncError: err?.message || 'Login failed', isSyncing: false });
@@ -173,17 +217,15 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
     registerWithEmail: async (email, password, username) => {
       set({ isSyncing: true, syncError: null });
       try {
-        const session = await cloudRegister(email, password, username);
-        saveStoredAuth(session);
-        set({
-          user: session.user,
-          accessToken: session.accessToken,
-          refreshToken: session.refreshToken,
-          expiresAtMs: session.expiresAtMs,
-        });
-        connectSyncWs(session.accessToken);
-        await get().syncNow({ uploadSnapshotIfFirst: true });
+        const result = await cloudRegister(email, password, username);
+        if (result.status === 'confirm_email') {
+          set({ isSyncing: false });
+          return 'confirm_email';
+        }
+        const { session } = result;
+        await activateAuthenticatedSession(session);
         useToastStore.getState().success('Otofy Cloud', `Account created for ${session.user.username}`);
+        return 'signed_in';
       } catch (err: any) {
         set({ syncError: err?.message || 'Registration failed', isSyncing: false });
         throw err;
@@ -201,15 +243,7 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
           expiresAtMs: Date.now() + 3600 * 1000,
           user,
         };
-        saveStoredAuth(session);
-        set({
-          user,
-          accessToken,
-          refreshToken: session.refreshToken,
-          expiresAtMs: session.expiresAtMs,
-        });
-        connectSyncWs(accessToken);
-        await get().syncNow({ uploadSnapshotIfFirst: true });
+        await activateAuthenticatedSession(session);
         useToastStore.getState().success('Otofy Cloud', `Signed in as ${user.username}`);
       } catch (err: any) {
         set({ syncError: err?.message || 'OAuth sign-in failed', isSyncing: false });
@@ -228,6 +262,7 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
     logout: () => {
       userSyncSocket.disconnect();
       saveStoredAuth(null);
+      void clearSyncOutbox();
       set({
         user: null,
         accessToken: null,
@@ -243,13 +278,14 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
       if (syncInFlight) return;
       const token = await ensureValidToken();
       if (!token) return;
+      const userId = get().user?.id || null;
       syncInFlight = true;
       set({ isSyncing: true, syncError: null });
       try {
-        await flushSyncOutbox(token);
-        const pulled = await pullAndApplySyncDelta(token);
+        await flushSyncOutbox(token, userId);
+        const pulled = await pullAndApplySyncDelta(token, userId);
         if (options?.uploadSnapshotIfFirst && pulled.currentRev === 0) {
-          await pushInitialLibrarySnapshot(token);
+          await pushInitialLibrarySnapshot(token, userId);
         }
         if (pulled.changed) {
           // Dynamically reload libraryStore without circular import issues
@@ -268,12 +304,25 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
       const user = get().user;
       const name = user?.username || 'Listener';
       listenTogetherService.joinRoom(token, name, user?.avatarUrl || undefined);
-      useToastStore.getState().success('Listen Together', 'Connected to listening session');
+      useToastStore.getState().info('Listen Together', 'Waiting for host approval...');
     },
 
     leaveListenTogether: () => {
       listenTogetherService.leaveRoom();
       useToastStore.getState().info('Listen Together', 'Left listening session');
+    },
+
+    endListenTogetherSession: () => {
+      listenTogetherService.endHostSession();
+      useToastStore.getState().info('Listen Together', 'Ended listening session');
+    },
+
+    approveJoinRequest: (clientId) => {
+      listenTogetherService.approveJoinRequest(clientId);
+    },
+
+    rejectJoinRequest: (clientId) => {
+      listenTogetherService.rejectJoinRequest(clientId);
     },
 
     copyListenTogetherLink: async () => {

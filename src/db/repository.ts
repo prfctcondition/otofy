@@ -565,7 +565,11 @@ export const repo = {
     return true;
   },
 
-  async addTracksToPlaylist(playlistId: string, trackIds: string[]): Promise<number> {
+  async addTracksToPlaylist(
+    playlistId: string,
+    trackIds: string[],
+    addedAtMap?: Record<string, number>
+  ): Promise<number> {
     if (!trackIds || trackIds.length === 0) return 0;
     const existingPts = await db.playlistTracks.where('playlistId').equals(playlistId).toArray();
     const existingTrackIds = existingPts.map(e => e.trackId);
@@ -581,18 +585,33 @@ export const repo = {
     let pos = existingPts.length;
     const toAdd: DbPlaylistTrack[] = [];
     const likedIdsToUpdate: string[] = [];
+    const existingPtByTrackId = new Map<string, DbPlaylistTrack>();
+    for (const pt of existingPts) {
+      existingPtByTrackId.set(pt.trackId, pt);
+    }
+    const addedAtUpdates: Array<{ id: number; addedAt: number }> = [];
     const now = Date.now();
 
     for (const trackId of trackIds) {
       const incoming = incomingMap.get(trackId) || { id: trackId };
+      const customAddedAt = addedAtMap?.[trackId];
       if (dedupeIndex.hasOrAdd(incoming)) {
+        const existingPt = existingPtByTrackId.get(trackId);
+        if (
+          existingPt?.id !== undefined &&
+          typeof customAddedAt === 'number' &&
+          customAddedAt > 0 &&
+          (!existingPt.addedAt || Math.abs(existingPt.addedAt - customAddedAt) > 1000)
+        ) {
+          addedAtUpdates.push({ id: existingPt.id, addedAt: customAddedAt });
+        }
         continue;
       }
       toAdd.push({
         playlistId,
         trackId,
         position: pos++,
-        addedAt: now,
+        addedAt: typeof customAddedAt === 'number' && customAddedAt > 0 ? customAddedAt : now,
       });
       if (playlistId === 'pl-liked') {
         likedIdsToUpdate.push(trackId);
@@ -601,6 +620,11 @@ export const repo = {
 
     if (toAdd.length > 0) {
       await db.playlistTracks.bulkAdd(toAdd);
+    }
+    if (addedAtUpdates.length > 0) {
+      await Promise.all(
+        addedAtUpdates.map((u) => db.playlistTracks.update(u.id, { addedAt: u.addedAt }))
+      );
     }
     if (likedIdsToUpdate.length > 0) {
       await db.tracks.where('id').anyOf(likedIdsToUpdate).modify({ isLiked: true });

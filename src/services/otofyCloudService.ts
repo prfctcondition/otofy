@@ -7,6 +7,7 @@ export const OTOFY_JOIN_BASE_URL = 'https://prfctcondition.github.io/otofy/join.
 
 const DEVICE_ID_KEY = 'otofy_cloud_device_id';
 const SYNC_REV_KEY = 'otofy_cloud_sync_rev';
+const LAST_USER_ID_KEY = 'otofy_cloud_last_user_id';
 
 export interface CloudUserProfile {
   id: string;
@@ -77,9 +78,28 @@ export function getOrCreateDeviceId(): string {
   }
 }
 
-export function getStoredSyncRev(): number {
+export function getLastSyncedUserId(): string | null {
   try {
-    const raw = localStorage.getItem(SYNC_REV_KEY);
+    return localStorage.getItem(LAST_USER_ID_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function setLastSyncedUserId(userId: string | null): void {
+  try {
+    if (!userId) {
+      localStorage.removeItem(LAST_USER_ID_KEY);
+    } else {
+      localStorage.setItem(LAST_USER_ID_KEY, userId);
+    }
+  } catch {}
+}
+
+export function getStoredSyncRev(userId?: string | null): number {
+  try {
+    const key = userId ? `${SYNC_REV_KEY}_${userId}` : SYNC_REV_KEY;
+    const raw = localStorage.getItem(key);
     const n = raw ? parseInt(raw, 10) : 0;
     return Number.isFinite(n) && n >= 0 ? n : 0;
   } catch {
@@ -87,10 +107,54 @@ export function getStoredSyncRev(): number {
   }
 }
 
-export function setStoredSyncRev(rev: number): void {
+export function setStoredSyncRev(rev: number, userId?: string | null): void {
   try {
-    localStorage.setItem(SYNC_REV_KEY, String(Math.max(0, Math.floor(rev))));
+    const key = userId ? `${SYNC_REV_KEY}_${userId}` : SYNC_REV_KEY;
+    localStorage.setItem(key, String(Math.max(0, Math.floor(rev))));
   } catch {}
+}
+
+export async function clearSyncOutbox(): Promise<void> {
+  try {
+    await db.syncOutbox.clear();
+  } catch {}
+}
+
+/**
+ * Clears cloud-synced playlists & liked songs when switching from one account
+ * to a DIFFERENT account on the same machine, preventing any cross-account bleed.
+ * Preserves local downloaded files (pl-downloads).
+ */
+export async function resetLocalLibraryForAccountSwitch(): Promise<void> {
+  setApplyingRemoteCloudSync(true);
+  try {
+    await db.syncOutbox.clear();
+    const allPlaylists = await db.playlists.toArray();
+    const keepIds = new Set(['pl-liked', 'pl-downloads', 'pl-cached', 'pl-history']);
+
+    for (const pl of allPlaylists) {
+      if (pl.isDailyMix || keepIds.has(pl.id)) continue;
+      await db.playlistTracks.where('playlistId').equals(pl.id).delete();
+      await db.playlists.delete(pl.id);
+    }
+
+    // Clear Liked Songs membership so the new account loads its own cleanly
+    await db.playlistTracks.where('playlistId').equals('pl-liked').delete();
+    const likedPl = await db.playlists.get('pl-liked');
+    if (likedPl) {
+      await db.playlists.update('pl-liked', {
+        songCount: 0,
+        duration: '0 min',
+        removedTrackIds: [],
+        updatedAt: Date.now(),
+      });
+    }
+
+    // Unmark liked flag on cached tracks
+    await db.tracks.toCollection().modify({ isLiked: false });
+  } finally {
+    setApplyingRemoteCloudSync(false);
+  }
 }
 
 export function toCanonicalCloudTrack(track: Track): CanonicalCloudTrack | null {
@@ -126,25 +190,36 @@ export function toCanonicalCloudTrack(track: Track): CanonicalCloudTrack | null 
   };
 }
 
-export async function cloudRegister(email: string, password: string, username?: string): Promise<CloudAuthSession> {
+export type CloudRegisterResult =
+  | { status: 'signed_in'; session: CloudAuthSession }
+  | { status: 'confirm_email'; email: string };
+
+export async function cloudRegister(email: string, password: string, username?: string): Promise<CloudRegisterResult> {
   const res = await fetch(`${OTOFY_CLOUD_URL}/v1/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password, username }),
   });
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data?.msg || data?.error_description || data?.error || 'Registration failed');
+    throw new Error(data?.msg || data?.error_description || data?.error || `Registration failed (${res.status})`);
+  }
+  // Supabase returns user with identities=[] when email already exists and confirm-email is enabled
+  if (Array.isArray(data?.identities) && data.identities.length === 0) {
+    throw new Error('User already registered');
   }
   if (!data.access_token) {
-    throw new Error('Check your email to confirm your account, then sign in.');
+    return { status: 'confirm_email', email };
   }
   const user = await cloudFetchMe(data.access_token);
   return {
-    accessToken: data.access_token,
-    refreshToken: data.refresh_token || '',
-    expiresAtMs: Date.now() + (Number(data.expires_in) || 3600) * 1000,
-    user,
+    status: 'signed_in',
+    session: {
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token || '',
+      expiresAtMs: Date.now() + (Number(data.expires_in) || 3600) * 1000,
+      user,
+    },
   };
 }
 
@@ -210,7 +285,7 @@ export async function enqueueSyncOp(op: CloudSyncOp): Promise<void> {
   }
 }
 
-export async function flushSyncOutbox(accessToken: string): Promise<number | null> {
+export async function flushSyncOutbox(accessToken: string, userId?: string | null): Promise<number | null> {
   const items = await db.syncOutbox.orderBy('id').limit(200).toArray();
   if (items.length === 0) return null;
 
@@ -237,13 +312,13 @@ export async function flushSyncOutbox(accessToken: string): Promise<number | nul
   }
 
   const newRev = typeof data?.rev === 'number' ? data.rev : 0;
-  if (newRev > getStoredSyncRev()) {
-    setStoredSyncRev(newRev);
+  if (newRev > getStoredSyncRev(userId)) {
+    setStoredSyncRev(newRev, userId);
   }
   return newRev;
 }
 
-export async function pushInitialLibrarySnapshot(accessToken: string): Promise<number> {
+export async function pushInitialLibrarySnapshot(accessToken: string, userId?: string | null): Promise<number> {
   const playlists = await repo.getPlaylists();
   const ops: CloudSyncOp[] = [];
 
@@ -268,22 +343,36 @@ export async function pushInitialLibrarySnapshot(accessToken: string): Promise<n
     });
 
     const tracks = await repo.getPlaylistTracks(pl.id);
+    const ptRows = await db.playlistTracks.where('playlistId').equals(pl.id).toArray();
+    const addedAtByTrackId = new Map<string, number>();
+    for (const pt of ptRows) {
+      if (typeof pt.addedAt === 'number' && pt.addedAt > 0) {
+        addedAtByTrackId.set(pt.trackId, pt.addedAt);
+      }
+    }
     for (let tIdx = 0; tIdx < tracks.length; tIdx++) {
       const canonical = toCanonicalCloudTrack(tracks[tIdx]);
       if (!canonical) continue;
-      const addedAtMs = tracks[tIdx].dateAdded ? Date.parse(tracks[tIdx].dateAdded) : Date.now();
+      const rawPtMs = addedAtByTrackId.get(tracks[tIdx].id);
+      const parsedMs = tracks[tIdx].dateAdded ? Date.parse(tracks[tIdx].dateAdded) : NaN;
+      const addedAtMs =
+        typeof rawPtMs === 'number' && rawPtMs > 0
+          ? rawPtMs
+          : Number.isFinite(parsedMs) && parsedMs > 0
+            ? parsedMs
+            : Date.now();
       ops.push({
         type: 'add_track',
         playlistClientId: pl.id,
         track: canonical,
         position: tIdx,
-        addedAt: Number.isFinite(addedAtMs) ? Math.floor(addedAtMs / 1000) : Math.floor(Date.now() / 1000),
+        addedAt: Math.floor(addedAtMs / 1000),
       });
     }
   }
 
   // Push in chunks of 150 ops so each RPC stays fast and well within payload limits
-  let latestRev = getStoredSyncRev();
+  let latestRev = getStoredSyncRev(userId);
   const CHUNK_SIZE = 150;
   for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
     const chunk = ops.slice(i, i + CHUNK_SIZE);
@@ -306,12 +395,32 @@ export async function pushInitialLibrarySnapshot(accessToken: string): Promise<n
     }
   }
 
-  setStoredSyncRev(latestRev);
+  setStoredSyncRev(latestRev, userId);
   return latestRev;
 }
 
-export async function pullAndApplySyncDelta(accessToken: string): Promise<{ changed: boolean; currentRev: number }> {
-  const sinceRev = getStoredSyncRev();
+export async function pullAndApplySyncDelta(
+  accessToken: string,
+  userId?: string | null
+): Promise<{ changed: boolean; currentRev: number }> {
+  let sinceRev = getStoredSyncRev(userId);
+
+  // Self-healing guard: if local library is completely empty (e.g. after account switch or DB wipe)
+  // but stored rev > 0, force a full pull from rev 0 so cloud library is always restored.
+  if (sinceRev > 0) {
+    try {
+      const likedCount = await db.playlistTracks.where('playlistId').equals('pl-liked').count();
+      const allPls = await db.playlists.toArray();
+      const userPlCount = allPls.filter(
+        (p) => !p.isDailyMix && !['pl-liked', 'pl-downloads', 'pl-cached', 'pl-history'].includes(p.id)
+      ).length;
+      if (likedCount === 0 && userPlCount === 0) {
+        sinceRev = 0;
+        setStoredSyncRev(0, userId);
+      }
+    } catch {}
+  }
+
   const res = await fetch(`${OTOFY_CLOUD_URL}/v1/sync/pull?since_rev=${sinceRev}`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
@@ -327,7 +436,7 @@ export async function pullAndApplySyncDelta(accessToken: string): Promise<{ chan
   const tracks: any[] = Array.isArray(delta?.tracks) ? delta.tracks : [];
 
   if (playlists.length === 0 && playlistTracks.length === 0 && tracks.length === 0) {
-    setStoredSyncRev(currentRev);
+    setStoredSyncRev(currentRev, userId);
     return { changed: false, currentRev };
   }
 
@@ -391,21 +500,50 @@ export async function pullAndApplySyncDelta(accessToken: string): Promise<{ chan
       await repo.createPlaylist(merged);
     }
 
-    // Apply playlist track additions / removals
+    // Apply playlist track additions (batched per playlist, sorted by position, preserving original addedAt) & removals
+    const additionsByPlaylist = new Map<string, Array<{ trackId: string; position: number; addedAtMs?: number }>>();
+    const removals: Array<{ playlistClientId: string; trackId: string }> = [];
+
     for (const pt of playlistTracks) {
       const t = trackByGlobalId.get(pt.trackId);
       if (!t || !pt.playlistClientId) continue;
       if (pt.deletedAt) {
-        await repo.removeTrackFromPlaylist(pt.playlistClientId, t.id);
+        removals.push({ playlistClientId: pt.playlistClientId, trackId: t.id });
       } else {
-        await repo.addTrackToPlaylist(pt.playlistClientId, t.id);
+        const list = additionsByPlaylist.get(pt.playlistClientId) || [];
+        const addedAtSec = typeof pt.addedAt === 'number' && pt.addedAt > 0 ? pt.addedAt : 0;
+        list.push({
+          trackId: t.id,
+          position: typeof pt.position === 'number' ? pt.position : list.length,
+          addedAtMs: addedAtSec > 0 ? addedAtSec * 1000 : undefined,
+        });
+        additionsByPlaylist.set(pt.playlistClientId, list);
       }
+    }
+
+    for (const [plId, items] of additionsByPlaylist.entries()) {
+      items.sort((a, b) => a.position - b.position);
+      const addedAtMap: Record<string, number> = {};
+      for (const it of items) {
+        if (it.addedAtMs && it.addedAtMs > 0) {
+          addedAtMap[it.trackId] = it.addedAtMs;
+        }
+      }
+      await repo.addTracksToPlaylist(
+        plId,
+        items.map((it) => it.trackId),
+        addedAtMap
+      );
+    }
+
+    for (const rem of removals) {
+      await repo.removeTrackFromPlaylist(rem.playlistClientId, rem.trackId);
     }
   } finally {
     setApplyingRemoteCloudSync(false);
   }
 
-  setStoredSyncRev(currentRev);
+  setStoredSyncRev(currentRev, userId);
   return { changed: true, currentRev };
 }
 

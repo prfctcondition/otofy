@@ -33,6 +33,9 @@ import { useLibraryStore } from '../store/libraryStore';
 import { useEqStore } from '../store/eqStore';
 import { useDownloadStore, IDLE_DOWNLOAD } from '../store/downloadStore';
 import { useContextMenuStore } from '../store/contextMenuStore';
+import { useCloudAccountStore } from '../store/cloudAccountStore';
+import { ListenTogetherBarWidget } from './ListenTogetherBarWidget';
+import { ConnectDevicesButton } from './ConnectDevicesButton';
 import { useTranslation } from '../i18n';
 
 interface DockPlayerBarProps {
@@ -118,6 +121,7 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
   const startDownload = useDownloadStore((s) => s.startDownload);
   const openDownloadedFile = useDownloadStore((s) => s.openDownloadedFile);
   const checkStatus = useDownloadStore((s) => s.checkStatus);
+  const isLtGuest = useCloudAccountStore((s) => s.ltRole === 'guest');
 
   useEffect(() => {
     if (activeTrack) {
@@ -142,6 +146,8 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
         </div>
 
         <div className="flex items-center gap-2">
+          <ListenTogetherBarWidget />
+          <ConnectDevicesButton />
           <button
             onClick={toggleEqModal}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/50 dark:bg-white/10 hover:bg-white dark:hover:bg-white/20 text-xs font-semibold text-[#334155] dark:text-white border border-white/80 dark:border-white/15 transition-all shadow-xs cursor-pointer"
@@ -187,7 +193,7 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
   return (
     <footer
       id="dock-player-bar"
-      className="h-[84px] w-full shrink-0 px-3 sm:px-6 grid grid-cols-[minmax(0,280px)_1fr_minmax(0,280px)] items-center gap-2 sm:gap-4 select-none liquid-glass-panel rounded-2xl relative z-40 overflow-hidden"
+      className="h-[84px] w-full shrink-0 px-3 sm:px-6 grid grid-cols-[minmax(0,1fr)_minmax(240px,460px)_minmax(0,1fr)] items-center gap-2 sm:gap-4 select-none liquid-glass-panel rounded-2xl relative z-40"
     >
       <div
         onContextMenu={(e) => {
@@ -307,66 +313,107 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
         <div className="flex items-center gap-3 sm:gap-5 shrink-0">
           <button
             id="player-shuffle-btn"
-            onClick={toggleShuffle}
+            onClick={isLtGuest ? undefined : toggleShuffle}
+            disabled={isLtGuest}
+            aria-disabled={isLtGuest}
             className={`relative flex flex-col items-center justify-center p-1 rounded-md transition-all outline-none focus:outline-none focus-visible:outline-none ${
-              isShuffle
-                ? 'text-[#142347] [filter:drop-shadow(0_1px_3px_rgba(20, 35, 71,0.3))] dark:text-white dark:[filter:drop-shadow(0_0_8px_rgba(255,255,255,0.95))_drop-shadow(0_0_14px_rgba(255,255,255,0.6))] font-bold'
-                : 'text-[#94A3B8] hover:text-[#142347] dark:text-white/40 dark:hover:text-white/80'
+              isLtGuest
+                ? 'text-[#94A3B8]/50 dark:text-white/25 cursor-not-allowed'
+                : isShuffle
+                ? 'text-[#142347] [filter:drop-shadow(0_1px_3px_rgba(20, 35, 71,0.3))] dark:text-white dark:[filter:drop-shadow(0_0_8px_rgba(255,255,255,0.95))_drop-shadow(0_0_14px_rgba(255,255,255,0.6))] font-bold cursor-pointer'
+                : 'text-[#94A3B8] hover:text-[#142347] dark:text-white/40 dark:hover:text-white/80 cursor-pointer'
             }`}
-            title={isShuffle ? t.player.shuffleOn : t.player.shuffleOff}
+            title={isLtGuest ? t.player.ltGuestLocked : isShuffle ? t.player.shuffleOn : t.player.shuffleOff}
           >
             <Shuffle size={16} />
-            {isShuffle && (
+            {isShuffle && !isLtGuest && (
               <span className="absolute -bottom-1 w-1 h-1 rounded-full bg-[#142347] dark:bg-white dark:shadow-[0_0_8px_#ffffff]" />
             )}
           </button>
 
           <button
             id="player-prev-btn"
-            onClick={prevTrack}
-            className="text-[#142347] dark:text-white hover:opacity-75 active:scale-95 transition-all outline-none focus:outline-none focus-visible:outline-none"
-            title={t.player.previous}
+            onClick={isLtGuest ? undefined : prevTrack}
+            disabled={isLtGuest}
+            aria-disabled={isLtGuest}
+            className={`transition-all outline-none focus:outline-none focus-visible:outline-none ${
+              isLtGuest
+                ? 'text-[#94A3B8]/55 dark:text-white/25 cursor-not-allowed'
+                : 'text-[#142347] dark:text-white hover:opacity-75 active:scale-95 cursor-pointer'
+            }`}
+            title={isLtGuest ? t.player.ltGuestLocked : t.player.previous}
           >
             <SkipBack size={20} fill="currentColor" />
           </button>
 
           <button
             id="player-play-toggle-btn"
-            onClick={togglePlay}
-            disabled={isBuffering}
-            className="w-10 h-10 rounded-full bg-[#142347] text-white hover:bg-[#101b38] dark:bg-white dark:text-black dark:hover:bg-white/90 flex items-center justify-center border-0 shadow-none hover:scale-105 active:scale-95 transition-all disabled:opacity-90 cursor-pointer outline-none focus:outline-none focus-visible:outline-none"
-            title={isBuffering ? t.player.loadingAudio : isPlaying ? t.player.pause : t.player.play}
+            onClick={isLtGuest ? undefined : togglePlay}
+            disabled={isBuffering || isLtGuest}
+            aria-disabled={isLtGuest}
+            className={`w-10 h-10 rounded-full flex items-center justify-center border-0 shadow-none transition-all outline-none focus:outline-none focus-visible:outline-none ${
+              isLtGuest
+                ? 'bg-[#94A3B8]/35 text-[#475569]/70 dark:bg-white/15 dark:text-white/40 cursor-not-allowed'
+                : 'bg-[#142347] text-white hover:bg-[#101b38] dark:bg-white dark:text-black dark:hover:bg-white/90 hover:scale-105 active:scale-95 disabled:opacity-90 cursor-pointer'
+            }`}
+            title={
+              isLtGuest
+                ? t.player.ltGuestLocked
+                : isBuffering
+                ? t.player.loadingAudio
+                : isPlaying
+                ? t.player.pause
+                : t.player.play
+            }
           >
             {isBuffering ? (
-              <Loader2 size={18} className="animate-spin text-white dark:text-black" />
+              <Loader2 size={18} className="animate-spin text-current" />
             ) : isPlaying ? (
-              <Pause size={18} fill="currentColor" className="text-white dark:text-black" />
+              <Pause size={18} fill="currentColor" className="text-current" />
             ) : (
-              <Play size={18} fill="currentColor" className="ml-0.5 text-white dark:text-black" />
+              <Play size={18} fill="currentColor" className="ml-0.5 text-current" />
             )}
           </button>
 
           <button
             id="player-next-btn"
-            onClick={nextTrack}
-            className="text-[#142347] dark:text-white hover:opacity-75 active:scale-95 transition-all outline-none focus:outline-none focus-visible:outline-none"
-            title={t.player.next}
+            onClick={isLtGuest ? undefined : nextTrack}
+            disabled={isLtGuest}
+            aria-disabled={isLtGuest}
+            className={`transition-all outline-none focus:outline-none focus-visible:outline-none ${
+              isLtGuest
+                ? 'text-[#94A3B8]/55 dark:text-white/25 cursor-not-allowed'
+                : 'text-[#142347] dark:text-white hover:opacity-75 active:scale-95 cursor-pointer'
+            }`}
+            title={isLtGuest ? t.player.ltGuestLocked : t.player.next}
           >
             <SkipForward size={20} fill="currentColor" />
           </button>
 
           <button
             id="player-repeat-btn"
-            onClick={cycleRepeat}
+            onClick={isLtGuest ? undefined : cycleRepeat}
+            disabled={isLtGuest}
+            aria-disabled={isLtGuest}
             className={`relative flex flex-col items-center justify-center p-1 rounded-md transition-all outline-none focus:outline-none focus-visible:outline-none ${
-              repeatMode !== 'off'
-                ? 'text-[#142347] [filter:drop-shadow(0_1px_3px_rgba(20, 35, 71,0.3))] dark:text-white dark:[filter:drop-shadow(0_0_8px_rgba(255,255,255,0.95))_drop-shadow(0_0_14px_rgba(255,255,255,0.6))] font-bold'
-                : 'text-[#94A3B8] hover:text-[#142347] dark:text-white/40 dark:hover:text-white/80'
+              isLtGuest
+                ? 'text-[#94A3B8]/50 dark:text-white/25 cursor-not-allowed'
+                : repeatMode !== 'off'
+                ? 'text-[#142347] [filter:drop-shadow(0_1px_3px_rgba(20, 35, 71,0.3))] dark:text-white dark:[filter:drop-shadow(0_0_8px_rgba(255,255,255,0.95))_drop-shadow(0_0_14px_rgba(255,255,255,0.6))] font-bold cursor-pointer'
+                : 'text-[#94A3B8] hover:text-[#142347] dark:text-white/40 dark:hover:text-white/80 cursor-pointer'
             }`}
-            title={repeatMode === 'off' ? t.player.repeatOff : repeatMode === 'all' ? t.player.repeatAll : t.player.repeatOne}
+            title={
+              isLtGuest
+                ? t.player.ltGuestLocked
+                : repeatMode === 'off'
+                ? t.player.repeatOff
+                : repeatMode === 'all'
+                ? t.player.repeatAll
+                : t.player.repeatOne
+            }
           >
             {repeatMode === 'one' ? <Repeat1 size={16} /> : <Repeat size={16} />}
-            {repeatMode !== 'off' && (
+            {repeatMode !== 'off' && !isLtGuest && (
               <span className="absolute -bottom-1 w-1 h-1 rounded-full bg-[#142347] dark:bg-white dark:shadow-[0_0_8px_#ffffff]" />
             )}
           </button>
@@ -376,7 +423,9 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
       </div>
 
       {/* Right side controls */}
-      <div className="flex items-center justify-end gap-1 sm:gap-2 text-[#64748B] dark:text-white/70 min-w-0">
+      <div className="flex items-center justify-end gap-1 sm:gap-1.5 text-[#64748B] dark:text-white/70 min-w-0">
+        <ListenTogetherBarWidget />
+        <ConnectDevicesButton />
         <button
           id="player-lyrics-btn"
           onClick={toggleLyricsModal}

@@ -15,10 +15,13 @@ import {
   Compass,
   Sparkles,
   Shuffle,
+  Cloud,
 } from 'lucide-react';
 import { useSettingsStore } from '../store/settingsStore';
 import { useThemeStore } from '../store/themeStore';
 import { useToastStore } from '../store/toastStore';
+import { useCloudAccountStore } from '../store/cloudAccountStore';
+import { CloudAuthForm } from './CloudAuthForm';
 import { useTranslation } from '../i18n';
 import { apiSearchArtists, SearchArtistItem } from '../services/musicApiService';
 import { invalidateWaveCache, generateWaveTracks } from '../services/waveService';
@@ -31,7 +34,7 @@ interface OnboardingArtist {
   gradient: string;
 }
 
-type OnboardingStep = 'welcome' | 'guide' | 'artists';
+type OnboardingStep = 'welcome' | 'guide' | 'cloud' | 'artists';
 type IntroStage = 'blank' | 'welcome' | 'setup_prompt' | 'done';
 
 const GRADIENT_PALETTE = [
@@ -129,6 +132,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   const { t, language, setLanguage, supportedLanguages } = useTranslation();
   const { theme, setTheme } = useThemeStore();
   const settingsStore = useSettingsStore();
+  const cloudUser = useCloudAccountStore((s) => s.user);
 
   const [introStage, setIntroStage] = useState<IntroStage>(
     settingsStore.onboardingCompleted ? 'done' : 'blank'
@@ -352,6 +356,17 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => setCurrentStep('cloud')}
+                className={`px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${
+                  currentStep === 'cloud'
+                    ? 'bg-[#142347] text-white dark:bg-white dark:text-black shadow-xs'
+                    : 'bg-black/[0.04] text-slate-600 hover:bg-black/[0.08] dark:bg-white/10 dark:text-white/70 dark:hover:bg-white/15'
+                }`}
+              >
+                3. {language === 'ru' ? 'Облако' : 'Cloud Sync'}
+              </button>
+              <button
+                type="button"
                 onClick={() => setCurrentStep('artists')}
                 className={`px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${
                   currentStep === 'artists'
@@ -359,7 +374,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     : 'bg-black/[0.04] text-slate-600 hover:bg-black/[0.08] dark:bg-white/10 dark:text-white/70 dark:hover:bg-white/15'
                 }`}
               >
-                3. {t.onboarding?.stepArtists || (language === 'ru' ? 'Артисты' : 'Artists')}
+                4. {t.onboarding?.stepArtists || (language === 'ru' ? 'Артисты' : 'Artists')}
               </button>
             </div>
 
@@ -580,6 +595,65 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                       ? 'Караоке-тексты песен в реальном времени, рекомендации внизу плейлистов и дизайн обсидианового стекла.'
                       : 'Karaoke-style synchronized lyrics, suggested tracks at the end of playlists, and obsidian glass aesthetics.')}
                 </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {currentStep === 'cloud' && (
+          <div className="flex-1 overflow-y-auto px-6 sm:px-8 py-6 flex flex-col gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
+              <div className="space-y-4">
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider bg-[#142347]/[0.07] dark:bg-white/10 text-[#142347] dark:text-white">
+                  <Cloud size={13} />
+                  <span>{language === 'ru' ? 'Необязательно' : 'Optional'}</span>
+                </div>
+                <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-[#142347] dark:text-white leading-tight">
+                  {language === 'ru' ? 'Otofy Cloud Sync' : 'Otofy Cloud Sync'}
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-white/65 leading-relaxed">
+                  {language === 'ru'
+                    ? 'Otofy полностью работает локально без аккаунта. Но если создать бесплатный аккаунт Otofy Cloud, ваши лайки и плейлисты будут мгновенно синхронизироваться между ПК и телефоном.'
+                    : 'Otofy works 100% locally without an account. Creating a free Otofy Cloud account syncs your liked songs and playlists in real time across Desktop and Mobile.'}
+                </p>
+                <div className="space-y-2.5 pt-1 text-xs text-slate-600 dark:text-white/70">
+                  <div className="flex items-center gap-2">
+                    <Check size={14} className="text-[#142347] dark:text-white shrink-0" />
+                    <span>{language === 'ru' ? 'Мгновенная синхронизация плейлистов и лайков' : 'Real-time playlist & liked songs sync'}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Check size={14} className="text-[#142347] dark:text-white shrink-0" />
+                    <span>{language === 'ru' ? 'Ваш ник в комнатах совместного прослушивания (Listen Together)' : 'Your display name in Listen Together rooms'}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Check size={14} className="text-[#142347] dark:text-white shrink-0" />
+                    <span>{language === 'ru' ? 'Никакой рекламы и телеметрии — можно пропустить и включить позже' : 'Zero ads or tracking — skip now and enable anytime in Settings'}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-5 rounded-2xl bg-white/85 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10 shadow-sm">
+                {cloudUser ? (
+                  <div className="space-y-3 text-center py-4">
+                    <div className="w-12 h-12 rounded-2xl bg-[#142347] dark:bg-white text-white dark:text-black font-extrabold text-lg flex items-center justify-center uppercase mx-auto">
+                      {cloudUser.username.charAt(0)}
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-[#142347] dark:text-white">{cloudUser.username}</h3>
+                      <p className="text-xs text-[#64748B] dark:text-white/60">{cloudUser.email}</p>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
+                      <Check size={13} />
+                      {language === 'ru' ? 'Аккаунт подключён' : 'Cloud Sync Connected'}
+                    </span>
+                  </div>
+                ) : (
+                  <CloudAuthForm
+                    defaultMode="register"
+                    compact
+                    onSuccess={() => setCurrentStep('artists')}
+                  />
+                )}
               </div>
             </div>
           </div>
@@ -812,11 +886,15 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           ) : (
             <button
               type="button"
-              onClick={() => setCurrentStep('guide')}
+              onClick={() => setCurrentStep(currentStep === 'cloud' ? 'guide' : 'cloud')}
               className="flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-slate-900 dark:text-white/70 dark:hover:text-white px-3 py-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
             >
               <ArrowLeft size={14} />
-              <span>{t.onboarding?.back ? `${t.onboarding.back}: ${t.onboarding?.stepGuide || 'Features'}` : (language === 'ru' ? 'Назад: Возможности' : 'Back: Features')}</span>
+              <span>
+                {currentStep === 'cloud'
+                  ? (t.onboarding?.back ? `${t.onboarding.back}: ${t.onboarding?.stepGuide || 'Features'}` : (language === 'ru' ? 'Назад: Возможности' : 'Back: Features'))
+                  : (language === 'ru' ? 'Назад: Облако' : 'Back: Cloud Sync')}
+              </span>
             </button>
           )}
 
@@ -832,10 +910,23 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           ) : currentStep === 'guide' ? (
             <button
               type="button"
+              onClick={() => setCurrentStep('cloud')}
+              className="px-6 py-2.5 rounded-full text-sm font-bold flex items-center gap-2 bg-[#142347] text-white hover:bg-[#101b38] dark:bg-white dark:text-black dark:hover:bg-white/90 shadow-md cursor-pointer hover:scale-105 active:scale-95 transition-all"
+            >
+              <span>{language === 'ru' ? 'Далее: Облако' : 'Next: Cloud Sync'}</span>
+              <ArrowRight size={16} />
+            </button>
+          ) : currentStep === 'cloud' ? (
+            <button
+              type="button"
               onClick={() => setCurrentStep('artists')}
               className="px-6 py-2.5 rounded-full text-sm font-bold flex items-center gap-2 bg-[#142347] text-white hover:bg-[#101b38] dark:bg-white dark:text-black dark:hover:bg-white/90 shadow-md cursor-pointer hover:scale-105 active:scale-95 transition-all"
             >
-              <span>{t.onboarding?.next ? `${t.onboarding.next}: ${t.onboarding?.stepArtists || 'Artists'}` : (language === 'ru' ? 'Далее: Выбрать артистов' : 'Next: Choose Artists')}</span>
+              <span>
+                {cloudUser
+                  ? (language === 'ru' ? 'Далее: Выбрать артистов' : 'Next: Choose Artists')
+                  : (language === 'ru' ? 'Пропустить → Артисты' : 'Skip → Choose Artists')}
+              </span>
               <ArrowRight size={16} />
             </button>
           ) : (

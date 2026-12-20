@@ -36,12 +36,14 @@ import { useSettingsStore, StreamingQuality, AutoLaunchMode } from '../store/set
 import { usePlayerStore } from '../store/playerStore';
 import { useLibraryStore } from '../store/libraryStore';
 import { useThemeStore } from '../store/themeStore';
+import { useCloudAccountStore } from '../store/cloudAccountStore';
 import useToastStore from '../store/toastStore';
 import { useTranslation } from '../i18n';
 import { invalidateWaveCache } from '../services/waveService';
 import { exportOtofyBackup, downloadOtofyBackup } from '../services/backupService';
 import { buildStreamerbotSongRequestScript, buildStreamerbotRefundScript } from '../utils/streamerbotScript';
 import { CloudSyncSettingsCard } from './CloudSyncSettingsCard';
+import { LanConnectSettingsCard } from './LanConnectSettingsCard';
 import type { ObsOverlayTheme, SongRequestConfig, UpdateCheckResult } from '../types';
 
 interface AudioDeviceOption {
@@ -53,6 +55,7 @@ export const SettingsScreen: React.FC = () => {
   const { t, language, setLanguage, supportedLanguages } = useTranslation();
   const settings = useSettingsStore();
   const { theme, setTheme } = useThemeStore();
+  const cloudUser = useCloudAccountStore((s) => s.user);
   const navigateBack = useLibraryStore((s) => s.navigateBack);
 
   const [cacheSize, setCacheSize] = useState<string>('Calculating...');
@@ -431,6 +434,42 @@ export const SettingsScreen: React.FC = () => {
 
       <div className="max-w-4xl space-y-8 pb-16">
         <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
+          <div className="flex items-center justify-between gap-2.5 mb-4">
+            <div className="flex items-center gap-2.5">
+              <Cloud size={18} className="text-[#142347] dark:text-white" />
+              <h2 className="text-base font-bold">
+                {t.settings?.cloud?.sectionTitle || 'Account & Cloud Sync'}
+              </h2>
+            </div>
+            {cloudUser && (
+              <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-[#142347]/[0.07] dark:bg-white/12 text-[#142347] dark:text-white">
+                {cloudUser.username} · Synced
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-4 py-2">
+            <div className="max-w-xl">
+              <span className="text-sm font-semibold block">
+                {cloudUser
+                  ? `Signed in as ${cloudUser.username} (${cloudUser.email || 'Otofy Cloud'})`
+                  : t.settings?.cloud?.rowTitle || 'Otofy Cloud, YouTube Music & SoundCloud'}
+              </span>
+              <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
+                {t.settings?.cloud?.rowDesc || 'Sign in to Otofy Cloud to sync liked songs & playlists across Desktop and Mobile, or connect YouTube Music and SoundCloud.'}
+              </p>
+            </div>
+            <button
+              onClick={() => useLibraryStore.getState().toggleSyncModal()}
+              className="px-4 py-2 rounded-xl text-xs font-bold bg-[#142347] text-white dark:bg-white dark:text-black hover:opacity-90 transition-opacity flex items-center gap-2 cursor-pointer shadow-xs shrink-0"
+            >
+              <Cloud size={14} />
+              <span>{t.settings?.cloud?.manageBtn || 'Manage Accounts'}</span>
+            </button>
+          </div>
+        </section>
+
+        <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center gap-2.5 mb-4">
             <Globe size={18} className="text-[#142347] dark:text-white" />
             <h2 className="text-base font-bold">
@@ -503,32 +542,7 @@ export const SettingsScreen: React.FC = () => {
 
         <CloudSyncSettingsCard />
 
-        <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
-          <div className="flex items-center gap-2.5 mb-4">
-            <Cloud size={18} className="text-[#142347] dark:text-white" />
-            <h2 className="text-base font-bold">
-              {t.settings?.cloud?.sectionTitle || 'Account & Cloud Sync'}
-            </h2>
-          </div>
-
-          <div className="flex items-center justify-between gap-4 py-3">
-            <div className="max-w-xl">
-              <span className="text-sm font-semibold block">
-                {t.settings?.cloud?.rowTitle || 'Connected services & library synchronization'}
-              </span>
-              <p className="text-xs text-[#64748B] dark:text-white/60 mt-0.5">
-                {t.settings?.cloud?.rowDesc || 'Connect your YouTube Music or SoundCloud accounts to seamlessly sync personal playlists, liked songs, and lift network rate limits.'}
-              </p>
-            </div>
-            <button
-              onClick={() => useLibraryStore.getState().toggleSyncModal()}
-              className="px-4 py-2 rounded-xl text-xs font-bold bg-[#142347] text-white dark:bg-white dark:text-black hover:opacity-90 transition-opacity flex items-center gap-2 cursor-pointer shadow-xs shrink-0"
-            >
-              <Cloud size={14} />
-              <span>{t.settings?.cloud?.manageBtn || 'Manage Accounts'}</span>
-            </button>
-          </div>
-        </section>
+        <LanConnectSettingsCard />
 
         <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center gap-2.5 mb-4">

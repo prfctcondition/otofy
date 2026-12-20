@@ -27,6 +27,8 @@ import {
 } from 'lucide-react';
 import { usePlayerStore } from '../store/playerStore';
 import { useLibraryStore } from '../store/libraryStore';
+import { useCloudAccountStore } from '../store/cloudAccountStore';
+import { useTranslation } from '../i18n';
 import { useToastStore } from '../store/toastStore';
 import {
   extractColorsFromImage,
@@ -185,23 +187,24 @@ interface FullscreenLyricRowProps {
   hasWordSync: boolean;
   nextLineTime?: number;
   activeLineRef: React.RefObject<HTMLDivElement | null>;
-  onSeek: (time: number) => void;
+  onSeek?: (time: number) => void;
+  lockedTitle?: string;
 }
 
 const FullscreenLyricRow = React.memo<FullscreenLyricRowProps>(
-  ({ line, isActive, isPast, isPlaying, hasWordSync, nextLineTime, activeLineRef, onSeek }) => (
+  ({ line, isActive, isPast, isPlaying, hasWordSync, nextLineTime, activeLineRef, onSeek, lockedTitle }) => (
     <div
       ref={isActive ? activeLineRef : undefined}
-      onClick={() => onSeek(line.time)}
+      onClick={onSeek ? () => onSeek(line.time) : undefined}
       style={{ contain: 'layout style' }}
-      className={`cursor-pointer transition-[transform,opacity] duration-200 rounded-2xl px-4 py-2 origin-left select-text leading-tight text-2xl sm:text-3xl xl:text-[2.35rem] font-black tracking-tight ${
+      className={`${onSeek ? 'cursor-pointer' : 'cursor-default'} transition-[transform,opacity] duration-200 rounded-2xl px-4 py-2 origin-left select-text leading-tight text-2xl sm:text-3xl xl:text-[2.35rem] font-black tracking-tight ${
         isActive
           ? 'text-white scale-[1.03] opacity-100'
           : isPast
-          ? 'text-white opacity-38 hover:opacity-80'
-          : 'text-white opacity-32 hover:opacity-80'
+          ? `text-white opacity-38 ${onSeek ? 'hover:opacity-80' : ''}`
+          : `text-white opacity-32 ${onSeek ? 'hover:opacity-80' : ''}`
       }`}
-      title={hasWordSync ? undefined : `Jump to ${formatPlaybackTime(line.time)}`}
+      title={!onSeek ? lockedTitle : hasWordSync ? undefined : `Jump to ${formatPlaybackTime(line.time)}`}
     >
       <LiquidWordLine
         line={line}
@@ -305,6 +308,8 @@ const LyricsCandidateList: React.FC<CandidateListProps> = ({
 };
 
 export const FullscreenLyricsModal: React.FC = () => {
+  const { t } = useTranslation();
+  const isLtGuest = useCloudAccountStore((s) => s.ltRole === 'guest');
   const isFullscreenLyrics = useLibraryStore((s) => s.isFullscreenLyrics);
   const toggleFullscreenLyrics = useLibraryStore((s) => s.toggleFullscreenLyrics);
   const setFullscreenLyrics = useLibraryStore((s) => s.setFullscreenLyrics);
@@ -393,10 +398,11 @@ export const FullscreenLyricsModal: React.FC = () => {
 
   const handleLyricLineClick = useCallback(
     (time: number) => {
+      if (isLtGuest) return;
       resumeAutoScroll();
       seek(time);
     },
-    [resumeAutoScroll, seek]
+    [isLtGuest, resumeAutoScroll, seek]
   );
 
   useEffect(() => {
@@ -886,7 +892,8 @@ export const FullscreenLyricsModal: React.FC = () => {
                         hasWordSync={Boolean(lyricsData?.hasWordSync)}
                         nextLineTime={lines[idx + 1]?.time}
                         activeLineRef={activeLineRef}
-                        onSeek={handleLyricLineClick}
+                        onSeek={isLtGuest ? undefined : handleLyricLineClick}
+                        lockedTitle={t.player.ltGuestLocked}
                       />
                     );
                   })}
@@ -1031,34 +1038,50 @@ export const FullscreenLyricsModal: React.FC = () => {
           <div className="flex items-center gap-5">
             <button
               type="button"
-              onClick={toggleShuffle}
-              className={`relative flex flex-col items-center justify-center p-1.5 rounded-md transition-colors cursor-pointer ${
-                isShuffle
-                  ? 'text-white bg-white/15 font-bold'
-                  : 'text-white/40 hover:text-white'
+              onClick={isLtGuest ? undefined : toggleShuffle}
+              disabled={isLtGuest}
+              aria-disabled={isLtGuest}
+              className={`relative flex flex-col items-center justify-center p-1.5 rounded-md transition-colors ${
+                isLtGuest
+                  ? 'text-white/25 cursor-not-allowed'
+                  : isShuffle
+                  ? 'text-white bg-white/15 font-bold cursor-pointer'
+                  : 'text-white/40 hover:text-white cursor-pointer'
               }`}
-              title={`Shuffle: ${isShuffle ? 'On' : 'Off'}`}
+              title={isLtGuest ? t.player.ltGuestLocked : `Shuffle: ${isShuffle ? 'On' : 'Off'}`}
             >
               <Shuffle size={16} />
-              {isShuffle && (
+              {isShuffle && !isLtGuest && (
                 <span className="absolute -bottom-1 w-1 h-1 rounded-full bg-white" />
               )}
             </button>
 
             <button
               type="button"
-              onClick={prevTrack}
-              className="text-white hover:opacity-80 active:scale-95 transition-all cursor-pointer"
-              title="Previous"
+              onClick={isLtGuest ? undefined : prevTrack}
+              disabled={isLtGuest}
+              aria-disabled={isLtGuest}
+              className={`transition-all ${
+                isLtGuest
+                  ? 'text-white/25 cursor-not-allowed'
+                  : 'text-white hover:opacity-80 active:scale-95 cursor-pointer'
+              }`}
+              title={isLtGuest ? t.player.ltGuestLocked : t.player.previous}
             >
               <SkipBack size={20} fill="currentColor" />
             </button>
 
             <button
               type="button"
-              onClick={togglePlay}
-              className="w-10 h-10 rounded-full bg-white text-black hover:scale-105 active:scale-95 flex items-center justify-center shadow-lg transition-all cursor-pointer"
-              title={isPlaying ? 'Pause' : 'Play'}
+              onClick={isLtGuest ? undefined : togglePlay}
+              disabled={isLtGuest}
+              aria-disabled={isLtGuest}
+              className={`w-10 h-10 rounded-full flex items-center justify-center shadow-lg transition-all ${
+                isLtGuest
+                  ? 'bg-white/15 text-white/40 cursor-not-allowed'
+                  : 'bg-white text-black hover:scale-105 active:scale-95 cursor-pointer'
+              }`}
+              title={isLtGuest ? t.player.ltGuestLocked : isPlaying ? t.player.pause : t.player.play}
             >
               {isPlaying ? (
                 <Pause size={18} fill="currentColor" />
@@ -1069,25 +1092,35 @@ export const FullscreenLyricsModal: React.FC = () => {
 
             <button
               type="button"
-              onClick={nextTrack}
-              className="text-white hover:opacity-80 active:scale-95 transition-all cursor-pointer"
-              title="Next"
+              onClick={isLtGuest ? undefined : nextTrack}
+              disabled={isLtGuest}
+              aria-disabled={isLtGuest}
+              className={`transition-all ${
+                isLtGuest
+                  ? 'text-white/25 cursor-not-allowed'
+                  : 'text-white hover:opacity-80 active:scale-95 cursor-pointer'
+              }`}
+              title={isLtGuest ? t.player.ltGuestLocked : t.player.next}
             >
               <SkipForward size={20} fill="currentColor" />
             </button>
 
             <button
               type="button"
-              onClick={cycleRepeat}
-              className={`relative flex flex-col items-center justify-center p-1.5 rounded-md transition-colors cursor-pointer ${
-                repeatMode !== 'off'
-                  ? 'text-white bg-white/15 font-bold'
-                  : 'text-white/40 hover:text-white'
+              onClick={isLtGuest ? undefined : cycleRepeat}
+              disabled={isLtGuest}
+              aria-disabled={isLtGuest}
+              className={`relative flex flex-col items-center justify-center p-1.5 rounded-md transition-colors ${
+                isLtGuest
+                  ? 'text-white/25 cursor-not-allowed'
+                  : repeatMode !== 'off'
+                  ? 'text-white bg-white/15 font-bold cursor-pointer'
+                  : 'text-white/40 hover:text-white cursor-pointer'
               }`}
-              title={`Repeat: ${repeatMode}`}
+              title={isLtGuest ? t.player.ltGuestLocked : `Repeat: ${repeatMode}`}
             >
               {repeatMode === 'one' ? <Repeat1 size={16} /> : <Repeat size={16} />}
-              {repeatMode !== 'off' && (
+              {repeatMode !== 'off' && !isLtGuest && (
                 <span className="absolute -bottom-1 w-1 h-1 rounded-full bg-white" />
               )}
             </button>

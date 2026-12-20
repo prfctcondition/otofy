@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, session, Tray, Menu, nativeImage, dialog, shell, protocol, net, powerSaveBlocker, clipboard } from 'electron';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import dns from 'dns';
 import { Readable } from 'stream';
 import { exec } from 'child_process';
@@ -22,6 +23,7 @@ import cloudSyncService from './services/cloudSyncService.js';
 import updateService from './services/updateService.js';
 import discordRpc from './services/discordRpcService.js';
 import obsOverlayService from './services/obsOverlayService.js';
+import lanConnectService from './services/lanConnectService.js';
 import songRequestService, { SongRequestConfig, SongRequestQueueSnapshot } from './services/songRequestService.js';
 import { LRUCache } from './services/lruCache.js';
 import { getCachedCover, getCoverCacheStats, clearCoverCache } from './services/coverCacheService.js';
@@ -1477,6 +1479,45 @@ ipcMain.handle('app:get-version', () => {
   return app.getVersion();
 });
 
+ipcMain.handle('app:get-computer-name', () => {
+  try {
+    return os.hostname();
+  } catch {
+    return 'Desktop';
+  }
+});
+
+// Otofy Connect (LAN Wi-Fi bidirectional control & playback transfer) IPC channels
+ipcMain.handle('connect:get-status', () => {
+  return lanConnectService.getStatusSnapshot();
+});
+
+ipcMain.handle('connect:set-enabled', async (_event, enabled: boolean) => {
+  return await lanConnectService.setEnabled(Boolean(enabled));
+});
+
+ipcMain.handle('connect:regenerate-pin', () => {
+  return lanConnectService.regeneratePin();
+});
+
+ipcMain.handle('connect:revoke-devices', () => {
+  return lanConnectService.revokePairedDevices();
+});
+
+ipcMain.on('connect:update-desktop-state', (_event, partial: any) => {
+  if (partial && typeof partial === 'object') {
+    lanConnectService.updateDesktopState(partial);
+  }
+});
+
+ipcMain.handle('connect:send-command', (_event, cmd: any) => {
+  return lanConnectService.dispatchCommand(cmd);
+});
+
+ipcMain.handle('connect:transfer-playback', (_event, toDeviceId: string) => {
+  return lanConnectService.transferPlayback(String(toDeviceId || ''));
+});
+
 ipcMain.handle('updater:check-for-updates', async () => {
   return await updateService.checkForUpdates();
 });
@@ -2167,6 +2208,19 @@ app.whenReady().then(() => {
   });
   syncLocalServerLifecycle();
 
+  lanConnectService.init({
+    onLocalCommand: (cmd) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('connect:command', cmd);
+      }
+    },
+    onStatusChange: (snapshot) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('connect:status-changed', snapshot);
+      }
+    },
+  });
+
   if (closeToTray) {
     createTray();
   }
@@ -2207,6 +2261,7 @@ app.on('before-quit', () => {
 app.on('will-quit', () => {
   updatePowerSaveBlocker(false, true);
   obsOverlayService.stop();
+  lanConnectService.stop();
   discordRpc.destroy();
 });
 

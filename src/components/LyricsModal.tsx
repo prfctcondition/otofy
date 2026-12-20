@@ -2,6 +2,8 @@ import { LiquidWordLine } from './LiquidWordLine';
 import React, { useEffect, useState, useRef } from 'react';
 import { Mic2, X, Music, Search, Sparkles, RefreshCw, Check, RotateCcw } from 'lucide-react';
 import { usePlayerStore } from '../store/playerStore';
+import { useCloudAccountStore } from '../store/cloudAccountStore';
+import { useTranslation } from '../i18n';
 import { useToastStore } from '../store/toastStore';
 import { useLyricsSync, useLyricsAutoScroll } from '../hooks/useLyricsSync';
 import {
@@ -28,21 +30,23 @@ interface ModalLyricRowProps {
   hasWordSync: boolean;
   themeMode: 'dark' | 'light';
   activeLineRef: React.RefObject<HTMLDivElement | null>;
-  onSeek: (time: number) => void;
+  onSeek?: (time: number) => void;
+  lockedTitle?: string;
 }
 
 const ModalLyricRow = React.memo<ModalLyricRowProps>(
-  ({ line, isActive, isPast, isPlaying, hasWordSync, themeMode, activeLineRef, onSeek }) => (
+  ({ line, isActive, isPast, isPlaying, hasWordSync, themeMode, activeLineRef, onSeek, lockedTitle }) => (
     <div
       ref={isActive ? activeLineRef : undefined}
-      onClick={() => onSeek(line.time)}
+      onClick={onSeek ? () => onSeek(line.time) : undefined}
+      title={onSeek ? undefined : lockedTitle}
       style={{ contentVisibility: 'auto', containIntrinsicSize: '0 48px' }}
-      className={`cursor-pointer transition-[background-color,border-color,opacity] duration-200 rounded-xl px-4 py-2 text-base font-bold ${
+      className={`${onSeek ? 'cursor-pointer' : 'cursor-default'} transition-[background-color,border-color,opacity] duration-200 rounded-xl px-4 py-2 text-base font-bold ${
         isActive
           ? 'bg-black/[0.08] dark:bg-white/[0.14] border-l-4 border-[#142347] dark:border-white text-[#142347] dark:text-white shadow-xs'
           : isPast
-          ? 'text-[#64748B] dark:text-white/60 hover:text-[#142347] dark:hover:text-white hover:bg-slate-100/60 dark:hover:bg-white/[0.06]'
-          : 'text-[#94A3B8] dark:text-white/40 hover:text-[#142347] dark:hover:text-white hover:bg-slate-100/60 dark:hover:bg-white/[0.06]'
+          ? `text-[#64748B] dark:text-white/60 ${onSeek ? 'hover:text-[#142347] dark:hover:text-white hover:bg-slate-100/60 dark:hover:bg-white/[0.06]' : ''}`
+          : `text-[#94A3B8] dark:text-white/40 ${onSeek ? 'hover:text-[#142347] dark:hover:text-white hover:bg-slate-100/60 dark:hover:bg-white/[0.06]' : ''}`
       }`}
     >
       <LiquidWordLine
@@ -60,6 +64,8 @@ const ModalLyricRow = React.memo<ModalLyricRowProps>(
 ModalLyricRow.displayName = 'ModalLyricRow';
 
 export const LyricsModal: React.FC<LyricsModalProps> = ({ isOpen, onClose }) => {
+  const { t } = useTranslation();
+  const isLtGuest = useCloudAccountStore((s) => s.ltRole === 'guest');
   const activeTrack = usePlayerStore((s) => s.activeTrack);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const seek = usePlayerStore((s) => s.seek);
@@ -87,10 +93,11 @@ export const LyricsModal: React.FC<LyricsModalProps> = ({ isOpen, onClose }) => 
 
   const handleLyricLineClick = React.useCallback(
     (time: number) => {
+      if (isLtGuest) return;
       resumeAutoScroll();
       seek(time);
     },
-    [resumeAutoScroll, seek]
+    [isLtGuest, resumeAutoScroll, seek]
   );
 
   // Fetch lyrics when active track changes or modal opens
@@ -287,7 +294,8 @@ export const LyricsModal: React.FC<LyricsModalProps> = ({ isOpen, onClose }) => 
                     hasWordSync={Boolean(lyricsData?.hasWordSync)}
                     themeMode={typeof document !== 'undefined' && document.documentElement.classList.contains('dark') ? 'dark' : 'light'}
                     activeLineRef={activeLineRef}
-                    onSeek={handleLyricLineClick}
+                    onSeek={isLtGuest ? undefined : handleLyricLineClick}
+                    lockedTitle={t.player.ltGuestLocked}
                   />
                 );
               })}

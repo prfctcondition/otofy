@@ -113,6 +113,15 @@ export interface TranslationSchema {
     downloaded: string;
     seek: string;
     loadingAudio: string;
+    ltGuestLocked: string;
+    ltJoinRequestTitle: string;
+    ltJoinRequestDesc: string;
+    ltAccept: string;
+    ltDecline: string;
+    ltDisconnect: string;
+    ltEndSession: string;
+    ltHostLabel: string;
+    ltWaitingApproval: string;
   };
   menu: {
     playNow: string;

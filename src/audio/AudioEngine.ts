@@ -717,6 +717,29 @@ export class AudioEngine {
     }
   }
 
+  setPlaybackRate(rate: number): void {
+    if (!Number.isFinite(rate)) return;
+    const clamped = Math.max(0.5, Math.min(2.0, rate));
+    try {
+      const el = this.activeAudioElement as HTMLAudioElement & {
+        preservesPitch?: boolean;
+        webkitPreservesPitch?: boolean;
+      };
+      if (typeof el.preservesPitch === 'boolean') el.preservesPitch = true;
+      if (typeof el.webkitPreservesPitch === 'boolean') el.webkitPreservesPitch = true;
+      if (Math.abs(el.playbackRate - clamped) > 0.001) {
+        el.playbackRate = clamped;
+      }
+    } catch (err) {
+      console.warn('[AudioEngine] setPlaybackRate error:', err);
+    }
+  }
+
+  get playbackRate(): number {
+    const r = this.activeAudioElement.playbackRate;
+    return Number.isFinite(r) && r > 0 ? r : 1;
+  }
+
   setVolume(volume: number): void {
     const clamped = Math.max(0, Math.min(1, volume));
     this.currentVolume = clamped;

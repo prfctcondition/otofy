@@ -304,7 +304,8 @@ const syncDiscordPresence = (
   track: Track | null | undefined,
   isPlaying: boolean,
   currentSec: number,
-  durationSec: number
+  durationSec: number,
+  reason: 'event' | 'periodic' = 'event'
 ) => {
   if (isPlaying && track) {
     startObsSpectrumLoop();
@@ -318,9 +319,11 @@ const syncDiscordPresence = (
 
   if (isPlaying && track && ltEnabled && ltSnap.role !== 'guest') {
     listenTogetherService.ensureHosting(cloudUser?.username || 'Host', cloudUser?.avatarUrl || undefined);
-    listenTogetherService.broadcastHostPlayback(track, true, currentSec, usePlayerStore.getState().queue);
-  } else if (ltSnap.role === 'host') {
-    listenTogetherService.broadcastHostPlayback(track || null, false, currentSec, usePlayerStore.getState().queue);
+    if (reason === 'event') {
+      listenTogetherService.notifyHostEvent(track, true, currentSec, usePlayerStore.getState().queue);
+    }
+  } else if (ltSnap.role === 'host' && reason === 'event') {
+    listenTogetherService.notifyHostEvent(track || null, false, currentSec, usePlayerStore.getState().queue);
   }
 
   if (typeof window !== 'undefined' && window.electronAPI?.updateDiscordPresence) {
@@ -1628,6 +1631,8 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
     if (liveTime >= 3 && now - lastPrevClickTime > 1500) {
       audioEngine.seek(0);
       set({ currentTime: 0 });
+      lastPositionSync = 0;
+      syncDiscordPresence(get().activeTrack, get().isPlaying, 0, get().duration, 'event');
       lastPrevClickTime = now;
       return;
     }
@@ -1665,6 +1670,8 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
     // Otherwise, restart the current track from 0:00
     audioEngine.seek(0);
     set({ currentTime: 0 });
+    lastPositionSync = 0;
+    syncDiscordPresence(get().activeTrack, get().isPlaying, 0, get().duration, 'event');
   },
 
   seek: (time: number) => {
@@ -2257,7 +2264,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
         // Sync Discord Presence throttled (~5s interval)
         if (Math.abs(current - lastDiscordSync) >= 5 && get().isPlaying) {
           lastDiscordSync = current;
-          syncDiscordPresence(active, true, current, dur);
+          syncDiscordPresence(active, true, current, dur, 'periodic');
         }
       }
 
@@ -2300,6 +2307,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
 
       if (
         crossfadeEnabled &&
+        !listenTogetherService.isGuestMode() &&
         (repeatMode !== 'one' || hasUpcomingSongRequest || activeIsSongRequest) &&
         dur > crossfadeDuration + crossfadeDuration &&
         timeRemaining <= crossfadeDuration &&
@@ -2510,6 +2518,12 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
         commitTrackToHistory(active);
       }
 
+      if (listenTogetherService.isGuestMode()) {
+        // In Listen Together guest mode, wait for the host to advance to the next track
+        set({ isPlaying: false });
+        return;
+      }
+
       const nextInQueue = get().queue[get().queueIndex + 1];
       if (repeatMode === 'one' && !active?.isSongRequest && !nextInQueue?.isSongRequest) {
         await get().replayCurrentTrack();
@@ -2590,6 +2604,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       if (target === audioEngine.activeAudioElement) {
         set({ isBuffering: true });
         syncTaskbarState({ isBuffering: true });
+        listenTogetherService.notifyHostBuffering(true, target.currentTime);
         const stalledReqId = currentPlayRequestId;
         const stalledTrack = get().activeTrack;
         if (stalledTrack && !loadWatchdogTimer && get().isPlaying && !get().isCrossfading) {
@@ -2617,6 +2632,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       if (target === audioEngine.activeAudioElement) {
         set({ isBuffering: false });
         syncTaskbarState({ isBuffering: false });
+        listenTogetherService.notifyHostBuffering(false, target.currentTime);
         if (!target.paused && target.readyState >= 3) {
           clearLoadWatchdog();
         }
@@ -2767,6 +2783,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       }
       if (window.electronAPI.onMediaKey) {
         removeMediaKeyListener = window.electronAPI.onMediaKey((key: string) => {
+          if (listenTogetherService.isGuestMode()) return;
           switch (key) {
             case 'MediaPlayPause':
             case 'play-pause':
@@ -2785,6 +2802,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       }
       if (window.electronAPI.onPlayerCommand) {
         removePlayerCommandListener = window.electronAPI.onPlayerCommand((cmd) => {
+          if (listenTogetherService.isGuestMode()) return;
           switch (cmd) {
             case 'toggle-play':
               get().togglePlay();
@@ -2800,6 +2818,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       }
       if (window.electronAPI.onTaskbarAction) {
         removeTaskbarActionListener = window.electronAPI.onTaskbarAction((action) => {
+          if (action !== 'toggle-like' && listenTogetherService.isGuestMode()) return;
           switch (action) {
             case 'play-pause':
               void get().togglePlay();
@@ -3016,36 +3035,142 @@ listenTogetherService.setHostStateProvider(() => {
   };
 });
 
-listenTogetherService.setGuestPlaybackHandler(({ track, isPlaying, targetPositionSec, queue }) => {
+let guestLoadingCanonicalId: string | null = null;
+let lastGuestHardSeekMs = 0;
+const GUEST_HARD_SEEK_COOLDOWN_MS = 5000;
+
+function applyGuestAnchorSync(
+  anchor: import('../services/listenTogetherService').GuestPlaybackAnchor,
+  livePositionSec: number,
+  reason: import('../services/listenTogetherService').GuestSyncReason
+): void {
   const st = usePlayerStore.getState();
+  const { track, isPlaying, queue, canonicalId } = anchor;
+
   if (!track) {
+    guestLoadingCanonicalId = null;
+    audioEngine.setPlaybackRate(1);
     if (st.isPlaying) st.pause();
     return;
   }
 
-  const currentCanonical = st.activeTrack ? (st.activeTrack.sourceId || st.activeTrack.id) : '';
-  const incomingCanonical = track.sourceId || track.id;
+  const currentCanonical = st.activeTrack
+    ? `${st.activeTrack.source === 'SC' ? 'SC' : 'YT'}:${st.activeTrack.sourceId || st.activeTrack.id}`
+    : '';
 
-  if (currentCanonical !== incomingCanonical) {
-    void st.playTrack(track, queue.length > 0 ? queue : [track]).then(() => {
-      if (targetPositionSec > 1) {
-        usePlayerStore.getState().seek(targetPositionSec);
-      }
-      if (!isPlaying) {
-        usePlayerStore.getState().pause();
-      }
-    });
+  if (currentCanonical !== canonicalId) {
+    // Avoid spawning duplicate playTrack calls while this exact track is already loading
+    if (guestLoadingCanonicalId === canonicalId) return;
+    guestLoadingCanonicalId = canonicalId;
+    audioEngine.setPlaybackRate(1);
+
+    void st
+      .playTrack(track, queue.length > 0 ? queue : [track])
+      .then(() => {
+        if (guestLoadingCanonicalId === canonicalId) {
+          guestLoadingCanonicalId = null;
+        }
+        // Re-check latest authoritative anchor after buffering/resolving finishes
+        const latest = listenTogetherService.getGuestAnchor();
+        if (!latest || !listenTogetherService.isGuestMode()) return;
+
+        if (latest.canonicalId !== canonicalId) {
+          // Host skipped again while we were loading — catch up immediately
+          applyGuestAnchorSync(latest, listenTogetherService.getGuestLiveTargetPositionSec(), 'update');
+          return;
+        }
+
+        const freshSt = usePlayerStore.getState();
+        const freshTarget = listenTogetherService.getGuestLiveTargetPositionSec();
+        const dur = freshSt.duration || latest.track?.durationSec || 0;
+        const clampedTarget = dur > 1 ? Math.min(Math.max(0, freshTarget), Math.max(0, dur - 0.25)) : Math.max(0, freshTarget);
+        const localPos = Number.isFinite(audioEngine.currentTime) ? audioEngine.currentTime : freshSt.currentTime || 0;
+
+        if (Math.abs(localPos - clampedTarget) > 0.5) {
+          lastGuestHardSeekMs = Date.now();
+          freshSt.seek(clampedTarget);
+        }
+        if (!latest.isPlaying && freshSt.isPlaying) {
+          freshSt.pause();
+        } else if (latest.isPlaying && !freshSt.isPlaying) {
+          void freshSt.play();
+        }
+      })
+      .catch(() => {
+        if (guestLoadingCanonicalId === canonicalId) {
+          guestLoadingCanonicalId = null;
+        }
+      });
     return;
   }
 
+  // Never fight an active buffer/loading state on slow VPN connections
+  if (guestLoadingCanonicalId === canonicalId || (st.isBuffering && reason !== 'update')) {
+    return;
+  }
+
+  // Sync play / pause state immediately
   if (isPlaying && !st.isPlaying) {
-    st.play();
+    void st.play();
   } else if (!isPlaying && st.isPlaying) {
+    audioEngine.setPlaybackRate(1);
     st.pause();
   }
 
-  const localPos = audioEngine.currentTime || st.currentTime || 0;
-  if (Math.abs(localPos - targetPositionSec) > 0.65) {
-    st.seek(targetPositionSec);
+  const dur = st.duration || track.durationSec || 0;
+  const clampedTarget = dur > 1 ? Math.min(Math.max(0, livePositionSec), Math.max(0, dur - 0.25)) : Math.max(0, livePositionSec);
+  const localPos = Number.isFinite(audioEngine.currentTime) ? audioEngine.currentTime : st.currentTime || 0;
+  // Positive drift = guest is behind host; negative drift = guest is ahead of host
+  const driftSec = clampedTarget - localPos;
+  const absDrift = Math.abs(driftSec);
+
+  // Adaptive deadband based on network/VPN RTT (0.45s on fast fiber, up to 0.95s on high-latency VPN)
+  const rttMs = listenTogetherService.getNetworkRttMs();
+  const deadbandSec = Math.min(0.95, 0.45 + (rttMs / 1000) * 0.6);
+
+  // If paused, just snap position cleanly when drift is noticeable (no playbackRate needed)
+  if (!isPlaying) {
+    audioEngine.setPlaybackRate(1);
+    if (absDrift > 0.5) {
+      st.seek(clampedTarget);
+    }
+    return;
   }
+
+  // Explicit host seek/update: jump immediately if drift exceeds threshold
+  if (reason === 'update' && absDrift > Math.max(0.6, deadbandSec)) {
+    audioEngine.setPlaybackRate(1);
+    lastGuestHardSeekMs = Date.now();
+    st.seek(clampedTarget);
+    return;
+  }
+
+  // Large drift (> 3.5s, e.g. after a long VPN stall): hard seek with cooldown to prevent seek-rebuffer loops
+  if (absDrift > 3.5) {
+    const now = Date.now();
+    if (now - lastGuestHardSeekMs >= GUEST_HARD_SEEK_COOLDOWN_MS) {
+      audioEngine.setPlaybackRate(1);
+      lastGuestHardSeekMs = now;
+      st.seek(clampedTarget);
+    } else {
+      // While in cooldown, gently nudge playbackRate instead of dropping buffer again
+      audioEngine.setPlaybackRate(driftSec > 0 ? 1.07 : 0.93);
+    }
+    return;
+  }
+
+  // Soft pitch-preserved catch-up zone (deadband .. 3.5s):
+  // Smoothly closes drift without dropping audio buffer or causing VPN re-buffering stutters!
+  const isCurrentlyNudging = Math.abs(audioEngine.playbackRate - 1) > 0.005;
+  if (absDrift <= 0.25 || (!isCurrentlyNudging && absDrift <= deadbandSec)) {
+    audioEngine.setPlaybackRate(1);
+  } else if (absDrift <= 1.5) {
+    audioEngine.setPlaybackRate(driftSec > 0 ? 1.04 : 0.96);
+  } else {
+    audioEngine.setPlaybackRate(driftSec > 0 ? 1.07 : 0.93);
+  }
+}
+
+listenTogetherService.setGuestPlaybackHandler(({ anchor, livePositionSec, reason }) => {
+  applyGuestAnchorSync(anchor, livePositionSec, reason);
 });

@@ -1,6 +1,8 @@
 import React, { useEffect, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { usePlayerStore, parseDurationToSeconds } from '../store/playerStore';
+import { useCloudAccountStore } from '../store/cloudAccountStore';
+import { useTranslation } from '../i18n';
 import { audioEngine } from '../audio/AudioEngine';
 import {
   isUnfocusedVisible,
@@ -21,6 +23,8 @@ export function formatPlaybackTime(secs: number): string {
 }
 
 export const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = ({ variant = 'dock' }) => {
+  const { t } = useTranslation();
+  const isLtGuest = useCloudAccountStore((s) => s.ltRole === 'guest');
   const {
     trackId,
     durationSec,
@@ -184,6 +188,7 @@ export const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = ({ varian
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isLtGuest) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const frac = computeFraction(e.clientX);
@@ -194,7 +199,7 @@ export const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = ({ varian
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isSeekingRef.current) return;
+    if (isLtGuest || !isSeekingRef.current) return;
     const frac = computeFraction(e.clientX);
     scrubFractionRef.current = frac;
     applyDomProgress(frac * safeDurationRef.current, safeDurationRef.current);
@@ -209,7 +214,7 @@ export const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = ({ varian
     const targetTime = scrubFractionRef.current * dur;
     isSeekingRef.current = false;
     setIsSeeking(false);
-    if (dur > 0 && Number.isFinite(targetTime)) {
+    if (!isLtGuest && dur > 0 && Number.isFinite(targetTime)) {
       seek(targetTime);
       applyDomProgress(targetTime, dur);
     }
@@ -256,27 +261,35 @@ export const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = ({ varian
         aria-label="Playback progress"
         aria-valuemin={0}
         aria-valuemax={Math.floor(safeDuration)}
-        className="relative flex-1 flex items-center group h-6 cursor-pointer touch-none"
+        aria-disabled={isLtGuest}
+        title={isLtGuest ? t.player.ltGuestLocked : undefined}
+        className={`relative flex-1 flex items-center group h-6 touch-none ${
+          isLtGuest ? 'cursor-not-allowed' : 'cursor-pointer'
+        }`}
       >
         <div
           className={
             isFullscreen
-              ? 'w-full h-1 bg-white/20 rounded-full overflow-hidden group-hover:h-1.5 transition-[height]'
-              : 'w-full h-1.5 group-hover:h-2 bg-black/[0.08] dark:bg-white/[0.12] rounded-full overflow-hidden transition-[height] duration-150 shadow-[inset_0_1px_1.5px_rgba(0,0,0,0.06)]'
+              ? `w-full h-1 bg-white/20 rounded-full overflow-hidden transition-[height] ${
+                  isLtGuest ? 'opacity-65' : 'group-hover:h-1.5'
+                }`
+              : `w-full h-1.5 bg-black/[0.08] dark:bg-white/[0.12] rounded-full overflow-hidden transition-[height] duration-150 shadow-[inset_0_1px_1.5px_rgba(0,0,0,0.06)] ${
+                  isLtGuest ? 'opacity-65' : 'group-hover:h-2'
+                }`
           }
         >
           <div
             ref={fillRef}
             className={
               isFullscreen
-                ? 'w-full h-full bg-white rounded-full origin-left'
-                : 'w-full h-full bg-[#142347] dark:bg-white rounded-full origin-left'
+                ? `w-full h-full rounded-full origin-left ${isLtGuest ? 'bg-white/45' : 'bg-white'}`
+                : `w-full h-full rounded-full origin-left ${isLtGuest ? 'bg-[#94A3B8] dark:bg-white/35' : 'bg-[#142347] dark:bg-white'}`
             }
             style={{ transform: 'scaleX(0)' }}
           />
         </div>
 
-        {!isFullscreen && (
+        {!isFullscreen && !isLtGuest && (
           <div
             ref={thumbRef}
             className="absolute left-0 top-1/2 w-3.5 h-3.5 rounded-full bg-white border-2 border-[#142347] dark:border-white dark:bg-black shadow-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none"

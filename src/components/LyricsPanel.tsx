@@ -2,6 +2,8 @@ import { LiquidWordLine } from './LiquidWordLine';
 import React, { useEffect, useState, useRef } from 'react';
 import { Mic2, X, Music, Search, Sparkles, RefreshCw, Check, ArrowLeft, Pencil, RotateCcw } from 'lucide-react';
 import { usePlayerStore } from '../store/playerStore';
+import { useCloudAccountStore } from '../store/cloudAccountStore';
+import { useTranslation } from '../i18n';
 import { useToastStore } from '../store/toastStore';
 import { useLyricsSync, useLyricsAutoScroll } from '../hooks/useLyricsSync';
 import {
@@ -29,21 +31,23 @@ interface PanelLyricRowProps {
   hasWordSync: boolean;
   themeMode: 'dark' | 'light';
   activeLineRef: React.RefObject<HTMLDivElement | null>;
-  onSeek: (time: number) => void;
+  onSeek?: (time: number) => void;
+  lockedTitle?: string;
 }
 
 const PanelLyricRow = React.memo<PanelLyricRowProps>(
-  ({ line, isActive, isPast, isPlaying, hasWordSync, themeMode, activeLineRef, onSeek }) => (
+  ({ line, isActive, isPast, isPlaying, hasWordSync, themeMode, activeLineRef, onSeek, lockedTitle }) => (
     <div
       ref={isActive ? activeLineRef : undefined}
-      onClick={() => onSeek(line.time)}
+      onClick={onSeek ? () => onSeek(line.time) : undefined}
+      title={onSeek ? undefined : lockedTitle}
       style={{ contentVisibility: 'auto', containIntrinsicSize: '0 36px' }}
-      className={`cursor-pointer transition-[background-color,border-color,opacity] duration-200 rounded-xl px-3 py-1.5 text-xs font-bold ${
+      className={`${onSeek ? 'cursor-pointer' : 'cursor-default'} transition-[background-color,border-color,opacity] duration-200 rounded-xl px-3 py-1.5 text-xs font-bold ${
         isActive
           ? 'bg-black/[0.08] dark:bg-white/[0.14] border-l-4 border-[#142347] dark:border-white text-[#142347] dark:text-white shadow-2xs'
           : isPast
-          ? 'text-[#64748B] dark:text-white/60 hover:text-[#142347] dark:hover:text-white hover:bg-white/40 dark:hover:bg-white/10'
-          : 'text-[#94A3B8] dark:text-white/40 hover:text-[#142347] dark:hover:text-white hover:bg-white/40 dark:hover:bg-white/10'
+          ? `text-[#64748B] dark:text-white/60 ${onSeek ? 'hover:text-[#142347] dark:hover:text-white hover:bg-white/40 dark:hover:bg-white/10' : ''}`
+          : `text-[#94A3B8] dark:text-white/40 ${onSeek ? 'hover:text-[#142347] dark:hover:text-white hover:bg-white/40 dark:hover:bg-white/10' : ''}`
       }`}
     >
       <LiquidWordLine
@@ -61,6 +65,8 @@ const PanelLyricRow = React.memo<PanelLyricRowProps>(
 PanelLyricRow.displayName = 'PanelLyricRow';
 
 export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
+  const { t } = useTranslation();
+  const isLtGuest = useCloudAccountStore((s) => s.ltRole === 'guest');
   const activeTrack = usePlayerStore((s) => s.activeTrack);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const seek = usePlayerStore((s) => s.seek);
@@ -92,10 +98,11 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
 
   const handleLyricLineClick = React.useCallback(
     (time: number) => {
+      if (isLtGuest) return;
       resumeAutoScroll();
       seek(time);
     },
-    [resumeAutoScroll, seek]
+    [isLtGuest, resumeAutoScroll, seek]
   );
 
   useEffect(() => {
@@ -477,7 +484,8 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
                   hasWordSync={Boolean(lyricsData?.hasWordSync)}
                   themeMode={typeof document !== 'undefined' && document.documentElement.classList.contains('dark') ? 'dark' : 'light'}
                   activeLineRef={activeLineRef}
-                  onSeek={handleLyricLineClick}
+                  onSeek={isLtGuest ? undefined : handleLyricLineClick}
+                  lockedTitle={t.player.ltGuestLocked}
                 />
               );
             })}
@@ -542,9 +550,9 @@ export const LyricsPanel: React.FC<LyricsPanelProps> = ({ onClose }) => {
       </div>
 
       {/* Footer Info */}
-      <div className="p-2.5 border-t border-black/[0.05] dark:border-white/10 flex items-center justify-between text-[10px] text-[#94A3B8] dark:text-white/40 bg-white/40 dark:bg-transparent relative z-10 shrink-0">
-        <span>Powered by LRCLIB</span>
-        <span>Click line to seek</span>
+      <div className="p-2.5 border-t border-black/[0.05] dark:border-white/10 flex items-center justify-between gap-2 text-[10px] text-[#94A3B8] dark:text-white/40 bg-white/40 dark:bg-transparent relative z-10 shrink-0">
+        <span className="shrink-0">Powered by LRCLIB</span>
+        <span className="truncate">{isLtGuest ? t.player.ltGuestLocked : 'Click line to seek'}</span>
       </div>
     </aside>
   );

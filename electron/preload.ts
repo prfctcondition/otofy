@@ -296,6 +296,32 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('backup:open-file'),
   consumePendingDeepLink: () =>
     ipcRenderer.invoke('app:consume-pending-deep-link'),
+  getComputerName: () =>
+    ipcRenderer.invoke('app:get-computer-name'),
+  getConnectStatus: () =>
+    ipcRenderer.invoke('connect:get-status'),
+  setConnectEnabled: (enabled: boolean) =>
+    ipcRenderer.invoke('connect:set-enabled', enabled),
+  regenerateConnectPin: () =>
+    ipcRenderer.invoke('connect:regenerate-pin'),
+  revokeConnectDevices: () =>
+    ipcRenderer.invoke('connect:revoke-devices'),
+  updateConnectDesktopState: (partial: any) =>
+    ipcRenderer.send('connect:update-desktop-state', partial),
+  sendConnectCommand: (cmd: any) =>
+    ipcRenderer.invoke('connect:send-command', cmd),
+  transferConnectPlayback: (toDeviceId: string) =>
+    ipcRenderer.invoke('connect:transfer-playback', toDeviceId),
+  onConnectStatusChanged: (callback: (snapshot: any) => void) => {
+    const handler = (_event: unknown, snapshot: any) => callback(snapshot);
+    ipcRenderer.on('connect:status-changed', handler);
+    return () => ipcRenderer.removeListener('connect:status-changed', handler);
+  },
+  onConnectCommand: (callback: (cmd: any) => void) => {
+    const handler = (_event: unknown, cmd: any) => callback(cmd);
+    ipcRenderer.on('connect:command', handler);
+    return () => ipcRenderer.removeListener('connect:command', handler);
+  },
   onDeepLink: (callback: (url: string) => void) => {
     const handler = (_event: unknown, url: string) => callback(url);
     ipcRenderer.on('app:deep-link', handler);

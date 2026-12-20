@@ -26,6 +26,7 @@ import { useLibraryStore } from './store/libraryStore';
 import { useSearchStore } from './store/searchStore';
 import { useSettingsStore } from './store/settingsStore';
 import { useCloudAccountStore } from './store/cloudAccountStore';
+import { useConnectStore } from './store/connectStore';
 import { useDownloadStore } from './store/downloadStore';
 import { useNetworkStore } from './store/networkStore';
 import { useContextMenuStore } from './store/contextMenuStore';
@@ -42,6 +43,11 @@ import { ImportPlaylistModal } from './components/ImportPlaylistModal';
 import { CreatePlaylistModal } from './components/CreatePlaylistModal';
 import { EditPlaylistModal } from './components/EditPlaylistModal';
 import { AccountSyncModal } from './components/AccountSyncModal';
+import { ListenTogetherJoinRequestModal } from './components/ListenTogetherJoinRequestModal';
+import { listenTogetherService } from './services/listenTogetherService';
+
+const LazyWhatsNewModal = React.lazy(() => import('./components/WhatsNewModal'));
+const WHATS_NEW_KEY = 'otofy_seen_whats_new_v1_2_22';
 import { LyricsModal } from './components/LyricsModal';
 import { LyricsPanel } from './components/LyricsPanel';
 import { FullscreenLyricsModal } from './components/FullscreenLyricsModal';
@@ -232,6 +238,15 @@ export default function App() {
   const setIsOnboardingModalOpen = useSettingsStore((s) => s.setIsOnboardingModalOpen);
   const isWaveGeneratingModalOpen = useSettingsStore((s) => s.isWaveGeneratingModalOpen);
   const setIsWaveGeneratingModalOpen = useSettingsStore((s) => s.setIsWaveGeneratingModalOpen);
+  const isCloudSignedIn = useCloudAccountStore((s) => Boolean(s.user));
+  const [showWhatsNew, setShowWhatsNew] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(WHATS_NEW_KEY) !== '1';
+    } catch {
+      return false;
+    }
+  });
+  const canRenderWhatsNew = showWhatsNew && onboardingCompleted && !isCloudSignedIn;
 
   useEffect(() => {
     document.documentElement.lang = currentLanguage;
@@ -240,6 +255,7 @@ export default function App() {
   // Initialize Otofy Cloud Sync session & handle otofy:// deep links (Listen Together + OAuth)
   useEffect(() => {
     void useCloudAccountStore.getState().initCloudSession();
+    const unsubConnect = useConnectStore.getState().initConnect();
 
     const handleDeepLinkUrl = (rawUrl: string) => {
       if (!rawUrl || !rawUrl.startsWith('otofy://')) return;
@@ -271,6 +287,7 @@ export default function App() {
     const unsub = window.electronAPI?.onDeepLink?.(handleDeepLinkUrl);
     return () => {
       unsub?.();
+      unsubConnect();
     };
   }, []);
 
@@ -926,6 +943,7 @@ export default function App() {
         if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
           document.activeElement.blur();
         }
+        if (listenTogetherService.isGuestMode()) return;
         togglePlay();
       }
     };
@@ -1866,6 +1884,22 @@ export default function App() {
           isOpen={isWaveGeneratingModalOpen}
           onClose={() => setIsWaveGeneratingModalOpen(false)}
         />
+      )}
+      <ListenTogetherJoinRequestModal />
+      {canRenderWhatsNew && (
+        <React.Suspense fallback={null}>
+          <LazyWhatsNewModal
+            onDismiss={() => {
+              try { localStorage.setItem(WHATS_NEW_KEY, '1'); } catch {}
+              setShowWhatsNew(false);
+            }}
+            onOpenAccount={() => {
+              try { localStorage.setItem(WHATS_NEW_KEY, '1'); } catch {}
+              setShowWhatsNew(false);
+              libraryStore.toggleSyncModal();
+            }}
+          />
+        </React.Suspense>
       )}
 
       {/* Batch Download Floating Banner */}

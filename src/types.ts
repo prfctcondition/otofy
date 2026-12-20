@@ -528,6 +528,16 @@ declare global {
       onCloudSyncProgress?: (callback: (data: CloudSyncProgress) => void) => () => void;
       onAuthSessionUpdated?: (callback: (data: { platform: 'youtube' | 'soundcloud'; connected: boolean }) => void) => () => void;
       getAppVersion?: () => Promise<string>;
+      getComputerName?: () => Promise<string>;
+      getConnectStatus?: () => Promise<any>;
+      setConnectEnabled?: (enabled: boolean) => Promise<any>;
+      regenerateConnectPin?: () => Promise<any>;
+      revokeConnectDevices?: () => Promise<any>;
+      updateConnectDesktopState?: (partial: any) => void;
+      sendConnectCommand?: (cmd: any) => Promise<boolean>;
+      transferConnectPlayback?: (toDeviceId: string) => Promise<boolean>;
+      onConnectStatusChanged?: (callback: (snapshot: any) => void) => () => void;
+      onConnectCommand?: (callback: (cmd: any) => void) => () => void;
       checkForUpdates?: () => Promise<UpdateCheckResult>;
       downloadAndInstallUpdate?: () => Promise<{ success: boolean; error?: string }>;
       cancelUpdateDownload?: () => Promise<{ success: boolean }>;
