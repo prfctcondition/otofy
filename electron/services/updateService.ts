@@ -51,6 +51,9 @@ function buildSilentUpdaterSplashScript(options: {
   targetVersion: string;
   oldPid: number;
   theme: 'light' | 'dark';
+  readyPath: string;
+  logPath: string;
+  tempDir: string;
 }): string {
   const isDark = options.theme === 'dark';
   const bg = isDark ? '#0B0B0D' : '#FFFFFF';
@@ -62,20 +65,50 @@ function buildSilentUpdaterSplashScript(options: {
   const safeInstaller = escapePsSingleQuoted(options.installerPath);
   const safeExe = escapePsSingleQuoted(options.exePath);
   const safeDir = escapePsSingleQuoted(options.installDir);
-  const safeVer = escapePsSingleQuoted(options.targetVersion.replace(/^v/i, ''));
+  const safeVer = escapePsSingleQuoted(
+    options.targetVersion.replace(/^v/i, '').replace(/[^0-9A-Za-z._-]/g, '') || 'latest'
+  );
+  const safeReady = escapePsSingleQuoted(options.readyPath);
+  const safeLog = escapePsSingleQuoted(options.logPath);
+  const safeTemp = escapePsSingleQuoted(options.tempDir);
 
   return `
 $ErrorActionPreference = 'SilentlyContinue'
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
-
 $installer = '${safeInstaller}'
 $appExe = '${safeExe}'
 $installDir = '${safeDir}'
 $versionLabel = 'v${safeVer}'
 $oldPid = ${Math.floor(options.oldPid)}
+$readyPath = '${safeReady}'
+$logPath = '${safeLog}'
+$tempDir = '${safeTemp}'
 $scriptPath = $MyInvocation.MyCommand.Path
 
-[xml]$xaml = @"
+function Write-UpdaterLog([string]$msg) {
+  try {
+    $ts = (Get-Date).ToString('o')
+    "[$ts] $msg" | Out-File -LiteralPath $logPath -Encoding utf8 -Append
+  } catch {}
+}
+
+function Cleanup-TempFiles([bool]$removeInstaller) {
+  try { if ($readyPath -and (Test-Path -LiteralPath $readyPath)) { Remove-Item -LiteralPath $readyPath -Force } } catch {}
+  if ($removeInstaller) {
+    try { if ($installer -and (Test-Path -LiteralPath $installer)) { Remove-Item -LiteralPath $installer -Force } } catch {}
+  }
+  try { if ($scriptPath -and (Test-Path -LiteralPath $scriptPath)) { Remove-Item -LiteralPath $scriptPath -Force } } catch {}
+}
+
+try {
+  "ready" | Set-Content -LiteralPath $readyPath -Encoding utf8
+  "=== Otofy updater start (pid=$PID, apt=$([System.Threading.Thread]::CurrentThread.GetApartmentState())) ===" | Set-Content -LiteralPath $logPath -Encoding utf8
+  Write-UpdaterLog "target=$versionLabel oldPid=$oldPid installDir=$installDir installer=$installer"
+} catch {}
+
+$wpfReady = $false
+try {
+  Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+  [xml]$xaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Updating Otofy"
@@ -93,25 +126,81 @@ $scriptPath = $MyInvocation.MyCommand.Path
     </Border.Effect>
     <StackPanel VerticalAlignment="Center" Margin="24,18">
       <TextBlock x:Name="TitleText" Text="Updating Otofy..." FontFamily="Segoe UI" FontSize="15" FontWeight="Bold" Foreground="${titleColor}"/>
-      <TextBlock x:Name="StatusText" Text="Preparing update $versionLabel" FontFamily="Segoe UI" FontSize="11.5" Foreground="${subColor}" Margin="0,4,0,14"/>
-      <Border CornerRadius="4" Height="6" Background="${trackBg}" ClipToBounds="True">
+      <TextBlock x:Name="StatusText" Text="Closing Otofy..." FontFamily="Segoe UI" FontSize="11.5" Foreground="${subColor}" Margin="0,4,0,14"/>
+      <Border x:Name="TrackBorder" CornerRadius="4" Height="6" Background="${trackBg}" ClipToBounds="True">
         <Border x:Name="ProgressFill" CornerRadius="4" Height="6" Background="${barColor}" HorizontalAlignment="Left" Width="28"/>
       </Border>
     </StackPanel>
   </Border>
 </Window>
 "@
+  $reader = New-Object System.Xml.XmlNodeReader $xaml
+  $window = [Windows.Markup.XamlReader]::Load($reader)
+  $statusText = $window.FindName('StatusText')
+  $trackBorder = $window.FindName('TrackBorder')
+  $progressFill = $window.FindName('ProgressFill')
+  $wpfReady = ($null -ne $window -and $null -ne $statusText -and $null -ne $progressFill)
+} catch {
+  Write-UpdaterLog "WPF init failed, falling back to headless install: $($_.Exception.Message)"
+}
 
-$reader = New-Object System.Xml.XmlNodeReader $xaml
-$window = [Windows.Markup.XamlReader]::Load($reader)
-$statusText = $window.FindName('StatusText')
-$progressFill = $window.FindName('ProgressFill')
+function Test-OtofyStillRunning {
+  try {
+    if ($oldPid -gt 0 -and (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {
+      return $true
+    }
+  } catch {}
+  try {
+    $normExe = [System.IO.Path]::GetFullPath($appExe).ToLowerInvariant()
+    $procs = Get-Process -Name 'Otofy' -ErrorAction SilentlyContinue
+    foreach ($proc in $procs) {
+      try {
+        if ($proc.Path -and ([System.IO.Path]::GetFullPath($proc.Path).ToLowerInvariant() -eq $normExe)) {
+          return $true
+        }
+      } catch {}
+    }
+  } catch {}
+  return $false
+}
+
+if (-not $wpfReady) {
+  $deadline = (Get-Date).AddSeconds(15)
+  while ((Test-OtofyStillRunning) -and ((Get-Date) -lt $deadline)) {
+    Start-Sleep -Milliseconds 150
+  }
+  Start-Sleep -Milliseconds 400
+  try {
+    $argStr = "/S --updated /D=$installDir"
+    Write-UpdaterLog "Headless start installer: $installer $argStr"
+    $p = Start-Process -FilePath $installer -ArgumentList $argStr -WorkingDirectory $tempDir -PassThru -Wait
+    try { $null = $p.Handle } catch {}
+    Write-UpdaterLog "Headless installer exit code: $($p.ExitCode)"
+    Start-Sleep -Milliseconds 300
+    if (Test-Path -LiteralPath $appExe) {
+      Start-Process -FilePath $appExe -ArgumentList '--updated' -WorkingDirectory $installDir
+      Write-UpdaterLog "Headless relaunched Otofy"
+    }
+    Cleanup-TempFiles $true
+  } catch {
+    Write-UpdaterLog "Headless update error: $($_.Exception.Message)"
+    Cleanup-TempFiles $false
+  }
+  exit 0
+}
 
 $script:phase = 'wait_old'
 $script:progress = 8.0
 $script:waitTicks = 0
 $script:installerProc = $null
-$maxBarWidth = 292.0
+$script:installOk = $false
+
+function Set-ProgressBar([double]$pct) {
+  try {
+    $w = if ($trackBorder -and $trackBorder.ActualWidth -gt 0) { $trackBorder.ActualWidth } else { 289.0 }
+    $progressFill.Width = [Math]::Max(18.0, [Math]::Min($w, ($pct / 100.0) * $w))
+  } catch {}
+}
 
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds(120)
@@ -119,31 +208,44 @@ $timer.Interval = [TimeSpan]::FromMilliseconds(120)
 $timer.Add_Tick({
   if ($script:phase -eq 'wait_old') {
     $script:waitTicks++
-    $stillRunning = $false
-    try {
-      $p = Get-Process -Id $oldPid -ErrorAction SilentlyContinue
-      if ($p) { $stillRunning = $true }
-    } catch {}
-    if (-not $stillRunning -or $script:waitTicks -ge 80) {
+    if (-not (Test-OtofyStillRunning) -or $script:waitTicks -ge 125) {
       $statusText.Text = "Installing $versionLabel..."
       $script:progress = 18.0
-      $progressFill.Width = ($script:progress / 100.0) * $maxBarWidth
+      Set-ProgressBar $script:progress
+      $script:waitTicks = 0
+      $script:phase = 'settle'
+    }
+  }
+  elseif ($script:phase -eq 'settle') {
+    $script:waitTicks++
+    if ($script:waitTicks -ge 4) {
       try {
+        if (-not (Test-Path -LiteralPath $installer)) {
+          Write-UpdaterLog "Installer missing: $installer"
+          $script:phase = 'done'
+          return
+        }
         $argStr = "/S --updated /D=$installDir"
-        $script:installerProc = Start-Process -FilePath $installer -ArgumentList $argStr -PassThru
+        Write-UpdaterLog "Launching installer: $installer $argStr"
+        $script:installerProc = Start-Process -FilePath $installer -ArgumentList $argStr -WorkingDirectory $tempDir -PassThru
+        try { $null = $script:installerProc.Handle } catch {}
         $script:phase = 'installing'
       } catch {
+        Write-UpdaterLog "Installer launch failed: $($_.Exception.Message)"
         $script:phase = 'done'
       }
     }
   }
   elseif ($script:phase -eq 'installing') {
     if ($script:progress -lt 90.0) {
-      $script:progress = [Math]::Min(90.0, $script:progress + 1.4)
-      $progressFill.Width = ($script:progress / 100.0) * $maxBarWidth
+      $script:progress = [Math]::Min(90.0, $script:progress + 1.2)
+      Set-ProgressBar $script:progress
     }
     if ($null -eq $script:installerProc -or $script:installerProc.HasExited) {
-      $progressFill.Width = $maxBarWidth
+      $exitCode = if ($null -ne $script:installerProc) { $script:installerProc.ExitCode } else { -1 }
+      Write-UpdaterLog "Installer exited with code: $exitCode"
+      $script:installOk = ($exitCode -eq 0)
+      Set-ProgressBar 100.0
       $statusText.Text = "Launching Otofy..."
       $script:phase = 'launch'
       $script:waitTicks = 0
@@ -151,28 +253,61 @@ $timer.Add_Tick({
   }
   elseif ($script:phase -eq 'launch') {
     $script:waitTicks++
-    if ($script:waitTicks -ge 3) {
+    if ($script:waitTicks -ge 4) {
       try {
-        if (Test-Path $appExe) {
-          Start-Process -FilePath $appExe -ArgumentList '--updated'
+        if (Test-Path -LiteralPath $appExe) {
+          Start-Process -FilePath $appExe -ArgumentList '--updated' -WorkingDirectory $installDir
+          Write-UpdaterLog "Relaunched Otofy: $appExe --updated"
+        } else {
+          Write-UpdaterLog "Executable missing after install: $appExe"
         }
-      } catch {}
+      } catch {
+        Write-UpdaterLog "Relaunch failed: $($_.Exception.Message)"
+      }
       $timer.Stop()
       $window.Close()
-      try { if (Test-Path $installer) { Remove-Item -Path $installer -Force } } catch {}
-      try { if ($scriptPath -and (Test-Path $scriptPath)) { Remove-Item -Path $scriptPath -Force } } catch {}
+      Cleanup-TempFiles $script:installOk
     }
   }
   else {
     $timer.Stop()
     $window.Close()
-    try { if ($scriptPath -and (Test-Path $scriptPath)) { Remove-Item -Path $scriptPath -Force } } catch {}
+    Cleanup-TempFiles $false
   }
 })
 
-$window.Add_Loaded({ $timer.Start() })
+$window.Add_Loaded({
+  Set-ProgressBar 10.0
+  $timer.Start()
+})
 [void]$window.ShowDialog()
 `;
+}
+
+function getSystemPowerShellPath(): string {
+  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+  const candidate = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return fs.existsSync(candidate) ? candidate : 'powershell.exe';
+}
+
+function waitForFile(filePath: string, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const check = () => {
+      try {
+        if (fs.existsSync(filePath)) {
+          resolve(true);
+          return;
+        }
+      } catch {}
+      if (Date.now() - start >= timeoutMs) {
+        resolve(false);
+        return;
+      }
+      setTimeout(check, 50);
+    };
+    check();
+  });
 }
 
 class UpdateService {
@@ -375,9 +510,12 @@ class UpdateService {
       // Preserves exact install dir & Desktop shortcut position and auto-relaunches Otofy.
       const exePath = app.getPath('exe');
       const installDir = path.dirname(exePath);
-      const splashScriptPath = path.join(tempDir, `otofy-updater-${Date.now()}.ps1`);
+      const stamp = Date.now();
+      const splashScriptPath = path.join(tempDir, `otofy-updater-${stamp}.ps1`);
+      const readyPath = path.join(tempDir, `otofy-updater-${stamp}.ready`);
+      const logPath = path.join(tempDir, 'otofy-updater-last.log');
 
-      setTimeout(() => {
+      setTimeout(async () => {
         try {
           if (process.platform === 'win32') {
             const scriptContent = buildSilentUpdaterSplashScript({
@@ -387,15 +525,40 @@ class UpdateService {
               targetVersion: check?.latestVersion || '',
               oldPid: process.pid,
               theme,
+              readyPath,
+              logPath,
+              tempDir,
             });
             fs.writeFileSync(splashScriptPath, '\uFEFF' + scriptContent, 'utf8');
 
-            const ps = spawn(
-              'powershell.exe',
-              ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', splashScriptPath],
-              { detached: true, stdio: 'ignore', windowsHide: true }
+            // NOTE: On Windows 11, spawn('powershell.exe', ..., { detached: true, windowsHide: true })
+            // passes DETACHED_PROCESS which causes powershell.exe to exit code 0 silently without running -File.
+            // Launching through a short non-detached Start-Process wrapper cleanly breaks away from the
+            // parent job/process group and survives app.quit() with zero visible console window.
+            const psExe = getSystemPowerShellPath();
+            const launchCmd = `Start-Process -FilePath '${escapePsSingleQuoted(psExe)}' -ArgumentList '-STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${escapePsSingleQuoted(splashScriptPath)}"' -WindowStyle Hidden -WorkingDirectory '${escapePsSingleQuoted(tempDir)}'`;
+            const encodedCmd = Buffer.from(launchCmd, 'utf16le').toString('base64');
+
+            const launcher = spawn(
+              psExe,
+              ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', encodedCmd],
+              { detached: false, stdio: 'ignore', windowsHide: true }
             );
-            ps.unref();
+            launcher.on('error', (err) => {
+              console.error('[UpdateService] PowerShell launcher error:', err);
+            });
+            launcher.unref();
+
+            const started = await waitForFile(readyPath, 3500);
+            if (!started) {
+              console.warn('[UpdateService] Splash ready beacon timed out, falling back to direct silent NSIS.');
+              const fallback = spawn(destinationPath, ['/S', '--updated', `/D=${installDir}`], {
+                detached: true,
+                stdio: 'ignore',
+                windowsVerbatimArguments: true,
+              });
+              fallback.unref();
+            }
           } else {
             const child = spawn(destinationPath, ['/S', '--updated', `/D=${installDir}`], {
               detached: true,
@@ -410,6 +573,7 @@ class UpdateService {
             const fallback = spawn(destinationPath, ['/S', '--updated', `/D=${installDir}`], {
               detached: true,
               stdio: 'ignore',
+              windowsVerbatimArguments: true,
             });
             fallback.unref();
             app.quit();
@@ -417,7 +581,7 @@ class UpdateService {
             console.error('[UpdateService] Fallback silent installer failed:', fbErr);
           }
         }
-      }, 350);
+      }, 250);
 
       return { success: true };
     } catch (err: any) {
