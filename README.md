@@ -30,6 +30,8 @@
     <a href="#building-from-source">Build from source</a>
     &nbsp;·&nbsp;
     <a href="https://github.com/prfctcondition/otofy/releases">Changelog</a>
+    &nbsp;·&nbsp;
+    <a href="#regional-restrictions--vpn-setup">VPN Guide (EN / RU)</a>
   </p>
 
 </div>
