@@ -467,6 +467,44 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
+// Register custom deep-link protocol otofy:// (for Listen Together & OAuth callbacks)
+let pendingDeepLinkUrl: string | null = null;
+function extractDeepLinkFromArgv(argv: string[]): string | null {
+  for (const arg of argv) {
+    if (typeof arg === 'string' && arg.startsWith('otofy://')) {
+      return arg;
+    }
+  }
+  return null;
+}
+
+function dispatchDeepLink(url: string): void {
+  if (!url || !url.startsWith('otofy://')) return;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    mainWindow.webContents.send('app:deep-link', url);
+  } else {
+    pendingDeepLinkUrl = url;
+  }
+}
+
+try {
+  if (process.defaultApp && process.argv.length >= 2) {
+    app.setAsDefaultProtocolClient('otofy', process.execPath, [path.resolve(process.argv[1])]);
+  } else {
+    app.setAsDefaultProtocolClient('otofy');
+  }
+} catch {}
+
+pendingDeepLinkUrl = extractDeepLinkFromArgv(process.argv);
+
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  dispatchDeepLink(url);
+});
+
 // Single instance lock
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
@@ -474,7 +512,12 @@ if (!gotTheLock) {
   process.exit(0);
 }
 
-app.on('second-instance', () => {
+app.on('second-instance', (_event, argv) => {
+  const deepLink = extractDeepLinkFromArgv(argv);
+  if (deepLink) {
+    dispatchDeepLink(deepLink);
+    return;
+  }
   if (mainWindow) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
@@ -978,6 +1021,12 @@ ipcMain.handle('app:open-external', async (_event, url: string) => {
     return true;
   }
   return false;
+});
+
+ipcMain.handle('app:consume-pending-deep-link', () => {
+  const url = pendingDeepLinkUrl;
+  pendingDeepLinkUrl = null;
+  return url;
 });
 
 ipcMain.handle('music:get-genre-tracks', async (_event, { query }: { query: string }) => {

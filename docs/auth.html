@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Otofy · Sign In Complete</title>
+  <style>
+    body {
+      min-height: 100vh;
+      margin: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #000;
+      color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+      text-align: center;
+      padding: 24px;
+    }
+    .box {
+      max-width: 380px;
+      padding: 28px;
+      border-radius: 18px;
+      background: rgba(14, 14, 18, 0.95);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    h1 { font-size: 20px; margin: 0 0 8px; }
+    p { font-size: 13px; color: rgba(255,255,255,0.65); margin: 0 0 18px; }
+    a {
+      display: inline-block;
+      padding: 10px 18px;
+      border-radius: 10px;
+      background: #fff;
+      color: #000;
+      font-weight: 700;
+      font-size: 13px;
+      text-decoration: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>Returning to Otofy...</h1>
+    <p id="msg">Completing sign-in inside your app.</p>
+    <a id="open-btn" href="#">Open Otofy</a>
+  </div>
+  <script>
+    (function () {
+      var hash = window.location.hash.replace(/^#/, '');
+      var query = window.location.search.replace(/^\?/, '');
+      var merged = [query, hash].filter(Boolean).join('&');
+      var deepLink = 'otofy://auth' + (merged ? '?' + merged : '');
+      document.getElementById('open-btn').href = deepLink;
+      setTimeout(function () { window.location.href = deepLink; }, 100);
+    })();
+  </script>
+</body>
+</html>

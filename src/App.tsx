@@ -25,6 +25,7 @@ import { usePlayerStore } from './store/playerStore';
 import { useLibraryStore } from './store/libraryStore';
 import { useSearchStore } from './store/searchStore';
 import { useSettingsStore } from './store/settingsStore';
+import { useCloudAccountStore } from './store/cloudAccountStore';
 import { useDownloadStore } from './store/downloadStore';
 import { useNetworkStore } from './store/networkStore';
 import { useContextMenuStore } from './store/contextMenuStore';
@@ -235,6 +236,43 @@ export default function App() {
   useEffect(() => {
     document.documentElement.lang = currentLanguage;
   }, [currentLanguage]);
+
+  // Initialize Otofy Cloud Sync session & handle otofy:// deep links (Listen Together + OAuth)
+  useEffect(() => {
+    void useCloudAccountStore.getState().initCloudSession();
+
+    const handleDeepLinkUrl = (rawUrl: string) => {
+      if (!rawUrl || !rawUrl.startsWith('otofy://')) return;
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.hostname === 'join') {
+          const token = parsed.pathname.replace(/^\/+/, '').trim() || parsed.searchParams.get('token') || '';
+          if (token) {
+            useCloudAccountStore.getState().joinListenTogether(token);
+          }
+        } else if (parsed.hostname === 'auth') {
+          const accessToken = parsed.searchParams.get('access_token') || '';
+          const refreshToken = parsed.searchParams.get('refresh_token') || undefined;
+          if (accessToken) {
+            void useCloudAccountStore.getState().completeOAuthDeepLink(accessToken, refreshToken);
+          }
+        }
+      } catch (err) {
+        console.warn('[DeepLink] Failed to parse URL:', rawUrl, err);
+      }
+    };
+
+    if (window.electronAPI?.consumePendingDeepLink) {
+      void window.electronAPI.consumePendingDeepLink().then((pending) => {
+        if (pending) handleDeepLinkUrl(pending);
+      });
+    }
+
+    const unsub = window.electronAPI?.onDeepLink?.(handleDeepLinkUrl);
+    return () => {
+      unsub?.();
+    };
+  }, []);
 
   const trackMenu = useContextMenuStore((s) => s.trackMenu);
   const playlistMenu = useContextMenuStore((s) => s.playlistMenu);

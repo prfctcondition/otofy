@@ -1,0 +1,11 @@
+{
+  "applinks": {
+    "apps": [],
+    "details": [
+      {
+        "appID": "TEAMID.com.otofy.mobile",
+        "paths": ["/otofy/join.html*", "/otofy/auth.html*"]
+      }
+    ]
+  }
+}

@@ -19,6 +19,14 @@
   "build": {
     "appId": "com.otofy.desktop",
     "productName": "Otofy",
+    "protocols": [
+      {
+        "name": "Otofy",
+        "schemes": [
+          "otofy"
+        ]
+      }
+    ],
     "directories": {
       "output": "release"
     },

@@ -611,6 +611,8 @@ declare global {
       ) => () => void;
       saveBackupFile?: (defaultFilename: string, content: string) => Promise<string | null>;
       openBackupFile?: () => Promise<{ filename: string; content: string } | null>;
+      consumePendingDeepLink?: () => Promise<string | null>;
+      onDeepLink?: (callback: (url: string) => void) => () => void;
     };
   }
 }

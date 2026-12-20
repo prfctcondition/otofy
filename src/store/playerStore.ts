@@ -4,6 +4,8 @@ import audioEngine from '../audio/AudioEngine';
 import repo from '../db/repository';
 import useToastStore from './toastStore';
 import { useSettingsStore } from './settingsStore';
+import { useCloudAccountStore } from './cloudAccountStore';
+import { listenTogetherService } from '../services/listenTogetherService';
 import { useDownloadStore } from './downloadStore';
 import { useNetworkStore } from './networkStore';
 import { useLibraryStore } from './libraryStore';
@@ -310,6 +312,17 @@ const syncDiscordPresence = (
     stopObsSpectrumLoop();
   }
 
+  const ltSnap = listenTogetherService.getSnapshot();
+  const ltEnabled = useSettingsStore.getState().listenTogetherViaDiscord !== false;
+  const cloudUser = useCloudAccountStore.getState().user;
+
+  if (isPlaying && track && ltEnabled && ltSnap.role !== 'guest') {
+    listenTogetherService.ensureHosting(cloudUser?.username || 'Host', cloudUser?.avatarUrl || undefined);
+    listenTogetherService.broadcastHostPlayback(track, true, currentSec, usePlayerStore.getState().queue);
+  } else if (ltSnap.role === 'host') {
+    listenTogetherService.broadcastHostPlayback(track || null, false, currentSec, usePlayerStore.getState().queue);
+  }
+
   if (typeof window !== 'undefined' && window.electronAPI?.updateDiscordPresence) {
     if (!track || !isPlaying) {
       window.electronAPI.updateDiscordPresence({
@@ -329,6 +342,13 @@ const syncDiscordPresence = (
         (usePlayerStore.getState().duration > 0 ? usePlayerStore.getState().duration : 0) ||
         0;
 
+      const activeLtToken =
+        ltEnabled && ltSnap.role !== 'guest'
+          ? listenTogetherService.getSessionToken()
+          : ltSnap.role === 'guest' && ltSnap.activeRoomToken
+          ? ltSnap.activeRoomToken
+          : undefined;
+
       window.electronAPI.updateDiscordPresence({
         title: track.title,
         artist: track.artist,
@@ -339,6 +359,7 @@ const syncDiscordPresence = (
         artworkUrl: track.artworkUrl || track.thumbnail,
         requestedBy: track.requestedBy || '',
         activityType: useSettingsStore.getState().discordPresenceMode === 'listening' ? 2 : 0,
+        listenTogetherToken: activeLtToken,
       }).catch(() => {});
     }
   }
@@ -2983,3 +3004,48 @@ if (typeof window !== 'undefined' && initialSavedTrack) {
     }
   }, 100);
 }
+
+// Wire Listen Together host provider & guest drift-corrected playback handler
+listenTogetherService.setHostStateProvider(() => {
+  const st = usePlayerStore.getState();
+  return {
+    track: st.activeTrack,
+    isPlaying: st.isPlaying,
+    positionSec: audioEngine.currentTime || st.currentTime || 0,
+    queue: st.queue,
+  };
+});
+
+listenTogetherService.setGuestPlaybackHandler(({ track, isPlaying, targetPositionSec, queue }) => {
+  const st = usePlayerStore.getState();
+  if (!track) {
+    if (st.isPlaying) st.pause();
+    return;
+  }
+
+  const currentCanonical = st.activeTrack ? (st.activeTrack.sourceId || st.activeTrack.id) : '';
+  const incomingCanonical = track.sourceId || track.id;
+
+  if (currentCanonical !== incomingCanonical) {
+    void st.playTrack(track, queue.length > 0 ? queue : [track]).then(() => {
+      if (targetPositionSec > 1) {
+        usePlayerStore.getState().seek(targetPositionSec);
+      }
+      if (!isPlaying) {
+        usePlayerStore.getState().pause();
+      }
+    });
+    return;
+  }
+
+  if (isPlaying && !st.isPlaying) {
+    st.play();
+  } else if (!isPlaying && st.isPlaying) {
+    st.pause();
+  }
+
+  const localPos = audioEngine.currentTime || st.currentTime || 0;
+  if (Math.abs(localPos - targetPositionSec) > 0.65) {
+    st.seek(targetPositionSec);
+  }
+});

@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Otofy · Join Listen Together</title>
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: #000000;
+      color: #ffffff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      position: relative;
+      overflow: hidden;
+    }
+    .ambient {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(circle at 20% 20%, rgba(99, 102, 241, 0.22), transparent 50%),
+        radial-gradient(circle at 80% 80%, rgba(56, 189, 248, 0.16), transparent 50%);
+    }
+    .card {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      max-width: 420px;
+      padding: 28px;
+      border-radius: 20px;
+      background: rgba(12, 12, 16, 0.94);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      text-align: center;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: rgba(255, 255, 255, 0.65);
+      margin-bottom: 18px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: #fff;
+      margin-bottom: 14px;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: #22c55e;
+      box-shadow: 0 0 8px #22c55e;
+    }
+    .dot.offline {
+      background: #64748b;
+      box-shadow: none;
+    }
+    .art {
+      width: 92px;
+      height: 92px;
+      border-radius: 14px;
+      object-fit: cover;
+      margin: 0 auto 14px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      display: none;
+    }
+    h1 {
+      font-size: 21px;
+      font-weight: 800;
+      line-height: 1.25;
+      margin-bottom: 6px;
+      letter-spacing: -0.02em;
+    }
+    .sub {
+      font-size: 13.5px;
+      color: rgba(255, 255, 255, 0.64);
+      margin-bottom: 22px;
+      line-height: 1.45;
+    }
+    .actions {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      height: 44px;
+      border-radius: 12px;
+      font-size: 14px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+      border: none;
+      transition: transform 0.12s ease, opacity 0.15s ease;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary {
+      background: #ffffff;
+      color: #000000;
+      box-shadow: 0 6px 20px rgba(255, 255, 255, 0.18);
+    }
+    .btn-secondary {
+      background: rgba(255, 255, 255, 0.08);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+    .hint {
+      margin-top: 16px;
+      font-size: 11.5px;
+      color: rgba(255, 255, 255, 0.42);
+    }
+  </style>
+</head>
+<body>
+  <div class="ambient"></div>
+  <main class="card">
+    <div class="brand">音 · Otofy</div>
+    <div>
+      <span class="badge"><span class="dot" id="status-dot"></span><span id="status-text">Listen Together</span></span>
+    </div>
+    <img id="track-art" class="art" alt="Cover" />
+    <h1 id="headline">Opening Otofy...</h1>
+    <p class="sub" id="subtitle">Connecting you to the live listening session.</p>
+    <div class="actions">
+      <a id="open-app-btn" class="btn btn-primary" href="#">Open in Otofy</a>
+      <a class="btn btn-secondary" href="https://github.com/prfctcondition/otofy/releases/latest">Download Otofy</a>
+    </div>
+    <p class="hint" id="hint-text">If Otofy didn't open automatically, click "Open in Otofy" above.</p>
+  </main>
+
+  <script>
+    (function () {
+      var WORKER_URL = 'https://otofy-cloud.otofy.workers.dev';
+      var params = new URLSearchParams(window.location.search);
+      var token = (params.get('token') || params.get('room') || '').trim();
+
+      var openBtn = document.getElementById('open-app-btn');
+      var headline = document.getElementById('headline');
+      var subtitle = document.getElementById('subtitle');
+      var artEl = document.getElementById('track-art');
+      var dotEl = document.getElementById('status-dot');
+      var statusText = document.getElementById('status-text');
+
+      if (!token || !/^[a-zA-Z0-9_-]{6,32}$/.test(token)) {
+        dotEl.classList.add('offline');
+        statusText.textContent = 'Invalid Link';
+        headline.textContent = 'Session link is invalid';
+        subtitle.textContent = 'Ask your friend to share a fresh Listen Together link from Otofy.';
+        openBtn.style.display = 'none';
+        return;
+      }
+
+      var deepLink = 'otofy://join/' + encodeURIComponent(token);
+      openBtn.href = deepLink;
+
+      // Immediately trigger OS protocol handler
+      setTimeout(function () {
+        window.location.href = deepLink;
+      }, 120);
+
+      // Fetch live room preview from Cloudflare Worker
+      fetch(WORKER_URL + '/v1/room/' + encodeURIComponent(token) + '/info')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (info) {
+          if (!info) return;
+          if (!info.active) {
+            dotEl.classList.add('offline');
+            statusText.textContent = 'Session Ended';
+            headline.textContent = 'This session has ended';
+            subtitle.textContent = 'The host closed Otofy or started a new session.';
+            return;
+          }
+          var host = info.hostName || 'Someone';
+          var count = info.listenersCount || 1;
+          statusText.textContent = host + ' · ' + count + ' listening';
+          if (info.track && info.track.title) {
+            headline.textContent = info.track.title;
+            subtitle.textContent = (info.track.artist || '') + ' — Join ' + host + ' in Otofy';
+            if (info.track.artworkUrl) {
+              artEl.src = info.track.artworkUrl;
+              artEl.style.display = 'block';
+            }
+          } else {
+            headline.textContent = 'Join ' + host + "'s session";
+            subtitle.textContent = 'Listen together in real time with Otofy.';
+          }
+        })
+        .catch(function () {});
+    })();
+  </script>
+</body>
+</html>

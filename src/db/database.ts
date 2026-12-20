@@ -82,6 +82,12 @@ export interface DbHistoryItem {
   playedAt: number;
 }
 
+export interface DbSyncOutboxItem {
+  id?: number;
+  op: Record<string, any>;
+  createdAt: number;
+}
+
 export class ZenMusicDB extends Dexie {
   tracks!: Table<DbTrack, string>;
   playlists!: Table<DbPlaylist, string>;
@@ -89,6 +95,7 @@ export class ZenMusicDB extends Dexie {
   dailyMixes!: Table<DbDailyMix, string>;
   settings!: Table<DbSetting, string>;
   history!: Table<DbHistoryItem, number>;
+  syncOutbox!: Table<DbSyncOutboxItem, number>;
 
   constructor() {
     super('ZenMusicDB');
@@ -101,6 +108,9 @@ export class ZenMusicDB extends Dexie {
     });
     this.version(2).stores({
       history: '++id, trackId, playedAt',
+    });
+    this.version(3).stores({
+      syncOutbox: '++id, createdAt',
     });
   }
 }

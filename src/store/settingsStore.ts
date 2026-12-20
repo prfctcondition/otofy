@@ -43,6 +43,7 @@ export interface SettingsState {
   hardwareAcceleration: boolean;
   pauseAnimationsOnBlur: boolean;
   discordPresenceMode: 'listening' | 'playing';
+  listenTogetherViaDiscord: boolean;
   obsOverlayEnabled: boolean;
   sidebarWidth: number;
 
@@ -71,6 +72,7 @@ export interface SettingsState {
   setHardwareAcceleration: (hardwareAcceleration: boolean) => Promise<void>;
   setPauseAnimationsOnBlur: (enabled: boolean) => void;
   setDiscordPresenceMode: (discordPresenceMode: 'listening' | 'playing') => void;
+  setListenTogetherViaDiscord: (enabled: boolean) => void;
   setObsOverlayEnabled: (enabled: boolean) => Promise<void>;
   setSidebarWidth: (width: number) => void;
   setLanguage: (language: SupportedLanguage) => void;
@@ -100,6 +102,7 @@ export const useSettingsStore = create<SettingsState>()(
       hardwareAcceleration: true,
       pauseAnimationsOnBlur: false,
       discordPresenceMode: 'listening',
+      listenTogetherViaDiscord: true,
       obsOverlayEnabled: true,
       sidebarWidth: 288,
       language: getInitialLanguage(),
@@ -181,6 +184,7 @@ export const useSettingsStore = create<SettingsState>()(
 
       setDownloadsPath: (downloadsPath) => set({ downloadsPath }),
       setDiscordPresenceMode: (discordPresenceMode) => set({ discordPresenceMode }),
+      setListenTogetherViaDiscord: (listenTogetherViaDiscord) => set({ listenTogetherViaDiscord }),
 
       setObsOverlayEnabled: async (obsOverlayEnabled) => {
         set({ obsOverlayEnabled });

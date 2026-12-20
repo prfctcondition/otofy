@@ -1,0 +1,39 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "otofy-cloud",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-04-01",
+  "workers_dev": true,
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "SUPABASE_URL": "https://apgmxbcqllgzhfbroqwn.supabase.co",
+    "SUPABASE_ANON_KEY": "sb_publishable_wO4qkVv4AxRKOJFZyr-zAg_2ix2yja7",
+    "JOIN_BASE_URL": "https://prfctcondition.github.io/otofy/join.html"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "LISTEN_ROOM",
+        "class_name": "ListenRoomDO"
+      },
+      {
+        "name": "USER_SYNC",
+        "class_name": "UserSyncDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "ListenRoomDO",
+        "UserSyncDO"
+      ]
+    }
+  ]
+}

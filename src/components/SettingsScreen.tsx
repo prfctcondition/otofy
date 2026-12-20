@@ -41,6 +41,7 @@ import { useTranslation } from '../i18n';
 import { invalidateWaveCache } from '../services/waveService';
 import { exportOtofyBackup, downloadOtofyBackup } from '../services/backupService';
 import { buildStreamerbotSongRequestScript, buildStreamerbotRefundScript } from '../utils/streamerbotScript';
+import { CloudSyncSettingsCard } from './CloudSyncSettingsCard';
 import type { ObsOverlayTheme, SongRequestConfig, UpdateCheckResult } from '../types';
 
 interface AudioDeviceOption {
@@ -499,6 +500,8 @@ export const SettingsScreen: React.FC = () => {
             </div>
           </div>
         </section>
+
+        <CloudSyncSettingsCard />
 
         <section className="bg-white/75 dark:bg-white/[0.03] border border-white/60 dark:border-white/10 rounded-2xl p-6 shadow-sm">
           <div className="flex items-center gap-2.5 mb-4">

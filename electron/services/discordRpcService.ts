@@ -3,6 +3,7 @@ import crypto from 'crypto';
 
 const CLIENT_ID = '1547850981117526046';
 const GITHUB_REPO_URL = 'https://github.com/prfctcondition/otofy';
+const LISTEN_TOGETHER_JOIN_URL = 'https://prfctcondition.github.io/otofy/join.html';
 const DEFAULT_ASSET_KEY = 'logo';
 
 // Discord IPC Opcodes
@@ -21,6 +22,7 @@ export interface DiscordActivityPayload {
   isPlaying?: boolean;
   artworkUrl?: string;
   activityType?: number;
+  listenTogetherToken?: string;
 }
 
 class DiscordRpcService {
@@ -256,12 +258,23 @@ class DiscordRpcService {
       assets: {
         large_image: largeImageUrl,
       },
-      buttons: [
-        {
-          label: 'Listen on Otofy',
-          url: GITHUB_REPO_URL,
-        },
-      ],
+      buttons: data.listenTogetherToken
+        ? [
+            {
+              label: 'Join Listen Together',
+              url: `${LISTEN_TOGETHER_JOIN_URL}?token=${encodeURIComponent(data.listenTogetherToken)}`,
+            },
+            {
+              label: 'Get Otofy',
+              url: GITHUB_REPO_URL,
+            },
+          ]
+        : [
+            {
+              label: 'Listen on Otofy',
+              url: GITHUB_REPO_URL,
+            },
+          ],
     };
 
     this.sendPacket(OPCODE_FRAME, {

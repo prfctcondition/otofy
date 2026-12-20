@@ -25,6 +25,7 @@
   },
   "exclude": [
     "otofy-mobile",
+    "cloudflare-worker",
     "dist",
     "dist-electron"
   ]

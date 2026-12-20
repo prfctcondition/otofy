@@ -294,4 +294,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('backup:save-file', defaultFilename, content),
   openBackupFile: () =>
     ipcRenderer.invoke('backup:open-file'),
+  consumePendingDeepLink: () =>
+    ipcRenderer.invoke('app:consume-pending-deep-link'),
+  onDeepLink: (callback: (url: string) => void) => {
+    const handler = (_event: unknown, url: string) => callback(url);
+    ipcRenderer.on('app:deep-link', handler);
+    return () => ipcRenderer.removeListener('app:deep-link', handler);
+  },
 });
