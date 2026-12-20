@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Otofy - Local-First Music Player</title>
+  <link rel="icon" type="image/png" href="./assets/otofy-icon.png" />
   <meta name="description" content="Local-first desktop music player with YouTube Music and SoundCloud streaming, 10-band EQ, synced lyrics, Listen Together, and OBS overlay. No ads, no subscriptions." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -112,14 +113,9 @@
       width: 34px;
       height: 34px;
       border-radius: 10px;
-      background: var(--navy);
-      color: #ffffff;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 16px;
-      font-weight: 800;
-      box-shadow: 0 4px 12px rgba(20, 35, 71, 0.24);
+      object-fit: cover;
+      display: block;
+      box-shadow: 0 4px 12px rgba(20, 35, 71, 0.2);
     }
     .nav-links {
       display: flex;
@@ -438,7 +434,7 @@
   <div class="container">
     <header class="navbar glass">
       <a href="./" class="brand">
-        <span class="brand-mark">音</span>
+        <img src="./assets/otofy-icon.png" alt="Otofy" class="brand-mark" />
         <span>Otofy</span>
       </a>
       <nav class="nav-links">
@@ -564,7 +560,7 @@
     </section>
 
     <footer class="footer glass">
-      <span>音 · Otofy — Open-source under MIT License.</span>
+      <span>Otofy — Open-source under MIT License.</span>
       <div class="footer-links">
         <a href="https://github.com/prfctcondition/otofy">GitHub</a>
         <a href="https://github.com/prfctcondition/otofy/releases">Releases</a>
