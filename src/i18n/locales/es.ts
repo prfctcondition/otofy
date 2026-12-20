@@ -122,6 +122,8 @@ export const es: TranslationSchema = {
     ltEndSession: 'Finalizar sesión de Escucha Conjunta',
     ltHostLabel: 'Anfitrión',
     ltWaitingApproval: 'Esperando aprobación del anfitrión...',
+    ltStreamReconnecting: 'Reconectando pista...',
+    ltRetryStream: 'Reintentar carga',
   },
   menu: {
     playNow: 'Reproducir ahora',

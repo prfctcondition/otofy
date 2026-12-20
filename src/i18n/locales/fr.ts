@@ -122,6 +122,8 @@ export const fr: TranslationSchema = {
     ltEndSession: 'Terminer la session d’écoute',
     ltHostLabel: 'Hôte',
     ltWaitingApproval: 'En attente de la confirmation de l’hôte...',
+    ltStreamReconnecting: 'Reconnexion du flux...',
+    ltRetryStream: 'Réessayer',
   },
   menu: {
     playNow: 'Écouter maintenant',

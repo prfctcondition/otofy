@@ -130,6 +130,7 @@ export class AudioEngine {
   private onFatalMediaError: ((audio: HTMLAudioElement, message?: string) => void) | null = null;
   private mediaSessionHandlers: MediaSessionHandlersInput = {};
   private mediaSessionHandlersRegistered = false;
+  private pendingSeekCleanup: (() => void) | null = null;
 
   constructor() {
     this.deckA = {
@@ -393,6 +394,9 @@ export class AudioEngine {
     const token = ++deck.unloadToken;
     deck.isUnloading = true;
     deck.onFatalAbort = null;
+    if (deck === (this.activeDeckId === 'A' ? this.deckA : this.deckB)) {
+      this.clearPendingSeek();
+    }
     this.destroyHlsInstance(deck);
     if (this.ctx && deck.gain) {
       try {
@@ -592,6 +596,7 @@ export class AudioEngine {
       }
 
       // Stop and cleanly unload inactive deck, and pause active before swap
+      this.clearPendingSeek();
       this.stopAndUnloadDeck(inactive);
       try {
         active.audio.pause();
@@ -707,14 +712,75 @@ export class AudioEngine {
     }
   }
 
+  get canSeek(): boolean {
+    const el = this.activeAudioElement;
+    return Boolean(el && (el.currentSrc || el.src) && !el.error && el.readyState >= 1);
+  }
+
+  get hasActiveSource(): boolean {
+    const el = this.activeAudioElement;
+    return Boolean(el && (el.currentSrc || el.src) && !el.error);
+  }
+
+  clearPendingSeek(): void {
+    if (this.pendingSeekCleanup) {
+      this.pendingSeekCleanup();
+      this.pendingSeekCleanup = null;
+    }
+  }
+
   seek(time: number): void {
     if (Number.isFinite(time) && time >= 0) {
+      this.clearPendingSeek();
       try {
         this.activeAudioElement.currentTime = time;
       } catch (err) {
         console.warn('[AudioEngine] Seek error:', err);
       }
     }
+  }
+
+  /**
+   * Seeks immediately if metadata is ready, otherwise attaches a one-shot listener
+   * so seeks right after stream load are never silently dropped.
+   */
+  seekWhenReady(time: number, onApplied?: (appliedTime: number) => void): void {
+    if (!Number.isFinite(time) || time < 0) return;
+    this.clearPendingSeek();
+    const el = this.activeAudioElement;
+    if (!el) return;
+
+    const applySeek = () => {
+      try {
+        const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+        const target = dur > 1 ? Math.min(Math.max(0, time), Math.max(0, dur - 0.25)) : Math.max(0, time);
+        el.currentTime = target;
+        onApplied?.(target);
+      } catch (err) {
+        console.warn('[AudioEngine] seekWhenReady error:', err);
+      }
+    };
+
+    if (el.readyState >= 1) {
+      applySeek();
+      return;
+    }
+
+    const onReady = () => {
+      this.clearPendingSeek();
+      applySeek();
+    };
+    const timeout = setTimeout(() => {
+      this.clearPendingSeek();
+    }, 10_000);
+
+    el.addEventListener('loadedmetadata', onReady, { once: true });
+    el.addEventListener('canplay', onReady, { once: true });
+    this.pendingSeekCleanup = () => {
+      clearTimeout(timeout);
+      el.removeEventListener('loadedmetadata', onReady);
+      el.removeEventListener('canplay', onReady);
+    };
   }
 
   setPlaybackRate(rate: number): void {

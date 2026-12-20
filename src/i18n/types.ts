@@ -122,6 +122,8 @@ export interface TranslationSchema {
     ltEndSession: string;
     ltHostLabel: string;
     ltWaitingApproval: string;
+    ltStreamReconnecting: string;
+    ltRetryStream: string;
   };
   menu: {
     playNow: string;

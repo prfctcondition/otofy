@@ -122,6 +122,8 @@ export const ru: TranslationSchema = {
     ltEndSession: 'Завершить совместное прослушивание',
     ltHostLabel: 'Хост',
     ltWaitingApproval: 'Ожидание подтверждения хоста...',
+    ltStreamReconnecting: 'Переподключение трека...',
+    ltRetryStream: 'Повторить загрузку',
   },
   menu: {
     playNow: 'Слушать сейчас',

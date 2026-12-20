@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Monitor, Smartphone, LogOut, Crown, Loader2, X, UserX } from 'lucide-react';
+import { Monitor, Smartphone, LogOut, Crown, Loader2, X, UserX, RotateCw } from 'lucide-react';
 import { useCloudAccountStore } from '../store/cloudAccountStore';
 import { useTranslation } from '../i18n';
 
@@ -38,9 +38,11 @@ export const ListenTogetherBarWidget: React.FC = () => {
   const ltRole = useCloudAccountStore((s) => s.ltRole);
   const ltPendingApproval = useCloudAccountStore((s) => s.ltPendingApproval);
   const ltMembers = useCloudAccountStore((s) => s.ltMembers);
+  const ltGuestStreamStatus = useCloudAccountStore((s) => s.ltGuestStreamStatus);
   const leaveListenTogether = useCloudAccountStore((s) => s.leaveListenTogether);
   const endListenTogetherSession = useCloudAccountStore((s) => s.endListenTogetherSession);
   const kickListenTogetherMember = useCloudAccountStore((s) => s.kickListenTogetherMember);
+  const retryListenTogetherStream = useCloudAccountStore((s) => s.retryListenTogetherStream);
 
   const [isPopoverOpen, setIsPopoverOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -96,6 +98,23 @@ export const ListenTogetherBarWidget: React.FC = () => {
 
   return (
     <div ref={containerRef} className="relative flex items-center gap-0.5 shrink-0">
+      {/* Subtle non-blocking guest stream recovery / manual retry button */}
+      {isGuestActive && (ltGuestStreamStatus === 'retrying' || ltGuestStreamStatus === 'error') && (
+        <button
+          type="button"
+          onClick={retryListenTogetherStream}
+          title={ltGuestStreamStatus === 'retrying' ? t.player.ltStreamReconnecting : t.player.ltRetryStream}
+          aria-label={ltGuestStreamStatus === 'retrying' ? t.player.ltStreamReconnecting : t.player.ltRetryStream}
+          className="p-1.5 rounded-full text-[#64748B] dark:text-white/70 hover:text-[#142347] dark:hover:text-white hover:bg-white/60 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+        >
+          {ltGuestStreamStatus === 'retrying' ? (
+            <Loader2 size={14} strokeWidth={1.7} className="animate-spin" />
+          ) : (
+            <RotateCw size={14} strokeWidth={1.6} />
+          )}
+        </button>
+      )}
+
       {/* Clean borderless dual-monitor button matching Heart / Download / Lyrics style */}
       <button
         type="button"

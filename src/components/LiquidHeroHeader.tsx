@@ -93,6 +93,24 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
   const sortMenuRef = useRef<HTMLDivElement>(null);
   const [isRenaming, setIsRenaming] = useState(false);
   const [renameTitle, setRenameTitle] = useState(playlist.title || '');
+  const descriptionRef = useRef<HTMLParagraphElement>(null);
+  const [isDescriptionOverflowing, setIsDescriptionOverflowing] = useState(false);
+
+  useEffect(() => {
+    const el = descriptionRef.current;
+    if (!el || !playlist.description) {
+      setIsDescriptionOverflowing(false);
+      return;
+    }
+    const checkOverflow = () => {
+      setIsDescriptionOverflowing(el.scrollHeight > el.clientHeight + 2);
+    };
+    checkOverflow();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(checkOverflow);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [playlist.description, playlist.id]);
 
   const isBatchDownloading = useDownloadStore((s) => Boolean(s.batchState?.active));
   const downloadPlaylist = useDownloadStore((s) => s.downloadPlaylist);
@@ -391,7 +409,7 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
   const creatorInitial = (playlist.creator?.[0] || 'U').toUpperCase();
 
   return (
-    <div id="liquid-hero-header" className="relative w-full select-none">
+    <div id="liquid-hero-header" className="relative z-20 w-full select-none">
       {/* Ambient background glow for banner */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden z-0">
         <div
@@ -468,9 +486,34 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
                 {t.hero.historyDescription}
               </p>
             ) : playlist.description ? (
-              <p className="text-sm text-[#475569] dark:text-white/85 font-medium leading-relaxed max-w-2xl mb-3">
-                {playlist.description}
-              </p>
+              <div
+                className={`relative max-w-2xl mb-3 group/desc ${
+                  isDescriptionOverflowing ? 'cursor-default' : ''
+                }`}
+              >
+                <p
+                  ref={descriptionRef}
+                  className="text-sm text-[#475569] dark:text-white/85 font-medium leading-[1.55] max-h-[4.15rem] overflow-hidden"
+                  style={
+                    isDescriptionOverflowing
+                      ? {
+                          maskImage: 'linear-gradient(to bottom, #000 50%, transparent 100%)',
+                          WebkitMaskImage: 'linear-gradient(to bottom, #000 50%, transparent 100%)',
+                        }
+                      : undefined
+                  }
+                >
+                  {playlist.description}
+                </p>
+
+                {isDescriptionOverflowing && (
+                  <div className="pointer-events-none opacity-0 translate-y-1 group-hover/desc:pointer-events-auto group-hover/desc:opacity-100 group-hover/desc:translate-y-0 transition-all duration-150 absolute left-0 top-full pt-2 z-40 w-full max-w-xl">
+                    <div className="p-3.5 rounded-2xl bg-white dark:bg-[#0E0E11] border border-slate-200/90 dark:border-white/15 shadow-[0_18px_40px_-8px_rgba(15,23,42,0.22)] dark:shadow-[0_18px_40px_-8px_rgba(0,0,0,0.92)] text-xs text-[#334155] dark:text-white/85 leading-relaxed max-h-56 overflow-y-auto custom-scrollbar select-text">
+                      {playlist.description}
+                    </div>
+                  </div>
+                )}
+              </div>
             ) : artistsList.length > 0 ? (
               <p className="text-sm text-[#475569] dark:text-white/85 font-medium leading-relaxed max-w-2xl mb-3">
                 <span className="text-[#64748B] dark:text-white/70">{t.hero.withPrefix}</span>

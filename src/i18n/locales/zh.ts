@@ -122,6 +122,8 @@ export const zh: TranslationSchema = {
     ltEndSession: '结束共同聆听',
     ltHostLabel: '房主',
     ltWaitingApproval: '正在等待房主确认...',
+    ltStreamReconnecting: '正在重新连接音频...',
+    ltRetryStream: '重试加载',
   },
   menu: {
     playNow: '立即播放',

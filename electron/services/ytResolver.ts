@@ -313,7 +313,7 @@ async function verifyStreamUrl(url: string, timeoutMs = VERIFY_TIMEOUT_MS): Prom
     if (gvHeaders.Referer) {
       reqHeaders.Referer = gvHeaders.Referer;
     }
-    const res = await fetch(url.trim(), {
+    const res = await electronFetch(url.trim(), {
       method: 'GET',
       signal: controller.signal,
       headers: reqHeaders,

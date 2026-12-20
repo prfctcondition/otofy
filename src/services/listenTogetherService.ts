@@ -26,6 +26,9 @@ export interface ListenTogetherJoinRequest {
   receivedAtMs: number;
 }
 
+export type GuestSyncReason = 'update' | 'verify' | 'drift_check';
+export type GuestStreamStatus = 'idle' | 'loading' | 'retrying' | 'error';
+
 export interface ListenTogetherStateSnapshot {
   role: 'idle' | 'host' | 'guest';
   sessionToken: string;
@@ -36,6 +39,8 @@ export interface ListenTogetherStateSnapshot {
   allowGuestQueue: boolean;
   members: ListenTogetherMember[];
   joinRequests: ListenTogetherJoinRequest[];
+  guestStreamStatus: GuestStreamStatus;
+  guestRetryAttempt: number;
 }
 
 export interface GuestPlaybackAnchor {
@@ -47,8 +52,6 @@ export interface GuestPlaybackAnchor {
   queue: Track[];
   revision: number;
 }
-
-export type GuestSyncReason = 'update' | 'verify' | 'drift_check';
 
 type StateListener = (state: ListenTogetherStateSnapshot) => void;
 type GuestPlaybackHandler = (payload: {
@@ -162,6 +165,9 @@ class ListenTogetherService {
 
   private listeners = new Set<StateListener>();
   private guestPlaybackHandler: GuestPlaybackHandler | null = null;
+  private guestRetryHandler: (() => void) | null = null;
+  private guestStreamStatus: GuestStreamStatus = 'idle';
+  private guestRetryAttempt = 0;
   private lastHostStateProvider:
     | (() => { track: Track | null; isPlaying: boolean; positionSec: number; queue: Track[] })
     | null = null;
@@ -212,7 +218,25 @@ class ListenTogetherService {
       allowGuestQueue: this.allowGuestQueue,
       members: this.members,
       joinRequests: this.joinRequests,
+      guestStreamStatus: this.guestStreamStatus,
+      guestRetryAttempt: this.guestRetryAttempt,
     };
+  }
+
+  public setGuestStreamStatus(status: GuestStreamStatus, attempt = 0): void {
+    if (this.guestStreamStatus === status && this.guestRetryAttempt === attempt) return;
+    this.guestStreamStatus = status;
+    this.guestRetryAttempt = attempt;
+    this.emit();
+  }
+
+  public setGuestRetryHandler(handler: () => void): void {
+    this.guestRetryHandler = handler;
+  }
+
+  public triggerManualGuestRetry(): void {
+    if (this.role !== 'guest') return;
+    this.guestRetryHandler?.();
   }
 
   public setEventCallback(
@@ -331,6 +355,8 @@ class ListenTogetherService {
     this.pendingApproval = true;
     this.guestAnchor = null;
     this.bestPingRttMs = null;
+    this.guestStreamStatus = 'idle';
+    this.guestRetryAttempt = 0;
     this.connectSocket(cleaned, 'guest', displayName || 'Listener', avatar);
     this.emit();
   }
@@ -346,6 +372,8 @@ class ListenTogetherService {
     this.guestAnchor = null;
     this.bestPingRttMs = null;
     this.reconnectAttempt = 0;
+    this.guestStreamStatus = 'idle';
+    this.guestRetryAttempt = 0;
     audioEngine.setPlaybackRate(1);
     this.emit();
   }
@@ -638,7 +666,7 @@ class ListenTogetherService {
         this.reconnectAttempt = 0;
         this.emit();
 
-        // Bind browser online listener once so VPN reconnects trigger instant WS recovery
+        // Bind browser online listener once so VPN reconnects trigger instant WS & guest stream recovery
         if (!this.onlineListenerBound && typeof window !== 'undefined') {
           this.onlineListenerBound = true;
           window.addEventListener('online', () => {
@@ -649,6 +677,9 @@ class ListenTogetherService {
               }
               this.reconnectAttempt = 0;
               this.connectSocket(this.activeRoomToken, this.role, this.hostName);
+            }
+            if (this.role === 'guest' && (this.guestStreamStatus === 'retrying' || this.guestStreamStatus === 'error')) {
+              this.guestRetryHandler?.();
             }
           });
         }

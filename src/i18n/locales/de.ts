@@ -122,6 +122,8 @@ export const de: TranslationSchema = {
     ltEndSession: 'Hörsession beenden',
     ltHostLabel: 'Host',
     ltWaitingApproval: 'Warte auf Bestätigung des Hosts...',
+    ltStreamReconnecting: 'Stream wird neu verbunden...',
+    ltRetryStream: 'Erneut laden',
   },
   menu: {
     playNow: 'Jetzt abspielen',

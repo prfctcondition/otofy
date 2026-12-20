@@ -122,6 +122,8 @@ export const en: TranslationSchema = {
     ltEndSession: 'End Listen Together session',
     ltHostLabel: 'Host',
     ltWaitingApproval: 'Waiting for host approval...',
+    ltStreamReconnecting: 'Reconnecting stream...',
+    ltRetryStream: 'Retry stream',
   },
   menu: {
     playNow: 'Play now',

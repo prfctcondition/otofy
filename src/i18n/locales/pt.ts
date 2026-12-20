@@ -122,6 +122,8 @@ export const pt: TranslationSchema = {
     ltEndSession: 'Encerrar sessão compartilhada',
     ltHostLabel: 'Anfitrião',
     ltWaitingApproval: 'Aguardando aprovação do anfitrião...',
+    ltStreamReconnecting: 'Reconectando faixa...',
+    ltRetryStream: 'Tentar novamente',
   },
   menu: {
     playNow: 'Tocar agora',

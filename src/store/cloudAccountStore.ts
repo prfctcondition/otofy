@@ -71,6 +71,8 @@ interface CloudAccountState {
   ltAllowGuestQueue: boolean;
   ltMembers: ListenTogetherMember[];
   ltJoinRequests: ListenTogetherJoinRequest[];
+  ltGuestStreamStatus: 'idle' | 'loading' | 'retrying' | 'error';
+  ltGuestRetryAttempt: number;
   ltLeavePrompt: { trackTitle?: string; resolve: (leave: boolean) => void } | null;
 
   // Actions
@@ -93,6 +95,7 @@ interface CloudAccountState {
   respondLeavePrompt: (leave: boolean) => void;
   copyListenTogetherLink: () => Promise<void>;
   setAllowGuestQueue: (allow: boolean) => void;
+  retryListenTogetherStream: () => void;
 }
 
 const initialAuth = loadStoredAuth();
@@ -113,6 +116,8 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
       ltAllowGuestQueue: snap.allowGuestQueue,
       ltMembers: snap.members,
       ltJoinRequests: snap.joinRequests,
+      ltGuestStreamStatus: snap.guestStreamStatus,
+      ltGuestRetryAttempt: snap.guestRetryAttempt,
     });
   });
 
@@ -196,6 +201,8 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
     ltAllowGuestQueue: initialLt.allowGuestQueue,
     ltMembers: initialLt.members,
     ltJoinRequests: initialLt.joinRequests,
+    ltGuestStreamStatus: initialLt.guestStreamStatus,
+    ltGuestRetryAttempt: initialLt.guestRetryAttempt,
     ltLeavePrompt: null,
 
     initCloudSession: async () => {
@@ -372,6 +379,10 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
 
     setAllowGuestQueue: (allow) => {
       listenTogetherService.setAllowGuestQueue(allow);
+    },
+
+    retryListenTogetherStream: () => {
+      listenTogetherService.triggerManualGuestRetry();
     },
   };
 });

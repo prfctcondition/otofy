@@ -39,8 +39,20 @@ interface PlayerState {
   queueSource?: 'playlist' | 'album' | 'artist' | 'radio' | 'single';
 }
 
+export interface PlayTrackOptions {
+  bypassGuestGuard?: boolean;
+  startTimeSec?: number;
+  isGuestRetry?: boolean;
+}
+
 interface PlayerActions {
-  playTrack: (track: Track, queue?: Track[], source?: 'playlist' | 'album' | 'artist' | 'radio' | 'single', isBackwardNavigation?: boolean) => Promise<void>;
+  playTrack: (
+    track: Track,
+    queue?: Track[],
+    source?: 'playlist' | 'album' | 'artist' | 'radio' | 'single',
+    isBackwardNavigation?: boolean,
+    options?: PlayTrackOptions
+  ) => Promise<void>;
   replayCurrentTrack: () => Promise<void>;
   setActiveTrackOnly: (track: Track) => void;
   play: () => Promise<void>;
@@ -894,7 +906,110 @@ const initialTrackDuration = resolvedActiveTrack
   ? resolvedActiveTrack.durationSec || parseDurationToSeconds(resolvedActiveTrack.duration) || 0
   : 0;
 
-let isApplyingListenTogetherSync = false;
+// Guest Listen Together recovery state (prevents leave-modal spam & infinite spinners on VPN hiccups)
+const GUEST_RETRY_DELAYS_MS = [2000, 4000, 8000, 12000, 12000, 12000];
+let guestLoadingCanonicalId: string | null = null;
+let guestLoadedCanonicalId: string | null = null;
+let guestRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let guestRetryCanonicalId: string | null = null;
+let guestRetryAttempts = 0;
+let lastGuestHardSeekMs = 0;
+const GUEST_HARD_SEEK_COOLDOWN_MS = 5000;
+
+function getTrackCanonicalKey(track: Track | null | undefined): string {
+  if (!track) return '';
+  return `${track.source === 'SC' ? 'SC' : 'YT'}:${track.sourceId || track.id}`;
+}
+
+function clearGuestRetryTimer(): void {
+  if (guestRetryTimer) {
+    clearTimeout(guestRetryTimer);
+    guestRetryTimer = null;
+  }
+  guestRetryCanonicalId = null;
+}
+
+function resetGuestRecoveryState(): void {
+  clearGuestRetryTimer();
+  guestLoadingCanonicalId = null;
+  guestLoadedCanonicalId = null;
+  guestRetryAttempts = 0;
+  listenTogetherService.setGuestStreamStatus('idle', 0);
+}
+
+function scheduleGuestStreamRetry(track: Track | null, immediate = false): void {
+  if (!listenTogetherService.isGuestMode()) return;
+  const latest = listenTogetherService.getGuestAnchor();
+  const targetTrack = latest?.track || track;
+  if (!targetTrack) {
+    resetGuestRecoveryState();
+    return;
+  }
+
+  const canonicalId = getTrackCanonicalKey(targetTrack);
+
+  // If the host switched tracks while this track was failing, jump straight to the new track
+  if (latest && latest.canonicalId && latest.canonicalId !== canonicalId) {
+    resetGuestRecoveryState();
+    applyGuestAnchorSync(latest, listenTogetherService.getGuestLiveTargetPositionSec(), 'update');
+    return;
+  }
+
+  // If host paused the room, stop retrying in the background until host resumes
+  if (latest && !latest.isPlaying) {
+    clearGuestRetryTimer();
+    guestLoadingCanonicalId = null;
+    guestLoadedCanonicalId = null;
+    listenTogetherService.setGuestStreamStatus('error', guestRetryAttempts);
+    usePlayerStore.setState({ isPlaying: false, isBuffering: false });
+    return;
+  }
+
+  if (guestRetryCanonicalId !== canonicalId) {
+    clearGuestRetryTimer();
+    guestRetryAttempts = 0;
+  }
+
+  guestLoadingCanonicalId = null;
+  guestLoadedCanonicalId = null;
+
+  if (!immediate && guestRetryAttempts >= GUEST_RETRY_DELAYS_MS.length) {
+    clearGuestRetryTimer();
+    listenTogetherService.setGuestStreamStatus('error', guestRetryAttempts);
+    usePlayerStore.setState({ isPlaying: false, isBuffering: false });
+    return;
+  }
+
+  const delayMs = immediate ? 0 : GUEST_RETRY_DELAYS_MS[guestRetryAttempts];
+  guestRetryAttempts = immediate ? Math.max(1, guestRetryAttempts) : guestRetryAttempts + 1;
+  guestRetryCanonicalId = canonicalId;
+
+  clearGuestRetryTimer();
+  guestRetryCanonicalId = canonicalId;
+  listenTogetherService.setGuestStreamStatus('retrying', guestRetryAttempts);
+  usePlayerStore.setState({ isPlaying: false, isBuffering: false, playbackError: null });
+
+  guestRetryTimer = setTimeout(() => {
+    guestRetryTimer = null;
+    if (!listenTogetherService.isGuestMode()) {
+      resetGuestRecoveryState();
+      return;
+    }
+    const anchor = listenTogetherService.getGuestAnchor();
+    if (!anchor?.track || !anchor.isPlaying) {
+      if (anchor && !anchor.isPlaying) {
+        listenTogetherService.setGuestStreamStatus('idle', 0);
+      }
+      return;
+    }
+    if (anchor.canonicalId !== canonicalId) {
+      guestRetryAttempts = 0;
+      applyGuestAnchorSync(anchor, listenTogetherService.getGuestLiveTargetPositionSec(), 'update');
+      return;
+    }
+    loadGuestTrack(anchor, true);
+  }, delayMs);
+}
 
 export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) => ({
   activeTrack: resolvedActiveTrack,
@@ -958,10 +1073,17 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
     await get().playTrack(activeTrack);
   },
 
-  playTrack: async (track, queue, queueSource, isBackwardNavigation = false) => {
-    if (!isApplyingListenTogetherSync && listenTogetherService.isGuestMode()) {
+  playTrack: async (track, queue, queueSource, isBackwardNavigation = false, options) => {
+    if (!options?.bypassGuestGuard && listenTogetherService.isGuestMode()) {
       const confirmed = await useCloudAccountStore.getState().confirmLeaveForOwnTrack(track?.title);
       if (!confirmed) return;
+    }
+
+    const isGuestSyncPlay = Boolean(options?.bypassGuestGuard && listenTogetherService.isGuestMode());
+    const trackCanonical = getTrackCanonicalKey(track);
+    if (isGuestSyncPlay) {
+      guestLoadedCanonicalId = null;
+      listenTogetherService.setGuestStreamStatus(options?.isGuestRetry ? 'retrying' : 'loading', guestRetryAttempts);
     }
 
     const requestId = ++currentPlayRequestId;
@@ -1045,7 +1167,20 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       if (outcome === 'aborted' || requestId !== currentPlayRequestId) return;
 
       if (outcome === 'recovered') {
+        if (listenTogetherService.isGuestMode()) {
+          guestLoadedCanonicalId = getTrackCanonicalKey(track);
+          guestRetryAttempts = 0;
+          clearGuestRetryTimer();
+          listenTogetherService.setGuestStreamStatus('idle', 0);
+        }
         finalizePlayStart();
+        return;
+      }
+
+      // In Listen Together guest mode, NEVER auto-skip to nextTrack (which triggers Leave modal / desyncs room).
+      // Retry the host's current track seamlessly with exponential backoff instead.
+      if (listenTogetherService.isGuestMode()) {
+        scheduleGuestStreamRetry(track);
         return;
       }
 
@@ -1125,10 +1260,26 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
           return;
         }
 
+        if (options?.startTimeSec !== undefined && options.startTimeSec > 0.5) {
+          audioEngine.seekWhenReady(options.startTimeSec, (applied) => {
+            if (requestId === currentPlayRequestId) {
+              set({ currentTime: applied });
+              lastPositionSync = applied;
+            }
+          });
+        }
+
         await audioEngine.play();
         if (requestId !== currentPlayRequestId) {
           clearLoadWatchdog();
           return;
+        }
+
+        if (listenTogetherService.isGuestMode()) {
+          guestLoadedCanonicalId = trackCanonical;
+          guestRetryAttempts = 0;
+          clearGuestRetryTimer();
+          listenTogetherService.setGuestStreamStatus('idle', 0);
         }
 
         set((s) => {
@@ -1144,7 +1295,9 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
         });
 
         // Background Prefetch next track in queue for seamless instant 0ms switching
-        currentPrefetchTimer = setTimeout(() => {
+        // Skip prefetch in Listen Together guest mode so struggling VPNs give 100% bandwidth to the active stream
+        if (!listenTogetherService.isGuestMode()) {
+          currentPrefetchTimer = setTimeout(() => {
           if (requestId !== currentPlayRequestId) return;
           const { queue: currentQueue, queueIndex: curIdx, isShuffle: shuffle } = get();
           if (currentQueue.length > 1) {
@@ -1173,6 +1326,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
             }
           }
         }, 1500);
+        }
 
         finalizePlayStart();
       } else {
@@ -1734,7 +1888,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
   jumpToQueueIndex: async (index: number, isBackwardNavigation = false) => {
     const { queue, queueSource } = get();
     if (index >= 0 && index < queue.length) {
-      if (!isApplyingListenTogetherSync && listenTogetherService.isGuestMode()) {
+      if (listenTogetherService.isGuestMode()) {
         const confirmed = await useCloudAccountStore.getState().confirmLeaveForOwnTrack(queue[index]?.title);
         if (!confirmed) return;
       }
@@ -2584,10 +2738,25 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
         invalidatePoisonedStream(currentTrack);
         delete (currentTrack as any)._fallbackTried;
         const outcome = await recoverAndPlayTrack(currentTrack, reqId, set);
-        if (outcome === 'recovered' || outcome === 'aborted' || reqId !== currentPlayRequestId) return;
+        if (outcome === 'recovered') {
+          if (listenTogetherService.isGuestMode()) {
+            guestLoadedCanonicalId = getTrackCanonicalKey(currentTrack);
+            guestRetryAttempts = 0;
+            clearGuestRetryTimer();
+            listenTogetherService.setGuestStreamStatus('idle', 0);
+          }
+          return;
+        }
+        if (outcome === 'aborted' || reqId !== currentPlayRequestId) return;
       }
 
       if (reqId !== currentPlayRequestId) return;
+
+      // In Listen Together guest mode, NEVER auto-skip to nextTrack on stream error.
+      if (listenTogetherService.isGuestMode()) {
+        scheduleGuestStreamRetry(currentTrack);
+        return;
+      }
 
       consecutiveErrorsCount++;
       const currentQueue = get().queue;
@@ -2644,6 +2813,15 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
         set({ isBuffering: false });
         syncTaskbarState({ isBuffering: false });
         listenTogetherService.notifyHostBuffering(false, target.currentTime);
+        if (listenTogetherService.isGuestMode()) {
+          const active = get().activeTrack;
+          if (active) {
+            guestLoadedCanonicalId = getTrackCanonicalKey(active);
+            guestRetryAttempts = 0;
+            clearGuestRetryTimer();
+            listenTogetherService.setGuestStreamStatus('idle', 0);
+          }
+        }
         if (!target.paused && target.readyState >= 3) {
           clearLoadWatchdog();
         }
@@ -3046,9 +3224,81 @@ listenTogetherService.setHostStateProvider(() => {
   };
 });
 
-let guestLoadingCanonicalId: string | null = null;
-let lastGuestHardSeekMs = 0;
-const GUEST_HARD_SEEK_COOLDOWN_MS = 5000;
+function loadGuestTrack(
+  anchor: import('../services/listenTogetherService').GuestPlaybackAnchor,
+  isRetry = false
+): void {
+  const { track, queue, canonicalId } = anchor;
+  if (!track) return;
+  if (guestLoadingCanonicalId === canonicalId) return;
+
+  const st = usePlayerStore.getState();
+  clearGuestRetryTimer();
+  guestLoadingCanonicalId = canonicalId;
+  guestLoadedCanonicalId = null;
+  audioEngine.setPlaybackRate(1);
+
+  const liveStartSec = Math.max(0, listenTogetherService.getGuestLiveTargetPositionSec());
+  const durHint = track.durationSec || 0;
+  const clampedStart = durHint > 1 ? Math.min(liveStartSec, Math.max(0, durHint - 0.25)) : liveStartSec;
+
+  const playPromise = st.playTrack(
+    track,
+    queue.length > 0 ? queue : [track],
+    undefined,
+    false,
+    { bypassGuestGuard: true, startTimeSec: clampedStart, isGuestRetry: isRetry }
+  );
+
+  void playPromise
+    .then(() => {
+      if (guestLoadingCanonicalId === canonicalId) {
+        guestLoadingCanonicalId = null;
+      }
+      // Re-check latest authoritative anchor after buffering/resolving finishes
+      const latest = listenTogetherService.getGuestAnchor();
+      if (!latest || !listenTogetherService.isGuestMode()) return;
+
+      if (latest.canonicalId !== canonicalId) {
+        // Host skipped again while we were loading — catch up immediately
+        guestRetryAttempts = 0;
+        applyGuestAnchorSync(latest, listenTogetherService.getGuestLiveTargetPositionSec(), 'update');
+        return;
+      }
+
+      // Only seek/sync if audio actually loaded (otherwise handleFailure/retry loop owns recovery)
+      const freshSt = usePlayerStore.getState();
+      if (guestLoadedCanonicalId !== canonicalId || !audioEngine.hasActiveSource) {
+        return;
+      }
+
+      const freshTarget = listenTogetherService.getGuestLiveTargetPositionSec();
+      const dur = freshSt.duration || latest.track?.durationSec || 0;
+      const clampedTarget = dur > 1 ? Math.min(Math.max(0, freshTarget), Math.max(0, dur - 0.25)) : Math.max(0, freshTarget);
+      const localPos = Number.isFinite(audioEngine.currentTime) ? audioEngine.currentTime : freshSt.currentTime || 0;
+
+      if (Math.abs(localPos - clampedTarget) > 0.5) {
+        lastGuestHardSeekMs = Date.now();
+        audioEngine.seekWhenReady(clampedTarget, (applied) => {
+          usePlayerStore.setState({ currentTime: applied });
+          lastPositionSync = applied;
+        });
+      }
+      if (!latest.isPlaying && freshSt.isPlaying) {
+        freshSt.pause();
+      } else if (latest.isPlaying && !freshSt.isPlaying && audioEngine.canSeek) {
+        void audioEngine.play().catch(() => {});
+      }
+    })
+    .catch(() => {
+      if (guestLoadingCanonicalId === canonicalId) {
+        guestLoadingCanonicalId = null;
+      }
+      if (listenTogetherService.isGuestMode()) {
+        scheduleGuestStreamRetry(track);
+      }
+    });
+}
 
 function applyGuestAnchorSync(
   anchor: import('../services/listenTogetherService').GuestPlaybackAnchor,
@@ -3056,65 +3306,77 @@ function applyGuestAnchorSync(
   reason: import('../services/listenTogetherService').GuestSyncReason
 ): void {
   const st = usePlayerStore.getState();
-  const { track, isPlaying, queue, canonicalId } = anchor;
+  const { track, isPlaying, canonicalId } = anchor;
 
   if (!track) {
-    guestLoadingCanonicalId = null;
+    resetGuestRecoveryState();
     audioEngine.setPlaybackRate(1);
     if (st.isPlaying) st.pause();
     return;
   }
 
-  const currentCanonical = st.activeTrack
-    ? `${st.activeTrack.source === 'SC' ? 'SC' : 'YT'}:${st.activeTrack.sourceId || st.activeTrack.id}`
-    : '';
+  const currentCanonical = getTrackCanonicalKey(st.activeTrack);
+  const dur = st.duration || track.durationSec || 0;
+  const clampedTarget = dur > 1 ? Math.min(Math.max(0, livePositionSec), Math.max(0, dur - 0.25)) : Math.max(0, livePositionSec);
 
+  // Track changed: reset retry backoff and load the new track cleanly
   if (currentCanonical !== canonicalId) {
-    // Avoid spawning duplicate playTrack calls while this exact track is already loading
-    if (guestLoadingCanonicalId === canonicalId) return;
-    guestLoadingCanonicalId = canonicalId;
-    audioEngine.setPlaybackRate(1);
-
-    isApplyingListenTogetherSync = true;
-    const playPromise = st.playTrack(track, queue.length > 0 ? queue : [track]);
-    isApplyingListenTogetherSync = false;
-
-    void playPromise
-      .then(() => {
-        if (guestLoadingCanonicalId === canonicalId) {
-          guestLoadingCanonicalId = null;
-        }
-        // Re-check latest authoritative anchor after buffering/resolving finishes
-        const latest = listenTogetherService.getGuestAnchor();
-        if (!latest || !listenTogetherService.isGuestMode()) return;
-
-        if (latest.canonicalId !== canonicalId) {
-          // Host skipped again while we were loading — catch up immediately
-          applyGuestAnchorSync(latest, listenTogetherService.getGuestLiveTargetPositionSec(), 'update');
-          return;
-        }
-
-        const freshSt = usePlayerStore.getState();
-        const freshTarget = listenTogetherService.getGuestLiveTargetPositionSec();
-        const dur = freshSt.duration || latest.track?.durationSec || 0;
-        const clampedTarget = dur > 1 ? Math.min(Math.max(0, freshTarget), Math.max(0, dur - 0.25)) : Math.max(0, freshTarget);
-        const localPos = Number.isFinite(audioEngine.currentTime) ? audioEngine.currentTime : freshSt.currentTime || 0;
-
-        if (Math.abs(localPos - clampedTarget) > 0.5) {
-          lastGuestHardSeekMs = Date.now();
-          freshSt.seek(clampedTarget);
-        }
-        if (!latest.isPlaying && freshSt.isPlaying) {
-          freshSt.pause();
-        } else if (latest.isPlaying && !freshSt.isPlaying) {
-          void freshSt.play();
-        }
-      })
-      .catch(() => {
-        if (guestLoadingCanonicalId === canonicalId) {
-          guestLoadingCanonicalId = null;
-        }
+    if (guestLoadingCanonicalId === canonicalId) {
+      // Keep UI timer aligned while loading
+      usePlayerStore.setState({ currentTime: clampedTarget });
+      return;
+    }
+    guestRetryAttempts = 0;
+    clearGuestRetryTimer();
+    if (!isPlaying) {
+      // Show track metadata at host position without wasting network on a paused room
+      guestLoadedCanonicalId = null;
+      guestLoadingCanonicalId = null;
+      audioEngine.setPlaybackRate(1);
+      usePlayerStore.setState({
+        activeTrack: track,
+        queue: anchor.queue.length > 0 ? anchor.queue : [track],
+        currentTime: clampedTarget,
+        duration: dur,
+        isPlaying: false,
+        isBuffering: false,
       });
+      listenTogetherService.setGuestStreamStatus('idle', 0);
+      return;
+    }
+    loadGuestTrack(anchor, false);
+    return;
+  }
+
+  const hasLoadedAudio =
+    guestLoadedCanonicalId === canonicalId &&
+    audioEngine.hasActiveSource &&
+    audioEngine.canSeek;
+
+  // Audio for the current track is not loaded yet (e.g., VPN lag, failed resolve, or waiting to retry)
+  if (!hasLoadedAudio) {
+    // Keep UI progress bar synced to host time without calling seek()/play() on an empty <audio> element
+    if (reason === 'update' || reason === 'verify') {
+      usePlayerStore.setState({ currentTime: clampedTarget });
+    }
+
+    if (!isPlaying) {
+      clearGuestRetryTimer();
+      audioEngine.setPlaybackRate(1);
+      if (st.isPlaying) st.pause();
+      return;
+    }
+
+    // Never spawn overlapping playTrack calls while already loading or waiting in backoff
+    if (guestLoadingCanonicalId === canonicalId) return;
+    if (guestRetryTimer !== null) return;
+
+    // On explicit host update (play/seek) or if retries were exhausted, trigger one fresh retry attempt
+    const curStatus = listenTogetherService.getSnapshot().guestStreamStatus;
+    if (reason === 'update' || curStatus === 'idle') {
+      guestRetryAttempts = 0;
+      loadGuestTrack(anchor, curStatus !== 'idle');
+    }
     return;
   }
 
@@ -3123,16 +3385,16 @@ function applyGuestAnchorSync(
     return;
   }
 
-  // Sync play / pause state immediately
+  // Sync play / pause state immediately (safe: hasLoadedAudio === true, never opens Leave modal)
   if (isPlaying && !st.isPlaying) {
-    void st.play();
+    void audioEngine.play().catch(() => {
+      scheduleGuestStreamRetry(track);
+    });
   } else if (!isPlaying && st.isPlaying) {
     audioEngine.setPlaybackRate(1);
     st.pause();
   }
 
-  const dur = st.duration || track.durationSec || 0;
-  const clampedTarget = dur > 1 ? Math.min(Math.max(0, livePositionSec), Math.max(0, dur - 0.25)) : Math.max(0, livePositionSec);
   const localPos = Number.isFinite(audioEngine.currentTime) ? audioEngine.currentTime : st.currentTime || 0;
   // Positive drift = guest is behind host; negative drift = guest is ahead of host
   const driftSec = clampedTarget - localPos;
@@ -3187,4 +3449,24 @@ function applyGuestAnchorSync(
 
 listenTogetherService.setGuestPlaybackHandler(({ anchor, livePositionSec, reason }) => {
   applyGuestAnchorSync(anchor, livePositionSec, reason);
+});
+
+listenTogetherService.setGuestRetryHandler(() => {
+  if (!listenTogetherService.isGuestMode()) return;
+  const anchor = listenTogetherService.getGuestAnchor();
+  if (!anchor?.track) return;
+  guestRetryAttempts = 0;
+  clearGuestRetryTimer();
+  guestLoadingCanonicalId = null;
+  guestLoadedCanonicalId = null;
+  loadGuestTrack(anchor, true);
+});
+
+listenTogetherService.subscribe((snap) => {
+  if (snap.role !== 'guest') {
+    clearGuestRetryTimer();
+    guestLoadingCanonicalId = null;
+    guestLoadedCanonicalId = null;
+    guestRetryAttempts = 0;
+  }
 });

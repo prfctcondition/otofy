@@ -122,6 +122,8 @@ export const ja: TranslationSchema = {
     ltEndSession: 'セッションを終了',
     ltHostLabel: 'ホスト',
     ltWaitingApproval: 'ホストの承認を待っています...',
+    ltStreamReconnecting: 'ストリームを再接続中...',
+    ltRetryStream: '再読み込み',
   },
   menu: {
     playNow: '今すぐ再生',
