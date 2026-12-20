@@ -105,6 +105,70 @@ function trackToDbTrack(track: Track): DbTrack {
   };
 }
 
+let isApplyingRemoteCloudSync = false;
+let cloudSyncFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function setApplyingRemoteCloudSync(active: boolean): void {
+  isApplyingRemoteCloudSync = active;
+}
+
+function isCloudSignedIn(): boolean {
+  try {
+    return Boolean(typeof localStorage !== 'undefined' && localStorage.getItem('otofy_cloud_auth_v1'));
+  } catch {
+    return false;
+  }
+}
+
+function isSyncablePlaylistId(id: string): boolean {
+  return Boolean(id && id !== 'pl-downloads' && id !== 'pl-cached' && id !== 'pl-history' && !id.startsWith('dm-'));
+}
+
+function emitCloudSyncOp(op: Record<string, any>): void {
+  if (isApplyingRemoteCloudSync || !isCloudSignedIn()) return;
+  void db.syncOutbox
+    .add({ op, createdAt: Date.now() })
+    .then(() => {
+      if (cloudSyncFlushTimer) clearTimeout(cloudSyncFlushTimer);
+      cloudSyncFlushTimer = setTimeout(() => {
+        cloudSyncFlushTimer = null;
+        void import('../store/cloudAccountStore')
+          .then(({ useCloudAccountStore }) => useCloudAccountStore.getState().syncNow())
+          .catch(() => {});
+      }, 1200);
+    })
+    .catch(() => {});
+}
+
+function toCloudTrackPayload(t: DbTrack | Track): Record<string, any> | null {
+  const src = t.source === 'SC' ? 'SC' : t.source === 'YT' ? 'YT' : null;
+  if (!src) return null;
+  let sourceId = (t.sourceId || t.id || '').trim();
+  if (src === 'YT') {
+    const m = sourceId.match(/([a-zA-Z0-9_-]{11})$/);
+    if (m) sourceId = m[1];
+  } else {
+    sourceId = sourceId.replace(/^(dm-|artist-|album-|subgenre-)?sc-/i, '');
+  }
+  if (!sourceId) return null;
+  return {
+    source: src,
+    sourceId,
+    title: t.title || 'Untitled',
+    artist: t.artist || 'Unknown Artist',
+    artists: Array.isArray(t.artists) ? t.artists : undefined,
+    album: t.album || '',
+    durationSec: typeof t.durationSec === 'number' && t.durationSec > 0 ? Math.round(t.durationSec) : 0,
+    artworkUrl:
+      t.artworkUrl && (t.artworkUrl.startsWith('http://') || t.artworkUrl.startsWith('https://'))
+        ? t.artworkUrl
+        : undefined,
+    artistBrowseId: t.artistBrowseId,
+    albumBrowseId: t.albumBrowseId,
+    externalUrl: t.externalUrl,
+  };
+}
+
 export function formatDurationSec(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
   const total = Math.round(seconds);
@@ -156,12 +220,31 @@ export const repo = {
       removedTrackIds: existing?.removedTrackIds || data.removedTrackIds || [],
     };
     await db.playlists.put(dp);
+    if (isSyncablePlaylistId(dp.id) && !dp.isDailyMix) {
+      emitCloudSyncOp({
+        type: 'upsert_playlist',
+        clientId: dp.id,
+        title: dp.title,
+        description: dp.description,
+        artworkUrl:
+          dp.artworkUrl && (dp.artworkUrl.startsWith('http://') || dp.artworkUrl.startsWith('https://'))
+            ? dp.artworkUrl
+            : undefined,
+        gradientFrom: dp.gradientFrom,
+        gradientTo: dp.gradientTo,
+        isPinned: dp.isPinned,
+        position: 0,
+      });
+    }
     return dbPlaylistToPlaylist(dp);
   },
 
   async deletePlaylist(id: string): Promise<void> {
     await db.playlistTracks.where('playlistId').equals(id).delete();
     await db.playlists.delete(id);
+    if (isSyncablePlaylistId(id)) {
+      emitCloudSyncOp({ type: 'delete_playlist', clientId: id });
+    }
   },
 
   async updatePlaylist(id: string, updates: Partial<DbPlaylist>): Promise<void> {
@@ -465,6 +548,20 @@ export const repo = {
       updatedAt: Date.now(),
       ...(removedTrackIds !== undefined ? { removedTrackIds } : {}),
     });
+
+    if (isSyncablePlaylistId(playlistId)) {
+      const tr = incomingTrack || (await db.tracks.get(trackId));
+      const payload = tr ? toCloudTrackPayload(tr) : null;
+      if (payload) {
+        emitCloudSyncOp({
+          type: 'add_track',
+          playlistClientId: playlistId,
+          track: payload,
+          position: count,
+          addedAt: Math.floor(Date.now() / 1000),
+        });
+      }
+    }
     return true;
   },
 
@@ -697,6 +794,18 @@ export const repo = {
       updatedAt: Date.now(),
       removedTrackIds,
     });
+
+    if (isSyncablePlaylistId(playlistId) && track) {
+      const payload = toCloudTrackPayload(track);
+      if (payload) {
+        emitCloudSyncOp({
+          type: 'remove_track',
+          playlistClientId: playlistId,
+          source: payload.source,
+          sourceId: payload.sourceId,
+        });
+      }
+    }
   },
 
   async getLikedTrackMatches(tracks: MinimalTrackInfo[]): Promise<boolean[]> {

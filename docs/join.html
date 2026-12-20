@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Otofy · Join Listen Together</title>
+  <title>音 · Otofy — Join Listen Together</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
   <style>
-    :root {
-      color-scheme: dark;
-    }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       min-height: 100vh;
@@ -15,9 +15,9 @@
       align-items: center;
       justify-content: center;
       padding: 20px;
-      background: #000000;
-      color: #ffffff;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      background: #E2E8F0;
+      color: #142347;
+      font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
       -webkit-font-smoothing: antialiased;
       position: relative;
       overflow: hidden;
@@ -26,80 +26,125 @@
       position: fixed;
       inset: 0;
       pointer-events: none;
-      background:
-        radial-gradient(circle at 20% 20%, rgba(99, 102, 241, 0.22), transparent 50%),
-        radial-gradient(circle at 80% 80%, rgba(56, 189, 248, 0.16), transparent 50%);
+      overflow: hidden;
+      z-index: 0;
+    }
+    .orb-1 {
+      position: absolute;
+      top: -140px;
+      left: -100px;
+      width: 520px;
+      height: 520px;
+      border-radius: 9999px;
+      background: radial-gradient(circle, rgba(99, 102, 241, 0.28) 0%, rgba(56, 189, 248, 0.10) 50%, transparent 70%);
+    }
+    .orb-2 {
+      position: absolute;
+      top: 25%;
+      left: 35%;
+      width: 500px;
+      height: 500px;
+      border-radius: 9999px;
+      background: radial-gradient(circle, rgba(56, 189, 248, 0.22) 0%, rgba(129, 140, 248, 0.08) 50%, transparent 70%);
+    }
+    .orb-3 {
+      position: absolute;
+      bottom: -120px;
+      right: -80px;
+      width: 540px;
+      height: 540px;
+      border-radius: 9999px;
+      background: radial-gradient(circle, rgba(232, 121, 249, 0.25) 0%, rgba(192, 132, 252, 0.08) 50%, transparent 70%);
     }
     .card {
       position: relative;
       z-index: 1;
       width: 100%;
-      max-width: 420px;
-      padding: 28px;
-      border-radius: 20px;
-      background: rgba(12, 12, 16, 0.94);
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      max-width: 430px;
+      padding: 30px 28px 26px;
+      border-radius: 24px;
+      background: rgba(255, 255, 255, 0.90);
+      border: 1.2px solid #ffffff;
+      box-shadow:
+        0 14px 36px -6px rgba(15, 23, 42, 0.12),
+        0 2px 8px rgba(15, 23, 42, 0.04),
+        inset 0 1.5px 1.5px #ffffff;
       text-align: center;
     }
     .brand {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      font-size: 13px;
-      font-weight: 700;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: rgba(255, 255, 255, 0.65);
+      gap: 9px;
+      text-decoration: none;
+      color: #142347;
+      font-size: 14px;
+      font-weight: 800;
+      letter-spacing: -0.01em;
       margin-bottom: 18px;
+    }
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: #142347;
+      color: #ffffff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      font-weight: 800;
+      box-shadow: 0 4px 12px rgba(20, 35, 71, 0.22);
     }
     .badge {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 4px 10px;
+      padding: 4px 11px;
       border-radius: 999px;
-      font-size: 11px;
-      font-weight: 700;
+      font-size: 10.5px;
+      font-weight: 800;
       letter-spacing: 0.06em;
       text-transform: uppercase;
-      background: rgba(255, 255, 255, 0.08);
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      color: #fff;
-      margin-bottom: 14px;
+      background: rgba(20, 35, 71, 0.06);
+      border: 1px solid rgba(20, 35, 71, 0.10);
+      color: #142347;
+      margin-bottom: 16px;
     }
     .dot {
       width: 7px;
       height: 7px;
       border-radius: 999px;
-      background: #22c55e;
-      box-shadow: 0 0 8px #22c55e;
+      background: #10b981;
+      box-shadow: 0 0 8px rgba(16, 185, 129, 0.55);
     }
     .dot.offline {
-      background: #64748b;
+      background: #94a3b8;
       box-shadow: none;
     }
     .art {
-      width: 92px;
-      height: 92px;
-      border-radius: 14px;
+      width: 96px;
+      height: 96px;
+      border-radius: 16px;
       object-fit: cover;
       margin: 0 auto 14px;
-      border: 1px solid rgba(255, 255, 255, 0.14);
+      border: 1.5px solid #ffffff;
+      box-shadow: 0 10px 24px -4px rgba(20, 35, 71, 0.20);
       display: none;
     }
     h1 {
-      font-size: 21px;
+      font-size: 22px;
       font-weight: 800;
-      line-height: 1.25;
+      line-height: 1.22;
       margin-bottom: 6px;
-      letter-spacing: -0.02em;
+      letter-spacing: -0.025em;
+      color: #142347;
     }
     .sub {
       font-size: 13.5px;
-      color: rgba(255, 255, 255, 0.64);
+      color: #475569;
       margin-bottom: 22px;
-      line-height: 1.45;
+      line-height: 1.5;
+      font-weight: 500;
     }
     .actions {
       display: flex;
@@ -112,36 +157,47 @@
       justify-content: center;
       width: 100%;
       height: 44px;
-      border-radius: 12px;
+      border-radius: 13px;
       font-size: 14px;
       font-weight: 700;
       text-decoration: none;
       cursor: pointer;
       border: none;
-      transition: transform 0.12s ease, opacity 0.15s ease;
+      transition: transform 0.12s ease, opacity 0.15s ease, background 0.15s ease;
     }
     .btn:active { transform: scale(0.98); }
     .btn-primary {
-      background: #ffffff;
-      color: #000000;
-      box-shadow: 0 6px 20px rgba(255, 255, 255, 0.18);
-    }
-    .btn-secondary {
-      background: rgba(255, 255, 255, 0.08);
+      background: #142347;
       color: #ffffff;
-      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 6px 18px rgba(20, 35, 71, 0.25);
     }
+    .btn-primary:hover { opacity: 0.94; }
+    .btn-secondary {
+      background: rgba(255, 255, 255, 0.90);
+      color: #142347;
+      border: 1.2px solid rgba(20, 35, 71, 0.12);
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05), inset 0 1px 1px #ffffff;
+    }
+    .btn-secondary:hover { background: #ffffff; }
     .hint {
       margin-top: 16px;
       font-size: 11.5px;
-      color: rgba(255, 255, 255, 0.42);
+      color: #64748B;
+      font-weight: 500;
     }
   </style>
 </head>
 <body>
-  <div class="ambient"></div>
+  <div class="ambient" aria-hidden="true">
+    <div class="orb-1"></div>
+    <div class="orb-2"></div>
+    <div class="orb-3"></div>
+  </div>
   <main class="card">
-    <div class="brand">音 · Otofy</div>
+    <a href="./" class="brand">
+      <span class="brand-mark">音</span>
+      <span>Otofy</span>
+    </a>
     <div>
       <span class="badge"><span class="dot" id="status-dot"></span><span id="status-text">Listen Together</span></span>
     </div>
@@ -150,7 +206,7 @@
     <p class="sub" id="subtitle">Connecting you to the live listening session.</p>
     <div class="actions">
       <a id="open-app-btn" class="btn btn-primary" href="#">Open in Otofy</a>
-      <a class="btn btn-secondary" href="https://github.com/prfctcondition/otofy/releases/latest">Download Otofy</a>
+      <a class="btn btn-secondary" href="./">About &amp; Download Otofy</a>
     </div>
     <p class="hint" id="hint-text">If Otofy didn't open automatically, click "Open in Otofy" above.</p>
   </main>
@@ -180,12 +236,10 @@
       var deepLink = 'otofy://join/' + encodeURIComponent(token);
       openBtn.href = deepLink;
 
-      // Immediately trigger OS protocol handler
       setTimeout(function () {
         window.location.href = deepLink;
       }, 120);
 
-      // Fetch live room preview from Cloudflare Worker
       fetch(WORKER_URL + '/v1/room/' + encodeURIComponent(token) + '/info')
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (info) {

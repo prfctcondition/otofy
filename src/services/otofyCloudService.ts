@@ -1,5 +1,5 @@
 import db from '../db/database';
-import repo, { formatDurationSec } from '../db/repository';
+import repo, { formatDurationSec, setApplyingRemoteCloudSync } from '../db/repository';
 import type { Track, Playlist } from '../types';
 
 export const OTOFY_CLOUD_URL = 'https://otofy-cloud.otofy.workers.dev';
@@ -363,41 +363,46 @@ export async function pullAndApplySyncDelta(accessToken: string): Promise<{ chan
     trackByGlobalId.set(gt.id, t);
   }
 
-  if (trackByGlobalId.size > 0) {
-    await repo.putTracks(Array.from(trackByGlobalId.values()));
-  }
+  setApplyingRemoteCloudSync(true);
+  try {
+    if (trackByGlobalId.size > 0) {
+      await repo.putTracks(Array.from(trackByGlobalId.values()));
+    }
 
-  // Apply playlist metadata updates / deletions
-  for (const pl of playlists) {
-    if (!pl.clientId) continue;
-    if (pl.deletedAt) {
-      if (pl.clientId !== 'pl-liked' && pl.clientId !== 'pl-downloads') {
-        await repo.deletePlaylist(pl.clientId);
+    // Apply playlist metadata updates / deletions
+    for (const pl of playlists) {
+      if (!pl.clientId) continue;
+      if (pl.deletedAt) {
+        if (pl.clientId !== 'pl-liked' && pl.clientId !== 'pl-downloads') {
+          await repo.deletePlaylist(pl.clientId);
+        }
+        continue;
       }
-      continue;
+      const existing = await repo.getPlaylist(pl.clientId);
+      const merged: Partial<Playlist> & { id: string; title: string } = {
+        id: pl.clientId,
+        title: pl.title || existing?.title || 'Playlist',
+        description: pl.description ?? existing?.description,
+        artworkUrl: pl.artworkUrl ?? existing?.artworkUrl,
+        gradientFrom: pl.gradientFrom ?? existing?.gradientFrom ?? '#6366F1',
+        gradientTo: pl.gradientTo ?? existing?.gradientTo ?? '#9333EA',
+        isPinned: typeof pl.isPinned === 'boolean' ? pl.isPinned : existing?.isPinned ?? false,
+      };
+      await repo.createPlaylist(merged);
     }
-    const existing = await repo.getPlaylist(pl.clientId);
-    const merged: Partial<Playlist> & { id: string; title: string } = {
-      id: pl.clientId,
-      title: pl.title || existing?.title || 'Playlist',
-      description: pl.description ?? existing?.description,
-      artworkUrl: pl.artworkUrl ?? existing?.artworkUrl,
-      gradientFrom: pl.gradientFrom ?? existing?.gradientFrom ?? '#6366F1',
-      gradientTo: pl.gradientTo ?? existing?.gradientTo ?? '#9333EA',
-      isPinned: typeof pl.isPinned === 'boolean' ? pl.isPinned : existing?.isPinned ?? false,
-    };
-    await repo.createPlaylist(merged);
-  }
 
-  // Apply playlist track additions / removals
-  for (const pt of playlistTracks) {
-    const t = trackByGlobalId.get(pt.trackId);
-    if (!t || !pt.playlistClientId) continue;
-    if (pt.deletedAt) {
-      await repo.removeTrackFromPlaylist(pt.playlistClientId, t.id);
-    } else {
-      await repo.addTrackToPlaylist(pt.playlistClientId, t.id);
+    // Apply playlist track additions / removals
+    for (const pt of playlistTracks) {
+      const t = trackByGlobalId.get(pt.trackId);
+      if (!t || !pt.playlistClientId) continue;
+      if (pt.deletedAt) {
+        await repo.removeTrackFromPlaylist(pt.playlistClientId, t.id);
+      } else {
+        await repo.addTrackToPlaylist(pt.playlistClientId, t.id);
+      }
     }
+  } finally {
+    setApplyingRemoteCloudSync(false);
   }
 
   setStoredSyncRev(currentRev);
