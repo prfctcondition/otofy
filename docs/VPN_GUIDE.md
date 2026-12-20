@@ -47,6 +47,10 @@ Otofy uses **three separate networking stacks** at the same time:
 > If `music.youtube.com` / `youtube.com` go direct (or through VPN server A) while `googlevideo.com` goes through VPN server B (or vice versa), YouTube immediately returns **`403 Forbidden`**.
 > **All Google/YouTube domains must exit through the same route and IP address.**
 
+> [!WARNING]
+> **Prefer a clean VPN (TUN) over Zapret — especially don't run them together.**
+> DPI-bypass tools like **Zapret** (`winws.exe` / WinDivert) intercept and mutate raw packets at the OS driver level. Running Zapret simultaneously with a VPN — or relying on aggressive fake/split TLS strategies against Cloudflare-backed endpoints — can corrupt TLS handshakes, stall Range requests, split exit routes, and cause random `403` errors or infinite buffering in Otofy. On a **clean VPN in TUN mode** (with Zapret stopped or Otofy domains excluded), everything works far more reliably.
+
 ---
 
 ## 2. Processes (`.exe`) for App-Based Routing
@@ -349,7 +353,17 @@ Important limitation of **AmneziaVPN**:
 
 ### Zapret (`zapret-discord-youtube` by Flowseal)
 
-Zapret is **not a VPN** — it modifies packet signatures locally to bypass ISP DPI (TSPU) without a remote server.
+> [!CAUTION]
+> **Recommended only as a fallback without a VPN.**
+> Whenever possible, run Otofy over a **clean VPN in TUN mode with Zapret disabled**. Because Zapret injects modified/fake TCP/UDP packets via the WinDivert driver, it frequently conflicts with VPN virtual adapters and can disrupt Otofy's streaming pipeline:
+> - **Driver-level conflict with VPNs:** running `winws.exe` alongside a TUN VPN causes double packet interception, dropped connections, TLS handshake resets, or unpredictable routing.
+> - **Fragile Cloudflare & CDN behavior:** `workers.dev` (Cloud Sync / Listen Together), `sndcdn.com`, `soundcloud.cloud`, and `lrc.red` can stall or return errors under `fake`/`multisplit` strategies when ISP DPI rules shift.
+> - **Long-lived media streams & Range requests:** `googlevideo.com` verification (`verifyStreamUrl`), chunked playback, and `ffmpeg.exe` HLS downloads are more sensitive to packet reordering/loss than ordinary web browsing.
+> - **No IP change (geo-blocks still fail):** Zapret only masks DPI signatures — it cannot bypass server-side Russian IP blocks (`open.spotify.com`, geo-restricted SoundCloud tracks, etc.).
+>
+> If you *must* use a VPN and Zapret at the same time, either stop `winws.exe` while testing issues or exclude Otofy's domains in `lists/list-exclude-user.txt` so they pass unmodified through your VPN.
+
+If you are **not** using a VPN and want to try Zapret standalone:
 
 1. Add these domains to `lists/list-general-user.txt` (create the file if missing; subdomains are matched automatically):
 
@@ -408,7 +422,7 @@ api-partner.spotify.com
 
 | Symptom | Likely Cause | Fix |
 |---|---|---|
-| Search works, but YouTube tracks won't play or downloads fail with **`403 Forbidden`** | 1) System Proxy without TUN (`verifyStreamUrl` bypasses proxy)<br>2) `youtube.com` and `googlevideo.com` exit via different IPs<br>3) Blocked/flagged datacenter IP on your VPN node | Enable **TUN mode**; route all Google/YouTube domains (or all of `Otofy.exe`) via **one** exit node; try a cleaner VPN location |
+| Search works, but YouTube tracks won't play or downloads fail with **`403 Forbidden`** | 1) System Proxy without TUN (`verifyStreamUrl` bypasses proxy)<br>2) `youtube.com` and `googlevideo.com` exit via different IPs<br>3) **Zapret** running alongside VPN (WinDivert conflict / split routing)<br>4) Blocked/flagged datacenter IP on your VPN node | Stop **Zapret** (`winws.exe`) and enable a clean VPN in **TUN mode**; route all Google/YouTube domains (or all of `Otofy.exe`) via **one** exit node; try a cleaner VPN location |
 | YouTube works, **SoundCloud** fails (or SC downloads fail) | 1) No TUN (`scResolver` uses Node `fetch`)<br>2) Missing `sndcdn.com` / `soundcloud.cloud`<br>3) Bundled `ffmpeg.exe` blocked during SC download | Enable **TUN** and include `soundcloud.com`, `sndcdn.com`, `soundcloud.cloud`, and bundled `ffmpeg.exe` |
 | Lyrics always show `No lyrics found` | `lrclib.net` or `lrc.red` unreachable / Cloudflare throttled | Route `lrclib.net` and `lrc.red` through VPN or `list-general-user.txt` |
 | Missing album/playlist covers | `ytimg.com`, `ggpht.com`, `googleusercontent.com`, or `i1-i4.sndcdn.com` blocked (fetched via Node `fetch` in `coverCacheService`) | Enable **TUN** and add cover CDN domains |
