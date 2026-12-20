@@ -539,7 +539,7 @@ declare global {
       onConnectStatusChanged?: (callback: (snapshot: any) => void) => () => void;
       onConnectCommand?: (callback: (cmd: any) => void) => () => void;
       checkForUpdates?: () => Promise<UpdateCheckResult>;
-      downloadAndInstallUpdate?: () => Promise<{ success: boolean; error?: string }>;
+      downloadAndInstallUpdate?: (theme?: 'light' | 'dark') => Promise<{ success: boolean; error?: string }>;
       cancelUpdateDownload?: () => Promise<{ success: boolean }>;
       onUpdateDownloadProgress?: (callback: (data: UpdateDownloadProgress) => void) => () => void;
       windowControl: (action: 'minimize' | 'maximize' | 'close') => void;

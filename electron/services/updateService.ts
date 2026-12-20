@@ -40,6 +40,141 @@ function isNewerVersion(current: string, latest: string): boolean {
   return lPat > cPat;
 }
 
+function escapePsSingleQuoted(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
+function buildSilentUpdaterSplashScript(options: {
+  installerPath: string;
+  exePath: string;
+  installDir: string;
+  targetVersion: string;
+  oldPid: number;
+  theme: 'light' | 'dark';
+}): string {
+  const isDark = options.theme === 'dark';
+  const bg = isDark ? '#0B0B0D' : '#FFFFFF';
+  const border = isDark ? '#27272A' : '#E2E8F0';
+  const titleColor = isDark ? '#FFFFFF' : '#142347';
+  const subColor = isDark ? '#A1A1AA' : '#64748B';
+  const trackBg = isDark ? '#27272A' : '#E2E8F0';
+  const barColor = isDark ? '#FFFFFF' : '#142347';
+  const safeInstaller = escapePsSingleQuoted(options.installerPath);
+  const safeExe = escapePsSingleQuoted(options.exePath);
+  const safeDir = escapePsSingleQuoted(options.installDir);
+  const safeVer = escapePsSingleQuoted(options.targetVersion.replace(/^v/i, ''));
+
+  return `
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+
+$installer = '${safeInstaller}'
+$appExe = '${safeExe}'
+$installDir = '${safeDir}'
+$versionLabel = 'v${safeVer}'
+$oldPid = ${Math.floor(options.oldPid)}
+$scriptPath = $MyInvocation.MyCommand.Path
+
+[xml]$xaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Updating Otofy"
+        Width="360" Height="142"
+        WindowStartupLocation="CenterScreen"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ResizeMode="NoResize"
+        ShowInTaskbar="True">
+  <Border CornerRadius="20" Background="${bg}" BorderBrush="${border}" BorderThickness="1.2" Margin="10">
+    <Border.Effect>
+      <DropShadowEffect BlurRadius="22" ShadowDepth="6" Direction="270" Opacity="${isDark ? '0.65' : '0.18'}" Color="#000000"/>
+    </Border.Effect>
+    <StackPanel VerticalAlignment="Center" Margin="24,18">
+      <TextBlock x:Name="TitleText" Text="Updating Otofy..." FontFamily="Segoe UI" FontSize="15" FontWeight="Bold" Foreground="${titleColor}"/>
+      <TextBlock x:Name="StatusText" Text="Preparing update $versionLabel" FontFamily="Segoe UI" FontSize="11.5" Foreground="${subColor}" Margin="0,4,0,14"/>
+      <Border CornerRadius="4" Height="6" Background="${trackBg}" ClipToBounds="True">
+        <Border x:Name="ProgressFill" CornerRadius="4" Height="6" Background="${barColor}" HorizontalAlignment="Left" Width="28"/>
+      </Border>
+    </StackPanel>
+  </Border>
+</Window>
+"@
+
+$reader = New-Object System.Xml.XmlNodeReader $xaml
+$window = [Windows.Markup.XamlReader]::Load($reader)
+$statusText = $window.FindName('StatusText')
+$progressFill = $window.FindName('ProgressFill')
+
+$script:phase = 'wait_old'
+$script:progress = 8.0
+$script:waitTicks = 0
+$script:installerProc = $null
+$maxBarWidth = 292.0
+
+$timer = New-Object System.Windows.Threading.DispatcherTimer
+$timer.Interval = [TimeSpan]::FromMilliseconds(120)
+
+$timer.Add_Tick({
+  if ($script:phase -eq 'wait_old') {
+    $script:waitTicks++
+    $stillRunning = $false
+    try {
+      $p = Get-Process -Id $oldPid -ErrorAction SilentlyContinue
+      if ($p) { $stillRunning = $true }
+    } catch {}
+    if (-not $stillRunning -or $script:waitTicks -ge 80) {
+      $statusText.Text = "Installing $versionLabel..."
+      $script:progress = 18.0
+      $progressFill.Width = ($script:progress / 100.0) * $maxBarWidth
+      try {
+        $argStr = "/S --updated /D=$installDir"
+        $script:installerProc = Start-Process -FilePath $installer -ArgumentList $argStr -PassThru
+        $script:phase = 'installing'
+      } catch {
+        $script:phase = 'done'
+      }
+    }
+  }
+  elseif ($script:phase -eq 'installing') {
+    if ($script:progress -lt 90.0) {
+      $script:progress = [Math]::Min(90.0, $script:progress + 1.4)
+      $progressFill.Width = ($script:progress / 100.0) * $maxBarWidth
+    }
+    if ($null -eq $script:installerProc -or $script:installerProc.HasExited) {
+      $progressFill.Width = $maxBarWidth
+      $statusText.Text = "Launching Otofy..."
+      $script:phase = 'launch'
+      $script:waitTicks = 0
+    }
+  }
+  elseif ($script:phase -eq 'launch') {
+    $script:waitTicks++
+    if ($script:waitTicks -ge 3) {
+      try {
+        if (Test-Path $appExe) {
+          Start-Process -FilePath $appExe -ArgumentList '--updated'
+        }
+      } catch {}
+      $timer.Stop()
+      $window.Close()
+      try { if (Test-Path $installer) { Remove-Item -Path $installer -Force } } catch {}
+      try { if ($scriptPath -and (Test-Path $scriptPath)) { Remove-Item -Path $scriptPath -Force } } catch {}
+    }
+  }
+  else {
+    $timer.Stop()
+    $window.Close()
+    try { if ($scriptPath -and (Test-Path $scriptPath)) { Remove-Item -Path $scriptPath -Force } } catch {}
+  }
+})
+
+$window.Add_Loaded({ $timer.Start() })
+[void]$window.ShowDialog()
+`;
+}
+
 class UpdateService {
   private activeDownloadController: AbortController | null = null;
   private cachedCheckResult: UpdateCheckResult | null = null;
@@ -167,7 +302,8 @@ class UpdateService {
   }
 
   public async downloadAndInstall(
-    sender?: WebContents
+    sender?: WebContents,
+    theme: 'light' | 'dark' = 'dark'
   ): Promise<{ success: boolean; error?: string }> {
     let check = this.cachedCheckResult;
     if (!check || !check.downloadUrl) {
@@ -235,19 +371,53 @@ class UpdateService {
 
       console.log(`[UpdateService] Update downloaded successfully to: ${destinationPath}`);
 
-      // Launch the NSIS installer in detached mode and close Otofy
+      // Launch Spotify-style silent in-place updater splash (NSIS /S --updated /D=<installDir>)
+      // Preserves exact install dir & Desktop shortcut position and auto-relaunches Otofy.
+      const exePath = app.getPath('exe');
+      const installDir = path.dirname(exePath);
+      const splashScriptPath = path.join(tempDir, `otofy-updater-${Date.now()}.ps1`);
+
       setTimeout(() => {
         try {
-          const child = spawn(destinationPath, [], {
-            detached: true,
-            stdio: 'ignore',
-          });
-          child.unref();
+          if (process.platform === 'win32') {
+            const scriptContent = buildSilentUpdaterSplashScript({
+              installerPath: destinationPath,
+              exePath,
+              installDir,
+              targetVersion: check?.latestVersion || '',
+              oldPid: process.pid,
+              theme,
+            });
+            fs.writeFileSync(splashScriptPath, '\uFEFF' + scriptContent, 'utf8');
+
+            const ps = spawn(
+              'powershell.exe',
+              ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', splashScriptPath],
+              { detached: true, stdio: 'ignore', windowsHide: true }
+            );
+            ps.unref();
+          } else {
+            const child = spawn(destinationPath, ['/S', '--updated', `/D=${installDir}`], {
+              detached: true,
+              stdio: 'ignore',
+            });
+            child.unref();
+          }
           app.quit();
         } catch (spawnErr) {
-          console.error('[UpdateService] Failed to launch installer:', spawnErr);
+          console.error('[UpdateService] Splash launcher failed, falling back to silent NSIS:', spawnErr);
+          try {
+            const fallback = spawn(destinationPath, ['/S', '--updated', `/D=${installDir}`], {
+              detached: true,
+              stdio: 'ignore',
+            });
+            fallback.unref();
+            app.quit();
+          } catch (fbErr) {
+            console.error('[UpdateService] Fallback silent installer failed:', fbErr);
+          }
         }
-      }, 500);
+      }, 350);
 
       return { success: true };
     } catch (err: any) {

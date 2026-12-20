@@ -57,7 +57,11 @@ export const UpdateAvailableModal: React.FC<UpdateAvailableModalProps> = ({
     }
 
     try {
-      const res = await window.electronAPI.downloadAndInstallUpdate();
+      const currentTheme: 'light' | 'dark' =
+        typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+          ? 'dark'
+          : 'light';
+      const res = await window.electronAPI.downloadAndInstallUpdate(currentTheme);
       if (!res.success) {
         setDownloadError(res.error || 'Failed to download installer.');
         setIsDownloading(false);
@@ -249,7 +253,7 @@ export const UpdateAvailableModal: React.FC<UpdateAvailableModalProps> = ({
                 {(downloadProgress.transferred / (1024 * 1024)).toFixed(1)} MB /{' '}
                 {(downloadProgress.total / (1024 * 1024)).toFixed(1)} MB
               </span>
-              <span className="font-sans text-[10px]">Auto-launches on finish</span>
+              <span className="font-sans text-[10px]">Otofy will restart automatically after installing.</span>
             </div>
           </div>
         )}

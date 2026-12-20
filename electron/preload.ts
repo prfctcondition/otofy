@@ -140,8 +140,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('app:get-version'),
   checkForUpdates: () =>
     ipcRenderer.invoke('updater:check-for-updates'),
-  downloadAndInstallUpdate: () =>
-    ipcRenderer.invoke('updater:download-and-install'),
+  downloadAndInstallUpdate: (theme?: 'light' | 'dark') =>
+    ipcRenderer.invoke('updater:download-and-install', theme),
   cancelUpdateDownload: () =>
     ipcRenderer.invoke('updater:cancel-download'),
   onUpdateDownloadProgress: (

@@ -1522,8 +1522,8 @@ ipcMain.handle('updater:check-for-updates', async () => {
   return await updateService.checkForUpdates();
 });
 
-ipcMain.handle('updater:download-and-install', async (event) => {
-  return await updateService.downloadAndInstall(event.sender);
+ipcMain.handle('updater:download-and-install', async (event, theme?: 'light' | 'dark') => {
+  return await updateService.downloadAndInstall(event.sender, theme === 'light' ? 'light' : 'dark');
 });
 
 ipcMain.handle('updater:cancel-download', () => {

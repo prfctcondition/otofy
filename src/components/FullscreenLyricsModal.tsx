@@ -952,7 +952,7 @@ export const FullscreenLyricsModal: React.FC = () => {
               <div className="mt-6 flex flex-col items-center gap-2.5 text-center">
                 <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white/[0.08] border border-white/14 text-xs font-bold text-white">
                   <Music size={14} />
-                  <span>♪ Instrumental ♪</span>
+                  <span>Instrumental</span>
                 </div>
                 <button
                   type="button"
