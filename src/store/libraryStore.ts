@@ -317,6 +317,7 @@ interface LibraryActions {
   setIsLoadingTracks: (loading: boolean) => void;
   saveViewingPlaylistToLibrary: () => Promise<void>;
   toggleFollowArtist: (artist: { name: string; avatarUrl?: string; browseId?: string; source?: 'YT' | 'SC' }) => Promise<boolean>;
+  syncWaveArtists: (artists: string[], avatars?: Record<string, string>, newlyAddedNames?: string[]) => Promise<void>;
   isArtistFollowed: (name: string) => boolean;
   toggleSaveAlbum: (album: {
     id: string;
@@ -582,6 +583,16 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
 
       if (albumsChanged) {
         await repo.setSavedAlbums(healedAlbums);
+      }
+
+      // Sync My Wave favorite artists into Library -> Artists (idempotent, respects manual unfollows)
+      const { favoriteArtists: waveFavArtists = [], favoriteArtistAvatars: waveFavAvatars = {} } = useSettingsStore.getState();
+      if (waveFavArtists.length > 0) {
+        const merged = mergeWaveArtistsIntoFollowed(followedArtists, waveFavArtists, waveFavAvatars);
+        if (merged.changed) {
+          followedArtists = merged.next;
+          await repo.setFollowedArtists(followedArtists);
+        }
       }
 
       const resolvedStartupSort = resolveSortForPlaylist(get().viewingPlaylist, get().selectedPlaylistId);
@@ -906,13 +917,17 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
         a.name.toLowerCase() === cleanName.toLowerCase()
     );
     let nextArtists: FollowedArtist[];
+    const unfollowedSet = loadUnfollowedWaveArtists();
+    const lowerName = cleanName.toLowerCase();
     if (isFollowed) {
       nextArtists = existing.filter(
         (a) =>
           a.id !== id &&
           (!artist.browseId || a.browseId !== artist.browseId) &&
-          a.name.toLowerCase() !== cleanName.toLowerCase()
+          a.name.toLowerCase() !== lowerName
       );
+      unfollowedSet.add(lowerName);
+      saveUnfollowedWaveArtists(unfollowedSet);
       useToastStore.getState().info('Unfollowed', `Removed "${cleanName}" from your followed artists.`);
     } else {
       const newArtist: FollowedArtist = {
@@ -925,11 +940,30 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
         lastOpenedAt: Date.now(),
       };
       nextArtists = [newArtist, ...existing];
+      if (unfollowedSet.delete(lowerName)) {
+        saveUnfollowedWaveArtists(unfollowedSet);
+      }
       useToastStore.getState().success('Following', `"${cleanName}" added to your followed artists.`);
     }
     await repo.setFollowedArtists(nextArtists);
     set({ followedArtists: nextArtists });
     return !isFollowed;
+  },
+
+  syncWaveArtists: async (artists, avatars, newlyAddedNames) => {
+    if (!artists || artists.length === 0) return;
+    if (newlyAddedNames && newlyAddedNames.length > 0) {
+      const unfollowedSet = loadUnfollowedWaveArtists();
+      let setChanged = false;
+      for (const n of newlyAddedNames) {
+        if (unfollowedSet.delete(n.trim().toLowerCase())) setChanged = true;
+      }
+      if (setChanged) saveUnfollowedWaveArtists(unfollowedSet);
+    }
+    const merged = mergeWaveArtistsIntoFollowed(get().followedArtists, artists, avatars);
+    if (!merged.changed) return;
+    await repo.setFollowedArtists(merged.next);
+    set({ followedArtists: merged.next });
   },
 
   isArtistFollowed: (name) => {
@@ -2123,6 +2157,99 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
     }
   },
 }));
+
+const UNFOLLOWED_WAVE_ARTISTS_KEY = 'otofy_unfollowed_wave_artists';
+
+function loadUnfollowedWaveArtists(): Set<string> {
+  if (typeof window === 'undefined' || !window.localStorage) return new Set();
+  try {
+    const raw = localStorage.getItem(UNFOLLOWED_WAVE_ARTISTS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.map((x) => String(x).trim().toLowerCase()).filter(Boolean));
+    }
+  } catch {}
+  return new Set();
+}
+
+function saveUnfollowedWaveArtists(set: Set<string>): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    localStorage.setItem(UNFOLLOWED_WAVE_ARTISTS_KEY, JSON.stringify(Array.from(set)));
+  } catch {}
+}
+
+function mergeWaveArtistsIntoFollowed(
+  existing: FollowedArtist[],
+  waveArtists: string[],
+  waveAvatars?: Record<string, string>
+): { next: FollowedArtist[]; changed: boolean } {
+  if (!Array.isArray(waveArtists) || waveArtists.length === 0) {
+    return { next: existing, changed: false };
+  }
+  const unfollowed = loadUnfollowedWaveArtists();
+  const next = existing.map((a) => ({ ...a }));
+  const byLowerName = new Map<string, number>();
+  const byId = new Map<string, number>();
+  next.forEach((a, idx) => {
+    byLowerName.set(a.name.trim().toLowerCase(), idx);
+    byId.set(a.id, idx);
+  });
+
+  let changed = false;
+  const baseTs = Date.now();
+  const additions: FollowedArtist[] = [];
+
+  waveArtists.forEach((rawName, idx) => {
+    const cleanName = typeof rawName === 'string' ? rawName.trim() : '';
+    if (!cleanName) return;
+    const lower = cleanName.toLowerCase();
+    const slugId = lower.replace(/\s+/g, '-');
+    const avatar = waveAvatars?.[cleanName] || waveAvatars?.[lower];
+
+    const existingIdx = byLowerName.has(lower) ? byLowerName.get(lower)! : byId.get(slugId);
+    if (existingIdx !== undefined) {
+      if (!next[existingIdx].avatarUrl && avatar) {
+        next[existingIdx].avatarUrl = avatar;
+        changed = true;
+      }
+      return;
+    }
+
+    if (unfollowed.has(lower)) return;
+
+    additions.push({
+      id: slugId,
+      name: cleanName,
+      avatarUrl: avatar,
+      source: 'YT',
+      followedAt: baseTs - idx,
+    });
+    byLowerName.set(lower, next.length + additions.length - 1);
+    byId.set(slugId, next.length + additions.length - 1);
+    changed = true;
+  });
+
+  if (!changed) return { next: existing, changed: false };
+  return { next: [...next, ...additions], changed: true };
+}
+
+let lastWaveArtistsRef: string[] = useSettingsStore.getState().favoriteArtists || [];
+let lastWaveAvatarsRef: Record<string, string> = useSettingsStore.getState().favoriteArtistAvatars || {};
+useSettingsStore.subscribe((state) => {
+  const curArtists = state.favoriteArtists || [];
+  const curAvatars = state.favoriteArtistAvatars || {};
+  if (curArtists === lastWaveArtistsRef && curAvatars === lastWaveAvatarsRef) return;
+
+  const prevLower = new Set(lastWaveArtistsRef.map((n) => n.trim().toLowerCase()));
+  const newlyAdded = curArtists.filter((n) => !prevLower.has(n.trim().toLowerCase()));
+  lastWaveArtistsRef = curArtists;
+  lastWaveAvatarsRef = curAvatars;
+
+  if (!useLibraryStore.getState().isDbReady) return;
+  void useLibraryStore.getState().syncWaveArtists(curArtists, curAvatars, newlyAdded);
+});
 
 let lastSyncTimestamp = 0;
 if (typeof window !== 'undefined') {
