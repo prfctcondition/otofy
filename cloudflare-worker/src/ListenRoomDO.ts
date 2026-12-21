@@ -23,6 +23,7 @@ export interface RoomMemberAttachment {
   badge?: 'creator' | 'crimson';
   device: 'desktop' | 'mobile';
   joinedAtMs: number;
+  lastSeenMs?: number;
   approved: boolean;
 }
 
@@ -55,6 +56,7 @@ const DEFAULT_STATE: PersistedRoomState = {
 
 const MAX_QUEUE_SIZE = 100;
 const HOST_GRACE_MS = 4_000;
+const STALE_SOCKET_MS = 65_000; // Clients ping every 25s; >65s silence = dead/ghost socket
 
 export class ListenRoomDO extends DurableObject {
   private stateCache: PersistedRoomState | null = null;
@@ -71,6 +73,25 @@ export class ListenRoomDO extends DurableObject {
     await this.ctx.storage.put('room_state', state);
   }
 
+  private pruneGhostSockets(exclude?: WebSocket): boolean {
+    const now = Date.now();
+    let pruned = false;
+    for (const ws of this.ctx.getWebSockets()) {
+      if (exclude && ws === exclude) continue;
+      const att = ws.deserializeAttachment() as RoomMemberAttachment | null;
+      const isClosed = typeof (ws as any).readyState === 'number' && (ws as any).readyState !== 1;
+      const lastSeen = att?.lastSeenMs ?? att?.joinedAtMs ?? now;
+      const isStale = now - lastSeen > STALE_SOCKET_MS;
+      if (!att || isClosed || isStale) {
+        try {
+          ws.close(1001, 'Stale connection pruned');
+        } catch {}
+        pruned = true;
+      }
+    }
+    return pruned;
+  }
+
   private getMembers(): Array<{
     clientId: string;
     role: 'host' | 'guest';
@@ -80,7 +101,9 @@ export class ListenRoomDO extends DurableObject {
     badge?: 'creator' | 'crimson';
     device: 'desktop' | 'mobile';
   }> {
+    this.pruneGhostSockets();
     const sockets = this.ctx.getWebSockets();
+    const seen = new Set<string>();
     const list: Array<{
       clientId: string;
       role: 'host' | 'guest';
@@ -91,8 +114,10 @@ export class ListenRoomDO extends DurableObject {
       device: 'desktop' | 'mobile';
     }> = [];
     for (const ws of sockets) {
+      if (typeof (ws as any).readyState === 'number' && (ws as any).readyState !== 1) continue;
       const att = ws.deserializeAttachment() as RoomMemberAttachment | null;
-      if (att && att.approved !== false) {
+      if (att && att.approved !== false && !seen.has(att.clientId)) {
+        seen.add(att.clientId);
         list.push({
           clientId: att.clientId,
           role: att.role,
@@ -133,7 +158,10 @@ export class ListenRoomDO extends DurableObject {
       try {
         ws.send(text);
       } catch {
-        // Ignore broken sockets; webSocketClose will clean up
+        // Immediately close broken zombie socket so it cannot linger as a ghost member
+        try {
+          ws.close(1001, 'Broken socket');
+        } catch {}
       }
     }
   }
@@ -206,6 +234,7 @@ export class ListenRoomDO extends DurableObject {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
+    const now = Date.now();
     const attachment: RoomMemberAttachment = {
       clientId,
       role: roleParam,
@@ -214,12 +243,25 @@ export class ListenRoomDO extends DurableObject {
       avatar,
       ...(badge ? { badge } : {}),
       device,
-      joinedAtMs: Date.now(),
+      joinedAtMs: now,
+      lastSeenMs: now,
       approved: roleParam === 'host',
     };
 
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment(attachment);
+
+    // Prune any dead/ghost sockets and close duplicate sockets for this same clientId
+    this.pruneGhostSockets(server);
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws === server) continue;
+      const prevAtt = ws.deserializeAttachment() as RoomMemberAttachment | null;
+      if (prevAtt && prevAtt.clientId === clientId) {
+        try {
+          ws.close(1000, 'Replaced by newer connection');
+        } catch {}
+      }
+    }
 
     const state = await this.getState();
     if (roleParam === 'host') {
@@ -315,6 +357,10 @@ export class ListenRoomDO extends DurableObject {
     const att = ws.deserializeAttachment() as RoomMemberAttachment | null;
     if (!att) return;
 
+    // Refresh liveness timestamp on every incoming message/ping
+    att.lastSeenMs = Date.now();
+    ws.serializeAttachment(att);
+
     if (msg.type === 'ping') {
       try {
         ws.send(
@@ -379,12 +425,86 @@ export class ListenRoomDO extends DurableObject {
             guestWs.send(JSON.stringify({ type: 'room:kicked', reason: 'host_kicked' }));
             guestWs.close(4005, 'Disconnected by host');
           } catch {}
-          break;
         }
       }
       this.broadcast({
         type: 'room:members',
         members: this.getMembers().filter((m) => m.clientId !== targetId),
+        hostName: state.hostName,
+        active: state.active,
+      });
+      return;
+    }
+
+    if (msg.type === 'room:transfer_host' && att.role === 'host') {
+      const targetId = typeof msg.clientId === 'string' ? msg.clientId : '';
+      if (!targetId || targetId === att.clientId) return;
+
+      let targetWs: WebSocket | null = null;
+      let targetAtt: RoomMemberAttachment | null = null;
+      for (const candidateWs of this.ctx.getWebSockets()) {
+        const cAtt = candidateWs.deserializeAttachment() as RoomMemberAttachment | null;
+        if (cAtt && cAtt.role === 'guest' && cAtt.approved !== false && cAtt.clientId === targetId) {
+          targetWs = candidateWs;
+          targetAtt = cAtt;
+          break;
+        }
+      }
+      if (!targetWs || !targetAtt) return;
+
+      const previousHostName = att.name;
+      // Demote current host to approved guest
+      att.role = 'guest';
+      att.approved = true;
+      ws.serializeAttachment(att);
+
+      // Promote target guest to host
+      targetAtt.role = 'host';
+      targetAtt.approved = true;
+      targetWs.serializeAttachment(targetAtt);
+
+      state.active = true;
+      state.hostClientId = targetAtt.clientId;
+      state.hostName = targetAtt.name;
+      state.hostAvatar = targetAtt.avatar;
+      state.hostDisconnectedAtMs = null;
+      await this.ctx.storage.deleteAlarm();
+      await this.saveState(state);
+
+      try {
+        targetWs.send(
+          JSON.stringify({
+            type: 'room:role_changed',
+            role: 'host',
+            hostClientId: state.hostClientId,
+            hostName: state.hostName,
+            hostAvatar: state.hostAvatar,
+          })
+        );
+      } catch {}
+
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'room:role_changed',
+            role: 'guest',
+            hostClientId: state.hostClientId,
+            hostName: state.hostName,
+            hostAvatar: state.hostAvatar,
+          })
+        );
+      } catch {}
+
+      this.broadcast({
+        type: 'room:host_transferred',
+        newHostClientId: targetAtt.clientId,
+        newHostName: targetAtt.name,
+        previousHostName,
+      });
+
+      this.broadcast({
+        type: 'room:members',
+        members: this.getMembers(),
         hostName: state.hostName,
         active: state.active,
       });

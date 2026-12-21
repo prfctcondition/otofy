@@ -52,6 +52,7 @@ export interface Track {
   views?: number;
   playbackCount?: number;
   isSongRequest?: boolean;
+  isManualQueue?: boolean;
   requestedBy?: string;
   srRewardId?: string;
   srRedemptionId?: string;

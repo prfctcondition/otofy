@@ -42,6 +42,7 @@ export const ListenTogetherBarWidget: React.FC = () => {
   const leaveListenTogether = useCloudAccountStore((s) => s.leaveListenTogether);
   const endListenTogetherSession = useCloudAccountStore((s) => s.endListenTogetherSession);
   const kickListenTogetherMember = useCloudAccountStore((s) => s.kickListenTogetherMember);
+  const transferListenTogetherHost = useCloudAccountStore((s) => s.transferListenTogetherHost);
   const retryListenTogetherStream = useCloudAccountStore((s) => s.retryListenTogetherStream);
 
   const [isPopoverOpen, setIsPopoverOpen] = useState(false);
@@ -234,15 +235,26 @@ export const ListenTogetherBarWidget: React.FC = () => {
                   </div>
 
                   {canKick ? (
-                    <button
-                      type="button"
-                      onClick={() => kickListenTogetherMember(member.clientId)}
-                      title={t.player.ltDisconnect}
-                      aria-label={t.player.ltDisconnect}
-                      className="p-1 rounded-full text-[#94A3B8] hover:text-rose-600 dark:text-white/40 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer shrink-0"
-                    >
-                      <UserX size={13} strokeWidth={1.8} />
-                    </button>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => transferListenTogetherHost(member.clientId)}
+                        title="Make host"
+                        aria-label="Make host"
+                        className="p-1 rounded-full text-[#94A3B8] hover:text-amber-500 dark:text-white/40 dark:hover:text-amber-400 hover:bg-amber-500/10 transition-colors cursor-pointer shrink-0"
+                      >
+                        <Crown size={13} strokeWidth={1.8} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => kickListenTogetherMember(member.clientId)}
+                        title={t.player.ltDisconnect}
+                        aria-label={t.player.ltDisconnect}
+                        className="p-1 rounded-full text-[#94A3B8] hover:text-rose-600 dark:text-white/40 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer shrink-0"
+                      >
+                        <UserX size={13} strokeWidth={1.8} />
+                      </button>
+                    </div>
                   ) : member.device === 'mobile' ? (
                     <Smartphone size={12} strokeWidth={1.7} className="text-[#94A3B8] dark:text-white/40 shrink-0" />
                   ) : (

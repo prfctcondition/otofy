@@ -74,6 +74,7 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
     jumpToQueueIndex,
     removeFromQueue,
     reorderQueue,
+    clearManualQueue,
     clearQueue,
   } = usePlayerStore(
     useShallow((s) => ({
@@ -84,9 +85,12 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
       jumpToQueueIndex: s.jumpToQueueIndex,
       removeFromQueue: s.removeFromQueue,
       reorderQueue: s.reorderQueue,
+      clearManualQueue: s.clearManualQueue,
       clearQueue: s.clearQueue,
     }))
   );
+  const selectedPlaylistId = useLibraryStore((s) => s.selectedPlaylistId);
+  const viewingPlaylist = useLibraryStore((s) => s.viewingPlaylist);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -101,7 +105,21 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
   if (!isOpen) return null;
 
   const currentPlaying = activeTrack || queue[queueIndex];
-  const upcomingTracks = queue.slice(queueIndex + 1);
+  const upcomingEntries = queue.slice(queueIndex + 1).map((track, idx) => ({
+    track,
+    actualIndex: queueIndex + 1 + idx,
+  }));
+  const manualEntries = upcomingEntries.filter(
+    ({ track }) => Boolean(track.isManualQueue || track.isSongRequest)
+  );
+  const contextEntries = upcomingEntries.filter(
+    ({ track }) => !track.isManualQueue && !track.isSongRequest
+  );
+  const activeContextName =
+    viewingPlaylist?.title ||
+    playlists.find((p) => p.id === selectedPlaylistId)?.title ||
+    currentPlaying?.album ||
+    'Playlist';
 
   const handleSaveAsPlaylist = async () => {
     if (queue.length === 0) return;
@@ -337,23 +355,23 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
             </div>
           )}
 
-          {/* Upcoming Tracks in Queue */}
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-white/60">
-                {(t.queueModal?.nextInQueue || 'Next in Queue ({count})').replace('{count}', String(upcomingTracks.length))}
-              </span>
-            </div>
-
-            {upcomingTracks.length === 0 ? (
+          {/* Upcoming Tracks in Queue — Spotify-style split: "Next in queue" + "Next from: ..." */}
+          {upcomingEntries.length === 0 ? (
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-white/60">
+                  {(t.queueModal?.nextInQueue || 'Next in Queue ({count})').replace('{count}', '0')}
+                </span>
+              </div>
               <div className="py-8 text-center text-slate-500 dark:text-white/60 text-xs flex flex-col items-center justify-center gap-2 border border-dashed border-slate-200 dark:border-white/10 rounded-2xl bg-slate-50/50 dark:bg-white/[0.03]">
                 <Music size={24} className="text-slate-400 dark:text-white/40 opacity-60" />
                 <span>{t.queueModal?.queueEmpty || 'Queue is empty. Select any playlist or track to queue more songs.'}</span>
               </div>
-            ) : (
-              <div className="space-y-1.5">
-                {upcomingTracks.map((track, i) => {
-                  const actualIndex = queueIndex + 1 + i;
+            </div>
+          ) : (
+            <div className="space-y-5">
+              {(() => {
+                const renderQueueRow = (track: Track, actualIndex: number, displayNum: number) => {
                   const isDraggingThis = draggedIndex === actualIndex;
                   const showLineAbove = dropTarget?.index === actualIndex && dropTarget.position === 'above';
                   const showLineBelow = dropTarget?.index === actualIndex && dropTarget.position === 'below';
@@ -435,7 +453,7 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
                           </span>
                         )}
                         <span className={`w-5 text-center text-xs font-bold text-slate-400 dark:text-white/50 ${isLtGuest ? '' : 'group-hover:hidden'}`}>
-                          {i + 1}
+                          {displayNum}
                         </span>
                         {!isLtGuest && (
                           <button
@@ -489,62 +507,107 @@ export const QueueModal: React.FC<QueueModalProps> = ({ isOpen, onClose }) => {
                         </span>
 
                         {!isLtGuest && (
-                        <>
-                        <div className="relative">
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setOpenDropdownId(openDropdownId === `queue-${actualIndex}` ? null : `queue-${actualIndex}`);
-                            }}
-                            className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-slate-400 dark:text-white/50 hover:text-[#142347] dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-white/10 transition-all cursor-pointer"
-                            title={t.queueModal?.addToPlaylist || 'Add to playlist'}
-                          >
-                            <FolderPlus size={14} />
-                          </button>
+                          <>
+                            <div className="relative">
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setOpenDropdownId(openDropdownId === `queue-${actualIndex}` ? null : `queue-${actualIndex}`);
+                                }}
+                                className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-slate-400 dark:text-white/50 hover:text-[#142347] dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-white/10 transition-all cursor-pointer"
+                                title={t.queueModal?.addToPlaylist || 'Add to playlist'}
+                              >
+                                <FolderPlus size={14} />
+                              </button>
 
-                          {openDropdownId === `queue-${actualIndex}` && (
-                            <div
-                              onClick={(e) => e.stopPropagation()}
-                              className="absolute right-0 top-full mt-1.5 w-48 max-h-52 overflow-y-auto py-1.5 rounded-xl bg-white dark:bg-black border border-slate-200 dark:border-white/10 shadow-2xl z-50 animate-in fade-in zoom-in-95 duration-100 custom-scrollbar"
-                            >
-                              <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-[#64748B] dark:text-white/50 border-b border-slate-100 dark:border-white/10">
-                                {t.queueModal?.addToPlaylist || 'Add to Playlist'}
-                              </div>
-                              {userPlaylists.length === 0 ? (
-                                <div className="px-3 py-2 text-xs text-slate-400 dark:text-white/40 italic">
-                                  {t.queueModal?.noPlaylistsYet || 'No playlists created yet'}
+                              {openDropdownId === `queue-${actualIndex}` && (
+                                <div
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="absolute right-0 top-full mt-1.5 w-48 max-h-52 overflow-y-auto py-1.5 rounded-xl bg-white dark:bg-black border border-slate-200 dark:border-white/10 shadow-2xl z-50 animate-in fade-in zoom-in-95 duration-100 custom-scrollbar"
+                                >
+                                  <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-[#64748B] dark:text-white/50 border-b border-slate-100 dark:border-white/10">
+                                    {t.queueModal?.addToPlaylist || 'Add to Playlist'}
+                                  </div>
+                                  {userPlaylists.length === 0 ? (
+                                    <div className="px-3 py-2 text-xs text-slate-400 dark:text-white/40 italic">
+                                      {t.queueModal?.noPlaylistsYet || 'No playlists created yet'}
+                                    </div>
+                                  ) : (
+                                    userPlaylists.map((pl) => (
+                                      <button
+                                        key={pl.id}
+                                        onClick={() => handleAddTrackToPlaylist(pl.id, track)}
+                                        className="w-full px-3 py-1.5 text-left text-xs font-semibold text-[#142347] dark:text-white hover:bg-slate-100 dark:hover:bg-white/10 truncate transition-colors cursor-pointer"
+                                      >
+                                        {pl.title}
+                                      </button>
+                                    ))
+                                  )}
                                 </div>
-                              ) : (
-                                userPlaylists.map((pl) => (
-                                  <button
-                                    key={pl.id}
-                                    onClick={() => handleAddTrackToPlaylist(pl.id, track)}
-                                    className="w-full px-3 py-1.5 text-left text-xs font-semibold text-[#142347] dark:text-white hover:bg-slate-100 dark:hover:bg-white/10 truncate transition-colors cursor-pointer"
-                                  >
-                                    {pl.title}
-                                  </button>
-                                ))
                               )}
                             </div>
-                          )}
-                        </div>
 
-                        <button
-                          onClick={() => removeFromQueue(actualIndex)}
-                          className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-slate-400 dark:text-white/50 hover:text-red-500 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-all cursor-pointer"
-                          title={t.queueModal?.removeFromQueue || 'Remove from queue'}
-                        >
-                          <X size={14} />
-                        </button>
-                        </>
+                            <button
+                              onClick={() => removeFromQueue(actualIndex)}
+                              className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-slate-400 dark:text-white/50 hover:text-red-500 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-all cursor-pointer"
+                              title={t.queueModal?.removeFromQueue || 'Remove from queue'}
+                            >
+                              <X size={14} />
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
                   );
-                })}
-              </div>
-            )}
-          </div>
+                };
+
+                return (
+                  <>
+                    {manualEntries.length > 0 && (
+                      <div>
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-[#142347] dark:text-white">
+                            {(t.queueModal?.nextInQueue || 'Next in Queue ({count})').replace('{count}', String(manualEntries.length))}
+                          </span>
+                          {!isLtGuest && manualEntries.some((e) => e.track.isManualQueue) && (
+                            <button
+                              type="button"
+                              onClick={clearManualQueue}
+                              className="text-[11px] font-semibold text-slate-500 dark:text-white/60 hover:text-[#142347] dark:hover:text-white transition-colors cursor-pointer"
+                            >
+                              {t.queueModal?.clearQueue || 'Clear queue'}
+                            </button>
+                          )}
+                        </div>
+                        <div className="space-y-1.5">
+                          {manualEntries.map(({ track, actualIndex }, idx) =>
+                            renderQueueRow(track, actualIndex, idx + 1)
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {contextEntries.length > 0 && (
+                      <div>
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-white/60 truncate">
+                            {manualEntries.length > 0
+                              ? `Next from: ${activeContextName}`
+                              : (t.queueModal?.nextInQueue || 'Next in Queue ({count})').replace('{count}', String(contextEntries.length))}
+                          </span>
+                        </div>
+                        <div className="space-y-1.5">
+                          {contextEntries.map(({ track, actualIndex }, idx) =>
+                            renderQueueRow(track, actualIndex, idx + 1)
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+          )}
         </div>
       </div>
     </div>

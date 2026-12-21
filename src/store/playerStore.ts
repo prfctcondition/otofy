@@ -76,6 +76,7 @@ interface PlayerActions {
   addToQueue: (tracks: Track | Track[]) => void;
   removeFromQueue: (index: number) => void;
   reorderQueue: (fromIndex: number, toIndex: number) => void;
+  clearManualQueue: () => void;
   clearQueue: () => void;
   initAudioListeners: () => () => void;
   appendAutoplayTracks: () => Promise<void>;
@@ -1779,23 +1780,24 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       set({ playbackHistory: nextHistory });
     }
 
-    // Remove finished viewer Song Request from queue[] so it never pollutes the streamer's playlist or Shuffle/Repeat All
-    const wasSongRequest = Boolean(activeTrack?.isSongRequest || queue[queueIndex]?.isSongRequest);
+    // Remove finished viewer Song Request or manually queued ("Next in queue") track from queue[] so it never pollutes the playlist or Shuffle/Repeat All
+    const isPriorityQueued = (t?: Track | null) => Boolean(t?.isSongRequest || t?.isManualQueue);
+    const wasPriorityQueued = isPriorityQueued(activeTrack) || isPriorityQueued(queue[queueIndex]);
     let workingQueue = queue;
     let anchorIdx = queueIndex;
-    if (wasSongRequest) {
-      const srIdx =
-        queue[queueIndex]?.isSongRequest && (!activeTrack || queue[queueIndex].id === activeTrack.id)
+    if (wasPriorityQueued) {
+      const pqIdx =
+        isPriorityQueued(queue[queueIndex]) && (!activeTrack || queue[queueIndex].id === activeTrack.id)
           ? queueIndex
-          : activeTrack?.isSongRequest
-          ? queue.findIndex((t) => t.id === activeTrack.id && t.isSongRequest)
-          : queue[queueIndex]?.isSongRequest
+          : isPriorityQueued(activeTrack)
+          ? queue.findIndex((t) => t.id === activeTrack!.id && isPriorityQueued(t))
+          : isPriorityQueued(queue[queueIndex])
           ? queueIndex
           : -1;
-      if (srIdx >= 0) {
-        workingQueue = queue.filter((_, idx) => idx !== srIdx);
-        adjustShuffleOnRemove(srIdx);
-        anchorIdx = srIdx - 1;
+      if (pqIdx >= 0) {
+        workingQueue = queue.filter((_, idx) => idx !== pqIdx);
+        adjustShuffleOnRemove(pqIdx);
+        anchorIdx = pqIdx - 1;
         persistLastQueue(workingQueue, anchorIdx, queueSource);
         set({ queue: workingQueue, queueIndex: anchorIdx });
         scheduleSongRequestSnapshotSync(true);
@@ -1821,11 +1823,11 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       return;
     }
 
-    // Priority FIFO: always play consecutive viewer Song Requests immediately next regardless of Shuffle/Repeat
-    if (anchorIdx + 1 < workingQueue.length && workingQueue[anchorIdx + 1]?.isSongRequest) {
-      if (!wasSongRequest && resumeIndexAfterSongRequests === null) {
+    // Priority FIFO: always play consecutive Song Requests & manually queued tracks immediately next regardless of Shuffle/Repeat
+    if (anchorIdx + 1 < workingQueue.length && isPriorityQueued(workingQueue[anchorIdx + 1])) {
+      if (!wasPriorityQueued && resumeIndexAfterSongRequests === null) {
         let nextPlaylistIdx = anchorIdx + 1;
-        while (nextPlaylistIdx < workingQueue.length && workingQueue[nextPlaylistIdx]?.isSongRequest) {
+        while (nextPlaylistIdx < workingQueue.length && isPriorityQueued(workingQueue[nextPlaylistIdx])) {
           nextPlaylistIdx++;
         }
         resumeIndexAfterSongRequests = nextPlaylistIdx;
@@ -1834,9 +1836,9 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       return;
     }
 
-    // When advancing off an isSongRequest track back to the streamer's own playlist,
+    // When advancing off a priority-queued track back to the user's playlist,
     // resume linearly at the preserved playlist index (never randomize on transition even if isShuffle === true).
-    if (wasSongRequest) {
+    if (wasPriorityQueued) {
       const targetResumeIdx =
         resumeIndexAfterSongRequests !== null ? resumeIndexAfterSongRequests : anchorIdx + 1;
       resumeIndexAfterSongRequests = null;
@@ -1896,11 +1898,11 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       ? shufflePlayedIndices.length >= workingQueue.length
       : anchorIdx >= workingQueue.length - 1;
     if (isAtEnd) {
-      if (repeatMode === 'one' && !wasSongRequest) {
+      if (repeatMode === 'one' && !wasPriorityQueued) {
         await get().replayCurrentTrack();
         return;
       }
-      if (repeatMode === 'one' && wasSongRequest) {
+      if (repeatMode === 'one' && wasPriorityQueued) {
         const resumeIdx = Math.max(0, Math.min(anchorIdx, workingQueue.length - 1));
         await get().jumpToQueueIndex(resumeIdx);
         return;
@@ -2107,9 +2109,24 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       return;
     }
 
-    const nextQueue = [...st.queue, ...list];
+    // Spotify-style "Next in queue": insert right after the currently playing track
+    // (and after any already-queued priority tracks) so it plays literally next!
+    const queuedItems: Track[] = list.map((t) => ({ ...t, isManualQueue: true }));
     const nextIndex = st.queueIndex >= 0 ? st.queueIndex : 0;
-    persistLastQueue(nextQueue, nextIndex);
+    let insertAt = Math.min(nextIndex + 1, st.queue.length);
+    while (
+      insertAt < st.queue.length &&
+      (st.queue[insertAt]?.isSongRequest || st.queue[insertAt]?.isManualQueue)
+    ) {
+      insertAt++;
+    }
+    const nextQueue = [
+      ...st.queue.slice(0, insertAt),
+      ...queuedItems,
+      ...st.queue.slice(insertAt),
+    ];
+    plannedNextShuffleIndex = null;
+    persistLastQueue(nextQueue, nextIndex, st.queueSource);
     set({ queue: nextQueue, queueIndex: nextIndex });
 
     if (listenTogetherService.getSnapshot().role === 'host' && st.activeTrack) {
@@ -2117,6 +2134,28 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
         st.activeTrack,
         st.isPlaying,
         st.currentTime,
+        nextQueue
+      );
+    }
+    scheduleSongRequestSnapshotSync(true);
+  },
+
+  clearManualQueue: () => {
+    if (listenTogetherService.isGuestMode()) return;
+    const st = get();
+    const curIdx = st.queueIndex;
+    const nextQueue = st.queue.filter(
+      (t, idx) => idx <= curIdx || !t.isManualQueue
+    );
+    if (nextQueue.length === st.queue.length) return;
+    plannedNextShuffleIndex = null;
+    persistLastQueue(nextQueue, curIdx, st.queueSource);
+    set({ queue: nextQueue });
+    if (listenTogetherService.isHostMode() && st.activeTrack) {
+      listenTogetherService.notifyHostEvent(
+        st.activeTrack,
+        st.isPlaying,
+        audioEngine.currentTime || st.currentTime || 0,
         nextQueue
       );
     }

@@ -105,6 +105,7 @@ interface CloudAccountState {
   approveJoinRequest: (clientId: string) => void;
   rejectJoinRequest: (clientId: string) => void;
   kickListenTogetherMember: (clientId: string) => void;
+  transferListenTogetherHost: (clientId: string) => void;
   confirmLeaveForOwnTrack: (trackTitle?: string) => Promise<boolean>;
   respondLeavePrompt: (leave: boolean) => void;
   copyListenTogetherLink: () => Promise<void>;
@@ -144,6 +145,10 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
       useToastStore.getState().info('Listen Together', 'Listening session ended');
     } else if (event === 'host_offline') {
       useToastStore.getState().info('Listen Together', 'Host is currently offline');
+    } else if (event === 'promoted_host') {
+      useToastStore.getState().success('Listen Together', 'You are now the host of this room');
+    } else if (event === 'demoted_guest') {
+      useToastStore.getState().info('Listen Together', 'Host role transferred');
     }
   });
 
@@ -487,6 +492,10 @@ export const useCloudAccountStore = create<CloudAccountState>((set, get) => {
 
     kickListenTogetherMember: (clientId) => {
       listenTogetherService.kickMember(clientId);
+    },
+
+    transferListenTogetherHost: (clientId) => {
+      listenTogetherService.transferHost(clientId);
     },
 
     confirmLeaveForOwnTrack: (trackTitle) => {

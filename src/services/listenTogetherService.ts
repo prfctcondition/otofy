@@ -134,7 +134,7 @@ class ListenTogetherService {
   private localAvatar: string | undefined = undefined;
   private localBadge: ListenTogetherBadge | undefined = undefined;
   private computerNamePromise: Promise<string> | null = null;
-  private onEventCallback: ((event: 'pending_approval' | 'rejected' | 'kicked' | 'session_ended' | 'host_offline') => void) | null = null;
+  private onEventCallback: ((event: 'pending_approval' | 'rejected' | 'kicked' | 'session_ended' | 'host_offline' | 'promoted_host' | 'demoted_guest') => void) | null = null;
 
   // NTP-style clock offset (serverNowMs - localNowMs) & VPN latency tracking
   private clockOffsetMs = 0;
@@ -248,7 +248,7 @@ class ListenTogetherService {
   }
 
   public setEventCallback(
-    cb: (event: 'pending_approval' | 'rejected' | 'kicked' | 'session_ended' | 'host_offline') => void
+    cb: (event: 'pending_approval' | 'rejected' | 'kicked' | 'session_ended' | 'host_offline' | 'promoted_host' | 'demoted_guest') => void
   ): void {
     this.onEventCallback = cb;
   }
@@ -297,6 +297,15 @@ class ListenTogetherService {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
         this.ws.send(JSON.stringify({ type: 'room:kick_member', clientId }));
+      } catch {}
+    }
+  }
+
+  public transferHost(clientId: string): void {
+    if (this.role !== 'host' || !clientId) return;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify({ type: 'room:transfer_host', clientId }));
       } catch {}
     }
   }
@@ -985,6 +994,41 @@ class ListenTogetherService {
         this.onEventCallback?.('kicked');
         this.leaveRoom();
       }
+      return;
+    }
+
+    if (msg.type === 'room:role_changed') {
+      const nextRole: 'host' | 'guest' = msg.role === 'host' ? 'host' : 'guest';
+      this.role = nextRole;
+      this.pendingApproval = false;
+      if (typeof msg.hostName === 'string' && msg.hostName.trim()) {
+        this.hostName = msg.hostName;
+      }
+      if (nextRole === 'host') {
+        this.guestAnchor = null;
+        this.emit();
+        this.onEventCallback?.('promoted_host');
+        // Push current playback state immediately as the new host
+        if (this.lastHostStateProvider) {
+          const st = this.lastHostStateProvider();
+          this.notifyHostEvent(st.track, st.isPlaying, st.positionSec, st.queue);
+        }
+      } else {
+        this.joinRequests = [];
+        this.emit();
+        this.onEventCallback?.('demoted_guest');
+        try {
+          this.ws?.send(JSON.stringify({ type: 'room:resync' }));
+        } catch {}
+      }
+      return;
+    }
+
+    if (msg.type === 'room:host_transferred') {
+      if (typeof msg.newHostName === 'string' && msg.newHostName.trim()) {
+        this.hostName = msg.newHostName;
+      }
+      this.emit();
       return;
     }
 
