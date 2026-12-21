@@ -23,6 +23,7 @@ import { useThemeStore } from '../store/themeStore';
 import { useTranslation } from '../i18n';
 import { LanguageDropdown } from './LanguageDropdown';
 import { UserProfileDropdown } from './UserProfileDropdown';
+import { BackgroundActivityBadge } from './BackgroundActivityBadge';
 
 interface TopNavbarProps {
   viewportMode: ViewportMode;
@@ -289,6 +290,9 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
       </div>
 
       <div className="flex items-center gap-2" style={{ WebkitAppRegion: 'no-drag' as any }}>
+        {/* Compact Import / Background Matching Progress Pill */}
+        <BackgroundActivityBadge />
+
         {/* Theme Switcher Pill (Smooth Dual-Icon Toggle) */}
         <button
           id="theme-toggle-btn"

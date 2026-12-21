@@ -748,6 +748,61 @@ export const repo = {
     });
   },
 
+  async mergeTracksIntoLikedSongs(tracks: Track[]): Promise<number> {
+    if (!tracks || tracks.length === 0) return 0;
+    const likedId = 'pl-liked';
+    const existingPts = await db.playlistTracks.where('playlistId').equals(likedId).sortBy('position');
+    const existingTrackIds = new Set(existingPts.map((p) => p.trackId));
+    const existingTracks = await db.tracks.bulkGet(existingPts.map((p) => p.trackId));
+    const existingCanonical = new Set<string>();
+    for (const t of existingTracks) {
+      if (!t) continue;
+      if (t.sourceId) existingCanonical.add(t.sourceId);
+      existingCanonical.add(`${(t.title || '').toLowerCase().trim()}::${(t.artist || '').toLowerCase().trim()}`);
+    }
+
+    const toInsert: Track[] = [];
+    for (const track of tracks) {
+      const canon = `${(track.title || '').toLowerCase().trim()}::${(track.artist || '').toLowerCase().trim()}`;
+      if (existingTrackIds.has(track.id) || (track.sourceId && existingCanonical.has(track.sourceId)) || existingCanonical.has(canon)) {
+        continue;
+      }
+      existingTrackIds.add(track.id);
+      existingCanonical.add(canon);
+      toInsert.push({ ...track, isLiked: true });
+    }
+
+    if (toInsert.length === 0) return 0;
+
+    for (const track of toInsert) {
+      await this.putTrack(track);
+    }
+
+    const startPos = existingPts.length > 0 ? Math.max(...existingPts.map((p) => p.position)) + 1 : 0;
+    const now = Date.now();
+    const records: DbPlaylistTrack[] = toInsert.map((t, idx) => {
+      const parsedMs = t.dateAdded ? Date.parse(t.dateAdded) : NaN;
+      const addedAt = Number.isFinite(parsedMs) && parsedMs > 0 ? parsedMs : now;
+      return {
+        playlistId: likedId,
+        trackId: t.id,
+        position: startPos + idx,
+        addedAt,
+      };
+    });
+
+    await db.transaction('rw', db.playlistTracks, db.playlists, async () => {
+      await db.playlistTracks.bulkPut(records);
+      const totalCount = existingPts.length + records.length;
+      await db.playlists.update(likedId, {
+        songCount: totalCount,
+        updatedAt: Date.now(),
+      });
+    });
+
+    return toInsert.length;
+  },
+
   async reconcilePlaylistTracks(playlistId: string, tracks: Track[]): Promise<boolean> {
     const pl = await db.playlists.get(playlistId);
     const removedSet = new Set(pl?.removedTrackIds || []);
@@ -774,12 +829,17 @@ export const repo = {
     if (!isSame) {
       await db.transaction('rw', db.playlistTracks, db.playlists, async () => {
         await db.playlistTracks.where('playlistId').equals(playlistId).delete();
-        const records: DbPlaylistTrack[] = validTracks.map((t, idx) => ({
-          playlistId,
-          trackId: t.id,
-          position: idx,
-          addedAt: Date.now(),
-        }));
+        const now = Date.now();
+        const records: DbPlaylistTrack[] = validTracks.map((t, idx) => {
+          const parsedMs = t.dateAdded ? Date.parse(t.dateAdded) : NaN;
+          const addedAt = Number.isFinite(parsedMs) && parsedMs > 0 ? parsedMs : now;
+          return {
+            playlistId,
+            trackId: t.id,
+            position: idx,
+            addedAt,
+          };
+        });
         await db.playlistTracks.bulkAdd(records);
         await db.playlists.where('id').equals(playlistId).modify((p) => {
           p.songCount = validTracks.length;

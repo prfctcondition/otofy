@@ -96,15 +96,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('spotify:import-progress', handler);
     return () => ipcRenderer.removeListener('spotify:import-progress', handler);
   },
-  loginAccount: (platform: 'youtube' | 'soundcloud') =>
+  loginAccount: (platform: 'youtube' | 'soundcloud' | 'spotify') =>
     ipcRenderer.invoke('auth:login', { platform }),
-  logoutAccount: (platform: 'youtube' | 'soundcloud') =>
+  logoutAccount: (platform: 'youtube' | 'soundcloud' | 'spotify') =>
     ipcRenderer.invoke('auth:logout', { platform }),
   getAccountStatus: () =>
     ipcRenderer.invoke('auth:get-status'),
-  syncAccountLibrary: (platform: 'youtube' | 'soundcloud') =>
+  syncAccountLibrary: (platform: 'youtube' | 'soundcloud' | 'spotify') =>
     ipcRenderer.invoke('auth:sync-library', { platform }),
-  syncCloudLibrary: (platform: 'youtube' | 'soundcloud') =>
+  syncCloudLibrary: (platform: 'youtube' | 'soundcloud' | 'spotify') =>
     ipcRenderer.invoke('auth:sync-library', { platform }),
   cloudAddTrackToPlaylist: (payload: {
     platform: 'youtube' | 'soundcloud';
@@ -119,7 +119,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   }) => ipcRenderer.invoke('cloud:remove-track-from-playlist', payload),
   onCloudSyncProgress: (
     callback: (data: {
-      platform: 'youtube' | 'soundcloud';
+      platform: 'youtube' | 'soundcloud' | 'spotify';
       current: number;
       total: number;
       message: string;
@@ -130,7 +130,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('account:sync-progress', handler);
   },
   onAuthSessionUpdated: (
-    callback: (data: { platform: 'youtube' | 'soundcloud'; connected: boolean }) => void
+    callback: (data: { platform: 'youtube' | 'soundcloud' | 'spotify'; connected: boolean }) => void
   ) => {
     const handler = (_event: unknown, data: any) => callback(data);
     ipcRenderer.on('auth:session-updated', handler);

@@ -9,13 +9,13 @@ import {
   Check,
   Music,
   Share2,
-  Youtube,
-  Cloud,
   Loader2,
   Sparkles,
   ExternalLink,
   FolderArchive,
+  ArrowUpRight,
 } from 'lucide-react';
+import { SpotifyLogo, YouTubeMusicLogo, SoundCloudLogo } from './PlatformLogos';
 import { parseOtofyBackupFile } from '../services/backupService';
 import { useLibraryStore } from '../store/libraryStore';
 import { useImportStore, type ImportSourceTab } from '../store/importStore';
@@ -27,7 +27,8 @@ interface ImportPlaylistModalProps {
 }
 
 export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen, onClose }) => {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
+  const isRu = language === 'ru';
   const [isDragOver, setIsDragOver] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -246,73 +247,60 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
           <button
             onClick={() => handleTabChange('spotify')}
             disabled={isMatching || isImporting || isInspecting}
-            className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
+            className={`flex items-center justify-center py-2.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
               activeTab === 'spotify'
                 ? 'bg-white dark:bg-white/20 text-[#142347] dark:text-white shadow-xs'
                 : 'text-[#64748B] dark:text-white/60 hover:text-[#142347] dark:hover:text-white'
             }`}
           >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="currentColor"
-              className="text-[#1DB954] shrink-0"
-            >
-              <path d="M12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 0zm5.495 17.306c-.215.352-.674.463-1.026.248-2.809-1.716-6.345-2.104-10.509-1.153-.403.092-.806-.16-.898-.562-.092-.403.16-.806.562-.898 4.542-1.038 8.448-.597 11.623 1.34.352.214.463.673.248 1.025zm1.467-3.262c-.27.441-.851.58-1.292.31-3.216-1.977-8.118-2.548-11.922-1.393-.497.151-1.026-.135-1.177-.633-.151-.497.135-1.026.633-1.177 4.348-1.32 9.755-.682 13.448 1.59.441.27.58.851.31 1.303zm.126-3.41c-3.856-2.29-10.217-2.502-13.882-1.39-.59.18-1.222-.16-1.402-.751-.18-.59.16-1.222.751-1.402 4.217-1.28 11.238-1.033 15.68 1.604.532.316.707 1.004.391 1.536-.316.533-1.004.708-1.538.403z" />
-            </svg>
             <span>Spotify</span>
           </button>
 
           <button
             onClick={() => handleTabChange('yt')}
             disabled={isMatching || isImporting || isInspecting}
-            className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
+            className={`flex items-center justify-center py-2.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
               activeTab === 'yt'
                 ? 'bg-white dark:bg-white/20 text-[#142347] dark:text-white shadow-xs'
                 : 'text-[#64748B] dark:text-white/60 hover:text-[#142347] dark:hover:text-white'
             }`}
           >
-            <Youtube size={14} className="text-rose-500 shrink-0" />
             <span>YT Music</span>
           </button>
 
           <button
             onClick={() => handleTabChange('sc')}
             disabled={isMatching || isImporting || isInspecting}
-            className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
+            className={`flex items-center justify-center py-2.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
               activeTab === 'sc'
                 ? 'bg-white dark:bg-white/20 text-[#142347] dark:text-white shadow-xs'
                 : 'text-[#64748B] dark:text-white/60 hover:text-[#142347] dark:hover:text-white'
             }`}
           >
-            <Cloud size={14} className="text-amber-500 shrink-0" />
             <span>SoundCloud</span>
           </button>
 
           <button
             onClick={() => handleTabChange('oto')}
             disabled={isMatching || isImporting || isInspecting}
-            className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
+            className={`flex items-center justify-center py-2.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
               activeTab === 'oto'
                 ? 'bg-white dark:bg-white/20 text-[#142347] dark:text-white shadow-xs'
                 : 'text-[#64748B] dark:text-white/60 hover:text-[#142347] dark:hover:text-white'
             }`}
           >
-            <FolderArchive size={14} className="text-[#142347] dark:text-white shrink-0" />
             <span>.oto Export</span>
           </button>
 
           <button
             onClick={() => handleTabChange('otofy')}
             disabled={isMatching || isImporting || isInspecting}
-            className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
+            className={`flex items-center justify-center py-2.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
               activeTab === 'otofy'
                 ? 'bg-white dark:bg-white/20 text-[#142347] dark:text-white shadow-xs'
                 : 'text-[#64748B] dark:text-white/60 hover:text-[#142347] dark:hover:text-white'
             }`}
           >
-            <Share2 size={14} className="text-slate-500 shrink-0" />
             <span>Share Code</span>
           </button>
         </div>
@@ -508,6 +496,154 @@ export const ImportPlaylistModal: React.FC<ImportPlaylistModalProps> = ({ isOpen
                   )}
                 </button>
               </div>
+
+              {/* Editorial Platform Guide Panel (Borderless, Theme-Adaptive Accent) */}
+              {!spotifyData && !remoteData && !otofyData && !isImporting && !isMatching && !success && (
+                <div className="mt-4 space-y-3">
+                  <div className="p-4 rounded-2xl bg-black/[0.03] dark:bg-white/[0.04] flex items-center gap-4">
+                    <div className="w-12 h-12 rounded-2xl bg-[#142347]/[0.07] dark:bg-white/[0.08] text-[#142347] dark:text-white flex items-center justify-center shrink-0">
+                      {activeTab === 'spotify' ? (
+                        <SpotifyLogo size={26} />
+                      ) : activeTab === 'yt' ? (
+                        <YouTubeMusicLogo size={27} />
+                      ) : activeTab === 'sc' ? (
+                        <SoundCloudLogo size={28} />
+                      ) : (
+                        <Share2 size={22} />
+                      )}
+                    </div>
+
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      {activeTab === 'spotify' && (
+                        <>
+                          <div className="flex items-center justify-between gap-2">
+                            <h4 className="text-[13px] font-bold text-[#142347] dark:text-white">
+                              {isRu ? 'Публичный плейлист Spotify' : 'Public Spotify Playlist'}
+                            </h4>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                if (!useLibraryStore.getState().isSyncModalOpen) {
+                                  useLibraryStore.getState().toggleSyncModal();
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[#142347] dark:bg-white text-white dark:text-black hover:opacity-90 transition-opacity cursor-pointer shrink-0"
+                            >
+                              <span>{isRu ? 'Войти в Spotify' : 'Sign in'}</span>
+                              <ArrowUpRight size={12} />
+                            </button>
+                          </div>
+                          <p className="text-[11.5px] text-[#475569] dark:text-white/65 leading-relaxed">
+                            {isRu
+                              ? 'Сделайте плейлист публичным, скопируйте ссылку через «Поделиться» и вставьте выше.'
+                              : 'Set the playlist to Public, copy its link via Share, and paste it above.'}
+                          </p>
+                          <p className="text-[11px] text-[#64748B] dark:text-white/50 leading-relaxed pt-1">
+                            <span className="font-semibold text-[#142347] dark:text-white/80">
+                              {isRu ? 'Любимые треки: ' : 'Liked Songs: '}
+                            </span>
+                            {isRu ? (
+                              <>
+                                откройте раздел →{' '}
+                                <kbd className="px-1.5 py-0.5 rounded-md bg-black/[0.06] dark:bg-white/[0.1] text-[#142347] dark:text-white font-mono text-[10px] font-semibold">
+                                  Ctrl+A
+                                </kbd>{' '}
+                                → ПКМ → «Добавить в новый плейлист» → вставьте ссылку сюда.
+                              </>
+                            ) : (
+                              <>
+                                open Liked Songs →{' '}
+                                <kbd className="px-1.5 py-0.5 rounded-md bg-black/[0.06] dark:bg-white/[0.1] text-[#142347] dark:text-white font-mono text-[10px] font-semibold">
+                                  Ctrl+A
+                                </kbd>{' '}
+                                → Right-click → Add to new playlist → paste link here.
+                              </>
+                            )}
+                          </p>
+                        </>
+                      )}
+
+                      {activeTab === 'yt' && (
+                        <>
+                          <div className="flex items-center justify-between gap-2">
+                            <h4 className="text-[13px] font-bold text-[#142347] dark:text-white">
+                              {isRu ? 'Плейлист YouTube / YT Music' : 'YouTube / YT Music Playlist'}
+                            </h4>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                if (!useLibraryStore.getState().isSyncModalOpen) {
+                                  useLibraryStore.getState().toggleSyncModal();
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[#142347] dark:bg-white text-white dark:text-black hover:opacity-90 transition-opacity cursor-pointer shrink-0"
+                            >
+                              <span>{isRu ? 'Войти в YouTube' : 'Sign in'}</span>
+                              <ArrowUpRight size={12} />
+                            </button>
+                          </div>
+                          <p className="text-[11.5px] text-[#475569] dark:text-white/65 leading-relaxed">
+                            {isRu
+                              ? 'Плейлист должен быть Публичным или Доступным по ссылке (Unlisted). Скопируйте URL и вставьте выше.'
+                              : 'Make sure the playlist is Public or Unlisted, then copy its URL and paste it above.'}
+                          </p>
+                        </>
+                      )}
+
+                      {activeTab === 'sc' && (
+                        <>
+                          <div className="flex items-center justify-between gap-2">
+                            <h4 className="text-[13px] font-bold text-[#142347] dark:text-white">
+                              {isRu ? 'Публичный сет SoundCloud' : 'Public SoundCloud Set'}
+                            </h4>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                if (!useLibraryStore.getState().isSyncModalOpen) {
+                                  useLibraryStore.getState().toggleSyncModal();
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[#142347] dark:bg-white text-white dark:text-black hover:opacity-90 transition-opacity cursor-pointer shrink-0"
+                            >
+                              <span>{isRu ? 'Войти в SoundCloud' : 'Sign in'}</span>
+                              <ArrowUpRight size={12} />
+                            </button>
+                          </div>
+                          <p className="text-[11.5px] text-[#475569] dark:text-white/65 leading-relaxed">
+                            {isRu
+                              ? 'Сет должен быть Публичным — поддерживаются обычные и короткие ссылки on.soundcloud.com.'
+                              : 'Set must be Public — both standard and short on.soundcloud.com links are supported.'}
+                          </p>
+                        </>
+                      )}
+
+                      {activeTab === 'otofy' && (
+                        <>
+                          <h4 className="text-[13px] font-bold text-[#142347] dark:text-white">
+                            {isRu ? 'Код плейлиста Otofy' : 'Otofy Share Code'}
+                          </h4>
+                          <p className="text-[11.5px] text-[#475569] dark:text-white/65 leading-relaxed">
+                            {isRu
+                              ? 'Вставьте код формата OTO-..., которым поделился друг, чтобы мгновенно перенести плейлист.'
+                              : 'Paste an OTO-... share code from a friend to copy their playlist instantly.'}
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {(activeTab === 'spotify' || activeTab === 'yt' || activeTab === 'sc') && (
+                    <p className="text-[10.5px] text-[#64748B]/80 dark:text-white/40 leading-relaxed px-1">
+                      {isRu
+                        ? 'Вход в аккаунты открывается во внутреннем окне: крупные сервисы ограничивают OAuth или требуют платных корпоративных квот, а Otofy — бесплатный open-source. Сессия хранится строго локально.'
+                        : 'Account sign-in uses an in-app window: major platforms restrict OAuth or require paid enterprise quotas, while Otofy is free and open-source. Sessions stay strictly local.'}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

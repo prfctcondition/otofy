@@ -128,6 +128,8 @@ export const ru: TranslationSchema = {
   menu: {
     playNow: 'Слушать сейчас',
     playSelection: 'Слушать выбранное',
+    addToQueue: 'Добавить в очередь',
+    addedToQueue: 'Добавлено в очередь',
     startRadio: 'Включить радио по треку',
     saveToLiked: 'Добавить в Любимые треки',
     removeFromLiked: 'Удалить из Любимых треков',

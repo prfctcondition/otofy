@@ -128,6 +128,8 @@ export const zh: TranslationSchema = {
   menu: {
     playNow: '立即播放',
     playSelection: '播放所选',
+    addToQueue: '添加到播放队列',
+    addedToQueue: '已添加到播放队列',
     startRadio: '开启电台',
     saveToLiked: '添加到喜爱的歌曲',
     removeFromLiked: '从喜爱的歌曲中移除',

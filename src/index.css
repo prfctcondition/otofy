@@ -362,6 +362,11 @@ body.theme-switching *::before,
 body.theme-switching *::after {
   transition: none !important;
   animation-play-state: paused !important;
+}
+
+body.theme-switching *:not(#onboarding-modal-overlay),
+body.theme-switching *::before,
+body.theme-switching *::after {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }

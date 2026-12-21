@@ -2,6 +2,8 @@ import { app, BrowserWindow, ipcMain, session, Tray, Menu, nativeImage, dialog, 
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
+import http from 'http';
+import crypto from 'crypto';
 import dns from 'dns';
 import { Readable } from 'stream';
 import { exec } from 'child_process';
@@ -1377,32 +1379,285 @@ ipcMain.handle('spotify:import-and-match', async (event, { tracks, playlistTitle
   });
 });
 
-ipcMain.handle('auth:login', async (_event, { platform }: { platform: 'youtube' | 'soundcloud' }) => {
+const OTOFY_CLOUD_ORIGIN = 'https://otofy-cloud.otofy.workers.dev';
+let activeGoogleOAuthServer: http.Server | null = null;
+
+function base64UrlEncode(buf: Buffer): string {
+  return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+async function loginYoutubeWithSystemBrowser(): Promise<{ success: boolean; username?: string; error?: string }> {
+  // Close any previous pending loopback OAuth server
+  if (activeGoogleOAuthServer) {
+    try {
+      activeGoogleOAuthServer.close();
+    } catch {}
+    activeGoogleOAuthServer = null;
+  }
+
+  // 1. Fetch public OAuth Client ID dynamically from otofy-cloud (zero Google credentials in app source/binary)
+  let clientId = '';
+  try {
+    const cfgRes = await electronFetch(`${OTOFY_CLOUD_ORIGIN}/v1/oauth/google/config`, { method: 'GET' });
+    const cfgData: any = await cfgRes.json();
+    if (!cfgRes.ok || !cfgData?.enabled || !cfgData?.clientId) {
+      return { success: false, error: cfgData?.error || 'Google OAuth is temporarily unavailable.' };
+    }
+    clientId = String(cfgData.clientId).trim();
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to reach Otofy Cloud OAuth service.' };
+  }
+
+  // 2. Generate PKCE verifier/challenge and CSRF state
+  const codeVerifier = base64UrlEncode(crypto.randomBytes(32));
+  const codeChallenge = base64UrlEncode(crypto.createHash('sha256').update(codeVerifier).digest());
+  const state = crypto.randomBytes(16).toString('hex');
+
+  return await new Promise((resolve) => {
+    let settled = false;
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = (result: { success: boolean; username?: string; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle);
+        timeoutHandle = null;
+      }
+      if (activeGoogleOAuthServer === server) {
+        activeGoogleOAuthServer = null;
+      }
+      try {
+        server.close();
+      } catch {}
+      resolve(result);
+    };
+
+    const renderPage = (ok: boolean, title: string, subtitle: string) => `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${title} — Otofy</title>
+  <style>
+    body { margin:0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background:#090b10; color:#f4f7ff; display:flex; align-items:center; justify-content:center; min-height:100vh; }
+    .card { max-width:420px; width:90%; padding:32px; border-radius:20px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.08); text-align:center; }
+    .badge { display:inline-flex; align-items:center; justify-content:center; width:52px; height:52px; border-radius:16px; margin-bottom:16px; font-size:24px; background:${ok ? 'rgba(52,211,153,0.14)' : 'rgba(248,113,113,0.14)'}; color:${ok ? '#34d399' : '#f87171'}; }
+    h1 { margin:0 0 8px; font-size:20px; font-weight:700; }
+    p { margin:0; font-size:14px; color:rgba(244,247,255,0.68); line-height:1.5; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">${ok ? '✓' : '✕'}</div>
+    <h1>${title}</h1>
+    <p>${subtitle}</p>
+  </div>
+</body>
+</html>`;
+
+    const server = http.createServer(async (req, res) => {
+      try {
+        const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+        if (reqUrl.pathname !== '/oauth/google/callback') {
+          res.writeHead(404);
+          res.end('Not Found');
+          return;
+        }
+
+        const errParam = reqUrl.searchParams.get('error');
+        const code = reqUrl.searchParams.get('code');
+        const returnedState = reqUrl.searchParams.get('state');
+
+        if (errParam) {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(renderPage(false, 'Sign-in cancelled', 'You can close this tab and return to Otofy.'));
+          finish({ success: false, error: errParam });
+          return;
+        }
+
+        if (!code || returnedState !== state) {
+          res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(renderPage(false, 'Invalid callback', 'State verification failed. Please try again in Otofy.'));
+          finish({ success: false, error: 'OAuth state mismatch' });
+          return;
+        }
+
+        const address = server.address();
+        const port = typeof address === 'object' && address ? address.port : 0;
+        const redirectUri = `http://127.0.0.1:${port}/oauth/google/callback`;
+
+        // Exchange authorization code server-side via otofy-cloud Worker (Client Secret never touches desktop app)
+        const tokenRes = await electronFetch(`${OTOFY_CLOUD_ORIGIN}/v1/oauth/google/exchange`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code, codeVerifier, redirectUri }),
+        });
+        const tokenData: any = await tokenRes.json();
+        if (!tokenRes.ok || !tokenData?.access_token) {
+          res.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(renderPage(false, 'Connection failed', tokenData?.error || 'Could not complete Google sign-in.'));
+          finish({ success: false, error: tokenData?.error || 'Token exchange failed' });
+          return;
+        }
+
+        const accessToken = String(tokenData.access_token);
+        const refreshToken = typeof tokenData.refresh_token === 'string' ? tokenData.refresh_token : undefined;
+        const expiresInSec = Number(tokenData.expires_in) || 3500;
+        const expiresAt = Date.now() + Math.max(300, expiresInSec - 60) * 1000;
+
+        // Fetch YouTube channel display name
+        let username = 'Google Account';
+        try {
+          const chRes = await electronFetch(
+            'https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true',
+            { headers: { Authorization: `Bearer ${accessToken}` } }
+          );
+          if (chRes.ok) {
+            const chData: any = await chRes.json();
+            const title = chData?.items?.[0]?.snippet?.title;
+            if (typeof title === 'string' && title.trim()) {
+              username = title.trim();
+            }
+          }
+        } catch {}
+
+        authService.setYoutubeOAuth(accessToken, refreshToken, expiresAt, username);
+        mainWindow?.webContents.send('auth:session-updated', { platform: 'youtube', connected: true });
+
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(
+          renderPage(
+            true,
+            'YouTube connected!',
+            `Signed in as ${username.replace(/[<>&"]/g, '')}. You can close this tab and return to Otofy.`
+          )
+        );
+
+        try {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+          }
+        } catch {}
+
+        finish({ success: true, username });
+      } catch (err: any) {
+        try {
+          res.writeHead(500, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end(renderPage(false, 'Sign-in error', 'Something went wrong. Please try again in Otofy.'));
+        } catch {}
+        finish({ success: false, error: err?.message || 'OAuth callback error' });
+      }
+    });
+
+    activeGoogleOAuthServer = server;
+
+    server.on('error', (err) => {
+      finish({ success: false, error: err?.message || 'Failed to start local OAuth callback server' });
+    });
+
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      if (!port) {
+        finish({ success: false, error: 'Failed to bind local OAuth port' });
+        return;
+      }
+      const redirectUri = `http://127.0.0.1:${port}/oauth/google/callback`;
+      const authParams = new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        response_type: 'code',
+        scope: 'https://www.googleapis.com/auth/youtube.readonly',
+        code_challenge: codeChallenge,
+        code_challenge_method: 'S256',
+        access_type: 'offline',
+        prompt: 'consent',
+        state,
+      });
+      const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${authParams.toString()}`;
+      shell.openExternal(authUrl).catch((err) => {
+        finish({ success: false, error: err?.message || 'Failed to open system browser' });
+      });
+
+      timeoutHandle = setTimeout(() => {
+        finish({ success: false, error: 'Google sign-in timed out' });
+      }, 5 * 60 * 1000);
+    });
+  });
+}
+
+ipcMain.handle('auth:login', async (_event, { platform }: { platform: 'youtube' | 'soundcloud' | 'spotify' }) => {
+  if (platform === 'youtube') {
+    return await loginYoutubeWithSystemBrowser();
+  }
   return new Promise((resolve) => {
     const authWin = new BrowserWindow({
       width: 560,
       height: 720,
-      title: platform === 'youtube' ? 'Sign in with Google' : 'Sign in to SoundCloud',
+      title: platform === 'spotify' ? 'Sign in to Spotify' : 'Sign in to SoundCloud',
       autoHideMenuBar: true,
       webPreferences: {
         nodeIntegration: false,
         contextIsolation: true,
+        partition: 'persist:otofy-auth',
       },
     });
 
     // Set clean standard Chrome User-Agent matching current Chromium engine to prevent bot flags
-    const rawUA = session.defaultSession.getUserAgent();
+    const rawUA = authWin.webContents.session.getUserAgent();
     const cleanUA = rawUA.replace(/Electron\/\S+\s?/, '').replace(/Otofy\/\S+\s?/, '');
     authWin.webContents.setUserAgent(cleanUA);
 
     const targetUrl =
-      platform === 'youtube'
-        ? 'https://accounts.google.com/ServiceLogin?service=youtube&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F'
+      platform === 'spotify'
+        ? 'https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F'
         : 'https://soundcloud.com/signin';
+
+    let capturedSpotifyBearer: string | undefined;
+    let capturedSpotifyClientToken: string | undefined;
+    let atOpenSpotifySinceMs = 0;
+
+    if (platform === 'spotify') {
+      authWin.webContents.session.webRequest.onBeforeSendHeaders(
+        {
+          urls: [
+            '*://api.spotify.com/*',
+            '*://api-partner.spotify.com/*',
+            '*://spclient.wg.spotify.com/*',
+          ],
+        },
+        (details, callback) => {
+          const authHeader =
+            details.requestHeaders['Authorization'] || details.requestHeaders['authorization'];
+          const clientTokHeader =
+            details.requestHeaders['client-token'] || details.requestHeaders['Client-Token'];
+          if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+            const tok = authHeader.slice(7).trim();
+            if (tok.length > 40) {
+              capturedSpotifyBearer = tok;
+            }
+          }
+          if (typeof clientTokHeader === 'string' && clientTokHeader.trim().length > 20) {
+            capturedSpotifyClientToken = clientTokHeader.trim();
+          }
+          callback({ requestHeaders: details.requestHeaders });
+        }
+      );
+    }
 
     authWin.loadURL(targetUrl);
 
     let loggedIn = false;
+
+    const cleanupSpotifyListener = () => {
+      if (platform === 'spotify') {
+        try {
+          authWin.webContents.session.webRequest.onBeforeSendHeaders(null);
+        } catch {}
+      }
+    };
 
     const checkInterval = setInterval(async () => {
       try {
@@ -1411,58 +1666,73 @@ ipcMain.handle('auth:login', async (_event, { platform }: { platform: 'youtube' 
           return;
         }
 
-        const cookies = await session.defaultSession.cookies.get({});
-        if (platform === 'youtube') {
-          const hasYtCookie = cookies.some(
-            (c) => c.name === 'SAPISID' || c.name === 'SID' || c.name === 'LOGIN_INFO'
+        const cookies = await authWin.webContents.session.cookies.get({});
+        if (platform === 'spotify') {
+          const spDcCookie = cookies.find(
+            (c) => c.name === 'sp_dc' && (c.domain?.includes('spotify.com') ?? false)
           );
           const currentUrl = authWin.webContents.getURL();
+          const isAtOpenSpotify =
+            currentUrl.includes('open.spotify.com') &&
+            !currentUrl.includes('accounts.spotify.com') &&
+            !currentUrl.includes('/login');
 
-          // If Google redirects to account management after login, forward directly to YouTube Music
-          if (currentUrl.includes('myaccount.google.com')) {
-            authWin.loadURL('https://music.youtube.com/');
-            return;
-          }
+          if (spDcCookie?.value && isAtOpenSpotify) {
+            if (!atOpenSpotifySinceMs) {
+              atOpenSpotifySinceMs = Date.now();
+            }
 
-          const isAtMusic =
-            currentUrl.includes('music.youtube.com') &&
-            !currentUrl.includes('ServiceLogin') &&
-            !currentUrl.includes('accounts.google.com');
+            // Wait up to 12s for open.spotify.com to send Bearer + client-token on Pathfinder API
+            if (
+              (!capturedSpotifyBearer || !capturedSpotifyClientToken) &&
+              Date.now() - atOpenSpotifySinceMs < 12_000
+            ) {
+              return;
+            }
 
-          const isAtYoutube =
-            currentUrl.includes('youtube.com') &&
-            !currentUrl.includes('accounts.youtube.com/accounts/SetSID') &&
-            !currentUrl.includes('ServiceLogin') &&
-            !currentUrl.includes('accounts.google.com');
-
-          if (hasYtCookie && (isAtMusic || isAtYoutube)) {
             loggedIn = true;
             clearInterval(checkInterval);
+            cleanupSpotifyListener();
 
-            // Deduplicate cookies prioritizing youtube.com domain values
-            const cookieMap = new Map<string, string>();
-            for (const c of cookies) {
-              if (c.domain?.includes('google.com') && !c.domain?.includes('youtube.com')) {
-                cookieMap.set(c.name, c.value);
-              }
+            const accessToken = capturedSpotifyBearer;
+            const clientToken = capturedSpotifyClientToken;
+
+            let username = 'Spotify User';
+            if (accessToken && clientToken) {
+              try {
+                const profRes = await electronFetch('https://api-partner.spotify.com/pathfinder/v2/query', {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    'client-token': clientToken,
+                    'Content-Type': 'application/json',
+                    'app-platform': 'WebPlayer',
+                  },
+                  body: JSON.stringify({
+                    operationName: 'profileAttributes',
+                    variables: {},
+                    extensions: {
+                      persistedQuery: {
+                        version: 1,
+                        sha256Hash: '08ffb4730af3746e04a8301396f20875dbbce10c75243803091a9274eacc8ac0',
+                      },
+                    },
+                  }),
+                });
+                if (profRes.ok) {
+                  const profData: any = await profRes.json();
+                  const p = profData?.data?.me?.profile;
+                  if (p?.name) username = String(p.name);
+                  else if (p?.username) username = String(p.username);
+                }
+              } catch {}
             }
-            for (const c of cookies) {
-              if (c.domain?.includes('youtube.com')) {
-                cookieMap.set(c.name, c.value);
-              }
-            }
 
-            const ytCookies = Array.from(cookieMap.entries())
-              .map(([name, value]) => `${name}=${value}`)
-              .join('; ');
-
-            authService.setYoutubeAuth(ytCookies, 'Google Account');
-            ytResolver.resetClients();
-            innertubeService.resetInnertubeInstance();
-            mainWindow?.webContents.send('auth:session-updated', { platform: 'youtube', connected: true });
+            authService.setSpotifyAuth(spDcCookie.value, accessToken, username, clientToken);
+            mainWindow?.webContents.send('auth:session-updated', { platform: 'spotify', connected: true });
 
             authWin.close();
-            resolve({ success: true, username: 'Google Account' });
+            resolve({ success: true, username });
           }
         } else {
           const oauthCookie = cookies.find((c) => c.name === 'oauth_token');
@@ -1506,6 +1776,7 @@ ipcMain.handle('auth:login', async (_event, { platform }: { platform: 'youtube' 
 
     authWin.on('closed', () => {
       clearInterval(checkInterval);
+      cleanupSpotifyListener();
       if (!loggedIn) {
         resolve({ success: false, error: 'Authorization window closed by user.' });
       }
@@ -1513,7 +1784,7 @@ ipcMain.handle('auth:login', async (_event, { platform }: { platform: 'youtube' 
   });
 });
 
-ipcMain.handle('auth:logout', async (_event, { platform }: { platform: 'youtube' | 'soundcloud' }) => {
+ipcMain.handle('auth:logout', async (_event, { platform }: { platform: 'youtube' | 'soundcloud' | 'spotify' }) => {
   authService.clearAuth(platform);
   if (platform === 'youtube') {
     ytResolver.resetClients();
@@ -1527,7 +1798,7 @@ ipcMain.handle('auth:get-status', async () => {
   return authService.getAccountStatus();
 });
 
-ipcMain.handle('auth:sync-library', async (event, { platform }: { platform: 'youtube' | 'soundcloud' }) => {
+ipcMain.handle('auth:sync-library', async (event, { platform }: { platform: 'youtube' | 'soundcloud' | 'spotify' }) => {
   return await cloudSyncService.sync(platform, event.sender);
 });
 
@@ -2124,11 +2395,35 @@ app.whenReady().then(() => {
     console.warn('[main] Failed to set system proxy mode:', err);
   });
 
+  // Clean up any legacy Google/YouTube/googlevideo cookies leaked into defaultSession by older versions
+  // (auth login windows now use isolated partition 'persist:otofy-auth', and player requests must stay anonymous)
+  session.defaultSession.cookies
+    .get({})
+    .then((cookies) => {
+      for (const c of cookies) {
+        const d = (c.domain || '').toLowerCase();
+        if (d.includes('youtube.com') || d.includes('googlevideo.com') || d.includes('google.com')) {
+          const scheme = c.secure ? 'https' : 'http';
+          const host = d.startsWith('.') ? d.slice(1) : d;
+          session.defaultSession.cookies
+            .remove(`${scheme}://${host}${c.path || '/'}`, c.name)
+            .catch(() => {});
+        }
+      }
+    })
+    .catch(() => {});
+
   // Normalize request headers strictly for audio CDNs (strip file:// origin, attach standard desktop browser headers)
   session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
     const requestHeaders = { ...details.requestHeaders };
     if (details.url.includes('googlevideo.com')) {
       delete requestHeaders['Origin'];
+      delete requestHeaders['origin'];
+      delete requestHeaders['Cookie'];
+      delete requestHeaders['cookie'];
+      delete requestHeaders['sec-ch-ua'];
+      delete requestHeaders['sec-ch-ua-mobile'];
+      delete requestHeaders['sec-ch-ua-platform'];
       const gvHeaders = ytResolver.getGoogleVideoHeaders(details.url);
       requestHeaders['User-Agent'] = gvHeaders['User-Agent'];
       if (gvHeaders.Referer) {
@@ -2179,7 +2474,7 @@ app.whenReady().then(() => {
     }
   });
 
-  // Self-heal stale IP-bound YouTube CDN URLs if user switches/reconnects VPN mid-session
+  // Self-heal stale IP-bound or PO-Token-bucketed YouTube CDN URLs on 403/410
   let lastGv403FlushAt = 0;
   session.defaultSession.webRequest.onCompleted(
     { urls: ['*://*.googlevideo.com/*'] },
@@ -2192,11 +2487,12 @@ app.whenReady().then(() => {
           `HTTP ${details.statusCode} ${resolverLogger.sanitizeStreamUrlForLog(details.url)}`
         );
         const now = Date.now();
-        if (now - lastGv403FlushAt >= 5000) {
+        // Only rotate/flush on real renderer playback 403s (webContentsId present), not main-process verify probes
+        if (details.webContentsId !== undefined && now - lastGv403FlushAt >= 1500) {
           lastGv403FlushAt = now;
-          ytResolver.invalidateAllStreams();
+          ytResolver.reportPlayback403(details.url);
           console.warn(
-            `[Main] Detected googlevideo HTTP ${details.statusCode} — cleared stale IP-bound stream cache`
+            `[Main] Detected googlevideo HTTP ${details.statusCode} — rotated failing YT session and cleared stream cache`
           );
         }
       }

@@ -17,6 +17,7 @@ import {
   Radio,
   ExternalLink,
   Link2,
+  ListPlus,
 } from 'lucide-react';
 import { Track, Playlist } from '../types';
 import repo from '../db/repository';
@@ -454,6 +455,23 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
       >
         <Play size={15} className="text-[#142347] dark:text-white fill-[#142347] dark:fill-white" />
         <span>{isMulti ? `${t.menu.playSelection} (${activeTracks.length})` : t.menu.playNow}</span>
+      </button>
+
+      {/* Add to Queue */}
+      <button
+        onClick={() => {
+          usePlayerStore.getState().addToQueue(activeTracks);
+          useToastStore.getState().success(
+            t.menu.addedToQueue || 'Added to queue',
+            isMulti ? `${activeTracks.length} tracks` : `${track.title} — ${track.artist}`,
+            2200
+          );
+          onClose();
+        }}
+        className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-black/[0.05] dark:hover:bg-white/10 transition-colors text-left cursor-pointer"
+      >
+        <ListPlus size={15} className="text-[#142347] dark:text-white" />
+        <span>{isMulti ? `${t.menu.addToQueue} (${activeTracks.length})` : t.menu.addToQueue}</span>
       </button>
 
       {/* Start Radio (Single track only) */}

@@ -53,16 +53,16 @@ Otofy combines streaming from **YouTube Music** and **SoundCloud** with a fast l
 - **Synced Lyrics**: Click-to-seek synchronized lyrics (LRCLIB) in both the sidebar and GPU-composited fullscreen mode.
 
 ### Catalog, Discovery & Import
-- **Dual-Source Streaming**: Search YouTube Music and SoundCloud together or filter by source, with `ALL | CLEAN | RAW` search modes and direct URL resolution.
-- **My Wave & 45+ Scenes**: Personalized stream (`Remix` / `Tune`), **Discover Weekly**, **Trending**, and a **Moods & Genres** explorer covering 45+ subgenres and moods.
-- **Playlist Importer**: Import public playlists from Spotify, YouTube Music, or SoundCloud with automated title/artist matching (`±5s` duration tolerance) and a minimizable background progress widget in the sidebar.
-- **Two-Way Cloud Sync**: Optional YouTube Music and SoundCloud account sync with tombstone deletion handling.
+- **Dual-Source Streaming**: Search YouTube Music and SoundCloud together or filter by source, with `ALL | CLEAN | RAW` search modes, right-click track context menus, inline playlist Play/Pause, and direct URL resolution.
+- **My Wave, Weekly Genre Picks & 45+ Scenes**: Personalized stream (`Remix` / `Tune`), **Weekly Picks for You** (curated mixes generated from your favorite genres that quietly refresh every 7 days across all 8 languages), **Discover Weekly**, **Trending**, and a **Moods & Genres** explorer covering 45+ subgenres.
+- **Instant Library & Playlist Import**: Import your **Spotify** playlists & Liked Songs (preserving original `Date Added` timestamps) with silent background stream matching and a compact progress widget in the top bar; connect **YouTube** via official system-browser Google OAuth 2.0 PKCE or **SoundCloud**; or paste any public playlist link.
+- **Optional Otofy Cloud & Listen Together**: Sync playlists, likes, original dates, and cropped WebP profile avatars across devices, or host real-time **Listen Together** rooms with join approval and synchronized playback.
 
 ### Offline & Local Library
 - **Batch Downloader**: Download albums or full playlists with bundled FFmpeg transcoding, parallel worker limits, and embedded ID3 tags + `500×500` cover art.
 - **Local Audio Files**: Scan and play local `.mp3`, `.flac`, `.opus`, and `.m4a` folders with metadata extraction.
 - **Portable Backups & Sharing**: Export/import your entire library via `.oto` files or share individual playlists using link-free JSON codes.
-- **Power Workflow**: Multi-select (`Ctrl/Cmd + Click`, `Shift + Click`), deterministic Recents sorting, and offline album snapshots.
+- **Power Workflow**: Multi-select (`Ctrl/Cmd + Click`, `Shift + Click`), drag-and-drop queue reordering, Add to Queue from any track menu, deterministic Recents sorting, offline album snapshots, and exportable playback/network diagnostic logs in Settings.
 
 ### Performance & Desktop Integration
 - **High-Refresh-Rate UI**: Native VSync rendering adapted to your monitor refresh rate (`60` – `240+ Hz`), virtualized track tables for `1000+` track playlists, and a dedicated local artwork cache (`otofy-art://`).

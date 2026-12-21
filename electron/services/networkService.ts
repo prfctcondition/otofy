@@ -67,6 +67,8 @@ export const electronFetch: typeof fetch = async (input: RequestInfo | URL, init
       method: method || 'GET',
       headers: cleanHeaders,
       body,
+      // Never leak session.defaultSession browser cookies into anonymous API / YouTube resolver requests
+      credentials: init?.credentials ?? 'omit',
     }) as unknown as Promise<Response>;
   }
 

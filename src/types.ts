@@ -415,7 +415,7 @@ export interface UpdateDownloadProgress {
 }
 
 export interface CloudSyncProgress {
-  platform: 'youtube' | 'soundcloud';
+  platform: 'youtube' | 'soundcloud' | 'spotify';
   current: number;
   total: number;
   message: string;
@@ -424,6 +424,7 @@ export interface CloudSyncProgress {
 export interface AccountStatus {
   youtube: { connected: boolean; username?: string };
   soundcloud: { connected: boolean; username?: string };
+  spotify?: { connected: boolean; username?: string };
 }
 
 // Electron API bridge type
@@ -512,11 +513,11 @@ declare global {
           currentTrackTitle: string;
         }) => void
       ) => () => void;
-      loginAccount?: (platform: 'youtube' | 'soundcloud') => Promise<{ success: boolean; username?: string; error?: string }>;
-      logoutAccount?: (platform: 'youtube' | 'soundcloud') => Promise<{ success: boolean }>;
+      loginAccount?: (platform: 'youtube' | 'soundcloud' | 'spotify') => Promise<{ success: boolean; username?: string; error?: string }>;
+      logoutAccount?: (platform: 'youtube' | 'soundcloud' | 'spotify') => Promise<{ success: boolean }>;
       getAccountStatus?: () => Promise<AccountStatus>;
-      syncAccountLibrary?: (platform: 'youtube' | 'soundcloud') => Promise<{ success: boolean; playlists: any[]; error?: string }>;
-      syncCloudLibrary?: (platform: 'youtube' | 'soundcloud') => Promise<{ success: boolean; playlists: any[]; error?: string }>;
+      syncAccountLibrary?: (platform: 'youtube' | 'soundcloud' | 'spotify') => Promise<{ success: boolean; playlists: any[]; error?: string }>;
+      syncCloudLibrary?: (platform: 'youtube' | 'soundcloud' | 'spotify') => Promise<{ success: boolean; playlists: any[]; error?: string }>;
       cloudAddTrackToPlaylist?: (payload: {
         platform: 'youtube' | 'soundcloud';
         playlistId: string;
@@ -529,7 +530,7 @@ declare global {
         sourceId?: string;
       }) => Promise<{ success: boolean; error?: string }>;
       onCloudSyncProgress?: (callback: (data: CloudSyncProgress) => void) => () => void;
-      onAuthSessionUpdated?: (callback: (data: { platform: 'youtube' | 'soundcloud'; connected: boolean }) => void) => () => void;
+      onAuthSessionUpdated?: (callback: (data: { platform: 'youtube' | 'soundcloud' | 'spotify'; connected: boolean }) => void) => () => void;
       getAppVersion?: () => Promise<string>;
       getComputerName?: () => Promise<string>;
       flashFrame?: (flash: boolean) => void;

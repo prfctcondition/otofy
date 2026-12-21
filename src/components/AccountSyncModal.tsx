@@ -15,6 +15,9 @@ import {
   Pencil,
   Check,
 } from 'lucide-react';
+import { SpotifyLogo, YouTubeMusicLogo, SoundCloudLogo } from './PlatformLogos';
+import { startSpotifyBackgroundMatching } from '../services/spotifyBackgroundMatcher';
+import { useTranslation } from '../i18n';
 import { useLibraryStore } from '../store/libraryStore';
 import { useCloudAccountStore } from '../store/cloudAccountStore';
 import { CloudAuthForm } from './CloudAuthForm';
@@ -28,6 +31,8 @@ interface AccountSyncModalProps {
 }
 
 export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onClose }) => {
+  const { language } = useTranslation();
+  const isRu = language === 'ru';
   const [activeTab, setActiveTab] = useState<'otofy' | 'external'>('otofy');
 
   // Otofy Cloud Auth state
@@ -51,13 +56,15 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
   const [draftName, setDraftName] = useState('');
   const [nameError, setNameError] = useState<string | null>(null);
 
-  // External services (YouTube Music / SoundCloud) state
+  // External services (Spotify / YouTube Music / SoundCloud) state
+  const [spConnected, setSpConnected] = useState(false);
+  const [spUser, setSpUser] = useState<string | null>(null);
   const [ytConnected, setYtConnected] = useState(false);
   const [ytUser, setYtUser] = useState<string | null>(null);
   const [scConnected, setScConnected] = useState(false);
   const [scUser, setScUser] = useState<string | null>(null);
 
-  const [isAuthorizing, setIsAuthorizing] = useState<'yt' | 'sc' | null>(null);
+  const [isAuthorizing, setIsAuthorizing] = useState<'sp' | 'yt' | 'sc' | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncPercent, setSyncPercent] = useState<number | null>(null);
   const [statusMessage, setStatusMessage] = useState('');
@@ -92,6 +99,14 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
             setScConnected(false);
             setScUser(null);
           }
+
+          if (status.spotify?.connected) {
+            setSpConnected(true);
+            setSpUser(status.spotify.username || 'Spotify User');
+          } else {
+            setSpConnected(false);
+            setSpUser(null);
+          }
         })
         .catch(() => {});
     }
@@ -112,6 +127,86 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
+
+  const handleAuthorizeSpotify = async () => {
+    setErrorMessage('');
+    setStatusMessage('');
+    setIsAuthorizing('sp');
+
+    try {
+      if (window.electronAPI?.loginAccount) {
+        const res = await window.electronAPI.loginAccount('spotify');
+        if (res.success) {
+          setSpConnected(true);
+          setSpUser(res.username || 'Spotify User');
+          setStatusMessage(
+            isRu
+              ? 'Spotify подключён. Начинаем первичный импорт плейлистов...'
+              : 'Spotify connected. Starting initial playlist import...'
+          );
+          await handleImportSpotify();
+        } else {
+          setErrorMessage(res.error || 'Spotify authorization canceled.');
+        }
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Failed to authorize Spotify account.');
+    } finally {
+      setIsAuthorizing(null);
+    }
+  };
+
+  const handleImportSpotify = async () => {
+    setIsSyncing(true);
+    setErrorMessage('');
+    setStatusMessage(isRu ? 'Импорт плейлистов и Любимых треков из Spotify...' : 'Importing Spotify playlists & Liked Songs...');
+    setSyncPercent(5);
+
+    try {
+      if (window.electronAPI?.syncCloudLibrary) {
+        const res = await window.electronAPI.syncCloudLibrary('spotify');
+        if (res.success && res.playlists?.length > 0) {
+          for (const pl of res.playlists) {
+            if (pl.id === 'pl-sp-liked') {
+              await repo.mergeTracksIntoLikedSongs(pl.tracks as any);
+              continue;
+            }
+            await repo.createPlaylist({
+              id: pl.id,
+              title: pl.title,
+              creator: pl.creator,
+              artworkUrl: pl.artworkUrl,
+              iconName: pl.iconName || 'music',
+              gradientFrom: pl.gradientFrom || '#1DB954',
+              gradientTo: pl.gradientTo || '#142347',
+              isSynced: false,
+            });
+            await repo.reconcilePlaylistTracks(pl.id, pl.tracks as any);
+          }
+          await loadLibrary();
+          startSpotifyBackgroundMatching();
+          setStatusMessage(
+            isRu
+              ? `Импортировано плейлистов из Spotify: ${res.playlists.length}`
+              : `Imported ${res.playlists.length} playlists from Spotify.`
+          );
+        } else if (res.error) {
+          setErrorMessage(res.error);
+        } else {
+          setStatusMessage(
+            isRu
+              ? 'В аккаунте Spotify не найдено плейлистов для импорта.'
+              : 'No Spotify playlists found to import.'
+          );
+        }
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Failed to import Spotify library.');
+    } finally {
+      setIsSyncing(false);
+      setSyncPercent(null);
+    }
+  };
 
   const handleAuthorizeYT = async () => {
     setErrorMessage('');
@@ -171,7 +266,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
     }
   };
 
-  const handleDisconnect = async (platform: 'youtube' | 'soundcloud') => {
+  const handleDisconnect = async (platform: 'youtube' | 'soundcloud' | 'spotify') => {
     setErrorMessage('');
     setStatusMessage('');
     try {
@@ -181,11 +276,16 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
       if (platform === 'youtube') {
         setYtConnected(false);
         setYtUser(null);
+      } else if (platform === 'spotify') {
+        setSpConnected(false);
+        setSpUser(null);
       } else {
         setScConnected(false);
         setScUser(null);
       }
-      setStatusMessage(`Disconnected from ${platform === 'youtube' ? 'YouTube Music' : 'SoundCloud'}.`);
+      const label =
+        platform === 'youtube' ? 'YouTube Music' : platform === 'spotify' ? 'Spotify' : 'SoundCloud';
+      setStatusMessage(`Disconnected from ${label}.`);
     } catch (err: any) {
       setErrorMessage(err?.message || 'Failed to disconnect account.');
     }
@@ -217,6 +317,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
             await repo.reconcilePlaylistTracks(pl.id, pl.tracks as any);
           }
           await loadLibrary();
+          startSpotifyBackgroundMatching();
           setStatusMessage(`Synced ${res.playlists.length} playlists from YouTube Music.`);
         } else if (res.error) {
           setErrorMessage(res.error);
@@ -258,6 +359,7 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
             await repo.reconcilePlaylistTracks(pl.id, pl.tracks as any);
           }
           await loadLibrary();
+          startSpotifyBackgroundMatching();
           setStatusMessage(`Synced ${res.playlists.length} playlists from SoundCloud.`);
         } else if (res.error) {
           setErrorMessage(res.error);
@@ -337,8 +439,8 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
             }`}
           >
             <Radio size={13} />
-            <span>YouTube &amp; SoundCloud</span>
-            {(ytConnected || scConnected) && (
+            <span>Spotify / YT / SC</span>
+            {(spConnected || ytConnected || scConnected) && (
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
                   activeTab === 'external' ? 'bg-emerald-400 dark:bg-emerald-600' : 'bg-emerald-500'
@@ -609,12 +711,81 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
               </div>
             )}
 
-            {/* YouTube Music Card (Minimal Monochrome Theme) */}
-            <div className="p-4 rounded-2xl bg-white/80 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10 flex flex-col gap-3">
+            {/* Spotify Card (Borderless Tonal + Accent Logo) */}
+            <div className="p-3.5 rounded-2xl bg-black/[0.03] dark:bg-white/[0.04] hover:bg-black/[0.045] dark:hover:bg-white/[0.06] transition-colors flex flex-col gap-3">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-[#142347]/[0.07] dark:bg-white/[0.08] border border-[#142347]/10 dark:border-white/10 text-[#142347] dark:text-white flex items-center justify-center shrink-0">
-                    <Youtube size={19} />
+                  <div className="w-10 h-10 rounded-xl bg-[#142347]/[0.08] dark:bg-white/[0.09] text-[#142347] dark:text-white flex items-center justify-center shrink-0">
+                    <SpotifyLogo size={20} />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-bold text-[#142347] dark:text-white">Spotify</h4>
+                    <p className="text-xs text-[#64748B] dark:text-white/55 truncate">
+                      {spConnected
+                        ? spUser
+                        : isRu
+                          ? 'Мгновенный импорт плейлистов и Любимых треков'
+                          : 'Instant import of playlists & Liked Songs'}
+                    </p>
+                  </div>
+                </div>
+                {spConnected && (
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-[#142347]/[0.08] dark:bg-white/12 text-[#142347] dark:text-white shrink-0">
+                    {isRu ? 'Подключён' : 'Connected'}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {!spConnected ? (
+                  <button
+                    type="button"
+                    onClick={handleAuthorizeSpotify}
+                    disabled={isAuthorizing === 'sp' || isSyncing}
+                    className="w-full py-2.5 px-4 bg-[#142347] dark:bg-white text-white dark:text-black hover:opacity-92 rounded-xl text-xs font-bold transition-opacity flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    <span>
+                      {isAuthorizing === 'sp'
+                        ? isRu
+                          ? 'Вход в Spotify...'
+                          : 'Signing in to Spotify...'
+                        : isRu
+                          ? 'Войти в Spotify и импортировать'
+                          : 'Connect Spotify & Import'}
+                    </span>
+                    {isAuthorizing !== 'sp' && <ExternalLink size={13} />}
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleImportSpotify}
+                      disabled={isSyncing}
+                      className="flex-1 py-2 px-3 bg-[#142347] dark:bg-white text-white dark:text-black hover:opacity-90 rounded-xl text-xs font-bold transition-opacity flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw size={13} className={isSyncing ? 'animate-spin' : ''} />
+                      <span>{isRu ? 'Импортировать плейлисты' : 'Import Playlists'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDisconnect('spotify')}
+                      disabled={isSyncing}
+                      className="p-2 text-[#64748B] dark:text-white/60 hover:text-rose-500 hover:bg-black/5 dark:hover:bg-white/10 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+                      title="Disconnect"
+                    >
+                      <LogOut size={15} />
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* YouTube Music Card (Borderless Tonal + Accent Logo) */}
+            <div className="p-3.5 rounded-2xl bg-black/[0.03] dark:bg-white/[0.04] hover:bg-black/[0.045] dark:hover:bg-white/[0.06] transition-colors flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#142347]/[0.08] dark:bg-white/[0.09] text-[#142347] dark:text-white flex items-center justify-center shrink-0">
+                    <YouTubeMusicLogo size={20} />
                   </div>
                   <div className="min-w-0">
                     <h4 className="text-sm font-bold text-[#142347] dark:text-white">YouTube Music</h4>
@@ -624,13 +795,13 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
                   </div>
                 </div>
                 {ytConnected && (
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-[#142347]/[0.07] dark:bg-white/12 text-[#142347] dark:text-white shrink-0">
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-[#142347]/[0.08] dark:bg-white/12 text-[#142347] dark:text-white shrink-0">
                     Connected
                   </span>
                 )}
               </div>
 
-              <div className="flex items-center gap-2 pt-2 border-t border-black/[0.06] dark:border-white/[0.08]">
+              <div className="flex items-center gap-2">
                 {!ytConnected ? (
                   <button
                     type="button"
@@ -666,12 +837,12 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
               </div>
             </div>
 
-            {/* SoundCloud Card (Minimal Monochrome Theme) */}
-            <div className="p-4 rounded-2xl bg-white/80 dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/10 flex flex-col gap-3">
+            {/* SoundCloud Card (Borderless Tonal + Accent Logo) */}
+            <div className="p-3.5 rounded-2xl bg-black/[0.03] dark:bg-white/[0.04] hover:bg-black/[0.045] dark:hover:bg-white/[0.06] transition-colors flex flex-col gap-3">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-[#142347]/[0.07] dark:bg-white/[0.08] border border-[#142347]/10 dark:border-white/10 text-[#142347] dark:text-white flex items-center justify-center shrink-0">
-                    <Radio size={18} />
+                  <div className="w-10 h-10 rounded-xl bg-[#142347]/[0.08] dark:bg-white/[0.09] text-[#142347] dark:text-white flex items-center justify-center shrink-0">
+                    <SoundCloudLogo size={22} />
                   </div>
                   <div className="min-w-0">
                     <h4 className="text-sm font-bold text-[#142347] dark:text-white">SoundCloud</h4>
@@ -681,13 +852,13 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
                   </div>
                 </div>
                 {scConnected && (
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-[#142347]/[0.07] dark:bg-white/12 text-[#142347] dark:text-white shrink-0">
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-[#142347]/[0.08] dark:bg-white/12 text-[#142347] dark:text-white shrink-0">
                     Connected
                   </span>
                 )}
               </div>
 
-              <div className="flex items-center gap-2 pt-2 border-t border-black/[0.06] dark:border-white/[0.08]">
+              <div className="flex items-center gap-2">
                 {!scConnected ? (
                   <button
                     type="button"
@@ -722,6 +893,13 @@ export const AccountSyncModal: React.FC<AccountSyncModalProps> = ({ isOpen, onCl
                 )}
               </div>
             </div>
+
+            {/* Subtle borderless open-source footer caption */}
+            <p className="text-[10.5px] text-[#64748B]/80 dark:text-white/40 leading-relaxed px-1 pt-0.5">
+              {isRu
+                ? 'Вход открывается во внутреннем окне: крупные сервисы ограничивают OAuth или требуют платных корпоративных квот, а Otofy — бесплатный open-source. Сессия хранится строго локально на вашем ПК.'
+                : 'Sign-in opens in an in-app window: major services restrict OAuth or require paid enterprise quotas, while Otofy is free and open-source. Sessions stay strictly local on your PC.'}
+            </p>
           </div>
         )}
       </div>

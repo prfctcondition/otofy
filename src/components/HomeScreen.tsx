@@ -1,8 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { CoverImage } from './CoverImage';
 import { GenreSceneCard } from './GenreSceneCard';
 import {
   Play,
+  Pause,
   Heart,
   Sparkles,
   Music,
@@ -11,8 +12,10 @@ import {
   History,
   Loader2,
   Shuffle,
+  ChevronLeft,
   ChevronRight,
   ArrowRight,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   QUICK_ACCESS_ITEMS,
@@ -36,6 +39,13 @@ import { useLibraryStore } from '../store/libraryStore';
 import { useToastStore } from '../store/toastStore';
 import { apiGetGenreTracks } from '../services/musicApiService';
 import { generateWaveTracks, invalidateWaveCache, getCachedWave, WAVE_PLAYLIST_ID } from '../services/waveService';
+import {
+  loadWeeklyGenreMixes,
+  isMixExpired,
+  generateWeeklyGenreMix,
+  refreshMixTitlesForLanguage,
+  type WeeklyGenreMix,
+} from '../services/weeklyGenreMixService';
 
 const SYSTEM_QUICK_ACCESS_IDS = new Set(['qa-liked', 'qa-discover', 'qa-history']);
 const TRENDING_SUBGENRE_IDS = ['hyperpop', 'hardstyle', 'hardtekk', 'breakcore'] as const;
@@ -60,10 +70,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   const favoriteArtists = useSettingsStore((s) => s.favoriteArtists) || [];
   const favoriteArtistAvatars = useSettingsStore((s) => s.favoriteArtistAvatars);
+  const favoriteGenres = useSettingsStore((s) => s.favoriteGenres) || [];
   const setIsOnboardingModalOpen = useSettingsStore((s) => s.setIsOnboardingModalOpen);
+  const setIsGenrePickerModalOpen = useSettingsStore((s) => s.setIsGenrePickerModalOpen);
   const setIsWaveGeneratingModalOpen = useSettingsStore((s) => s.setIsWaveGeneratingModalOpen);
 
   const playTrack = usePlayerStore((s) => s.playTrack);
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
+  const currentTrack = usePlayerStore((s) => s.activeTrack);
+  const isPlaying = usePlayerStore((s) => s.isPlaying);
   const setCustomPlaylistView = useLibraryStore((s) => s.setCustomPlaylistView);
   const likedCount = useLibraryStore(
     (s) => s.playlists.find((p) => p.id === 'pl-liked')?.songCount ?? 0
@@ -74,6 +89,109 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   const [isWaveLoading, setIsWaveLoading] = useState<boolean>(false);
   const [loadingSceneId, setLoadingSceneId] = useState<string | null>(null);
+  const [weeklyMixes, setWeeklyMixes] = useState<Record<string, WeeklyGenreMix>>(() =>
+    refreshMixTitlesForLanguage(loadWeeklyGenreMixes(), language)
+  );
+  const [loadingWeeklyIds, setLoadingWeeklyIds] = useState<Record<string, boolean>>({});
+  const weeklyCarouselRef = useRef<HTMLDivElement | null>(null);
+
+  const scrollWeeklyCarousel = (direction: 'left' | 'right') => {
+    const el = weeklyCarouselRef.current;
+    if (!el) return;
+    const step = el.clientWidth + 14;
+    el.scrollBy({ left: direction === 'left' ? -step : step, behavior: 'smooth' });
+  };
+
+  // Re-localize weekly mix titles when language changes
+  useEffect(() => {
+    setWeeklyMixes((prev) => refreshMixTitlesForLanguage(prev, language));
+  }, [language]);
+
+  // Silent 7-day PC-date check & staggered background generation for any number of favoriteGenres
+  useEffect(() => {
+    if (favoriteGenres.length === 0) return;
+    let cancelled = false;
+    const stored = loadWeeklyGenreMixes();
+
+    const missing = favoriteGenres.filter((id) => !stored[id]);
+    const expired = favoriteGenres.filter((id) => stored[id] && isMixExpired(stored[id]));
+
+    if (missing.length > 0) {
+      setLoadingWeeklyIds((prev) => {
+        const next = { ...prev };
+        for (const id of missing) next[id] = true;
+        return next;
+      });
+    }
+
+    const runQueue = async () => {
+      // Generate missing mixes first in gentle batches of 3 so we never spam YouTube
+      for (let i = 0; i < missing.length; i += 3) {
+        if (cancelled) return;
+        const batch = missing.slice(i, i + 3);
+        await Promise.all(
+          batch.map(async (genreId) => {
+            const mix = await generateWeeklyGenreMix(genreId, language);
+            if (cancelled) return;
+            if (mix) setWeeklyMixes((prev) => ({ ...prev, [genreId]: mix }));
+            setLoadingWeeklyIds((prev) => ({ ...prev, [genreId]: false }));
+          })
+        );
+      }
+
+      // Silently refresh 7-day expired mixes in batches of 2 while keeping old cards visible
+      for (let i = 0; i < expired.length; i += 2) {
+        if (cancelled) return;
+        const batch = expired.slice(i, i + 2);
+        await Promise.all(
+          batch.map(async (genreId) => {
+            const mix = await generateWeeklyGenreMix(genreId, language);
+            if (cancelled || !mix) return;
+            setWeeklyMixes((prev) => ({ ...prev, [genreId]: mix }));
+          })
+        );
+      }
+    };
+
+    void runQueue();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [favoriteGenres, language]);
+
+  const handleOpenWeeklyMix = (mix: WeeklyGenreMix) => {
+    setCustomPlaylistView(mix.title, mix.tracks, {
+      id: `weekly-genre-${mix.genreId}`,
+      type: 'Playlist',
+      creator: 'Otofy Weekly',
+      artworkUrl: mix.coverArtworks[0],
+      description: `${mix.genreLabel} · ${mix.subtitle}`,
+      iconName: 'sparkles',
+      gradientFrom: '#1E293B',
+      gradientTo: '#142347',
+    });
+  };
+
+  const isMixActive = (mix: WeeklyGenreMix): boolean => {
+    if (!currentTrack || mix.tracks.length === 0) return false;
+    return mix.tracks.some(
+      (tr) =>
+        tr.id === currentTrack.id ||
+        (Boolean(tr.sourceId) && Boolean(currentTrack.sourceId) && tr.sourceId === currentTrack.sourceId)
+    );
+  };
+
+  const handlePlayWeeklyMix = (mix: WeeklyGenreMix, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isMixActive(mix)) {
+      togglePlay();
+      return;
+    }
+    if (mix.tracks.length > 0) {
+      void playTrack(mix.tracks[0], mix.tracks, 'playlist');
+    }
+  };
 
   const quickAccessItems = useMemo(
     () => QUICK_ACCESS_ITEMS.filter((item) => SYSTEM_QUICK_ACCESS_IDS.has(item.id)),
@@ -465,6 +583,214 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               );
             })}
           </div>
+        </section>
+
+        {/* 2.5 WEEKLY GENRE PICKS (Generated from favoriteGenres, silently refreshed every 7 days) */}
+        <section id="home-weekly-genre-picks-section" className="relative z-10">
+          <div className="flex items-center justify-between mb-2.5">
+            <div className="flex items-center gap-2">
+              <h2 className="text-base @[760px]:text-lg font-bold tracking-tight text-[#142347] dark:text-white">
+                {language === 'ru' ? 'Подборки недели' : 'Weekly Picks for You'}
+              </h2>
+              {favoriteGenres.length > 0 && (
+                <span className="text-[11px] font-semibold text-[#64748B] dark:text-white/45 hidden @[560px]:inline">
+                  {language === 'ru' ? '· Обновляются раз в 7 дней' : '· Refreshed every 7 days'}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              {favoriteGenres.length > 4 && (
+                <div className="flex items-center gap-1 mr-1">
+                  <button
+                    type="button"
+                    onClick={() => scrollWeeklyCarousel('left')}
+                    className="w-7 h-7 rounded-full bg-white/90 dark:bg-white/[0.08] hover:bg-white dark:hover:bg-white/[0.15] border border-slate-200/80 dark:border-white/10 text-[#142347] dark:text-white flex items-center justify-center transition-colors cursor-pointer"
+                    aria-label="Scroll left"
+                  >
+                    <ChevronLeft size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => scrollWeeklyCarousel('right')}
+                    className="w-7 h-7 rounded-full bg-white/90 dark:bg-white/[0.08] hover:bg-white dark:hover:bg-white/[0.15] border border-slate-200/80 dark:border-white/10 text-[#142347] dark:text-white flex items-center justify-center transition-colors cursor-pointer"
+                    aria-label="Scroll right"
+                  >
+                    <ChevronRight size={14} />
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsGenrePickerModalOpen(true)}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-[#64748B] dark:text-white/75 hover:text-[#142347] dark:hover:text-white px-2.5 py-1 rounded-full hover:bg-white/80 dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+              >
+                <SlidersHorizontal size={12} />
+                <span>{language === 'ru' ? 'Настроить жанры' : 'Edit Genres'}</span>
+              </button>
+            </div>
+          </div>
+
+          {favoriteGenres.length === 0 ? (
+            <button
+              type="button"
+              onClick={() => setIsGenrePickerModalOpen(true)}
+              className="w-full p-4 rounded-2xl bg-white/95 hover:bg-white dark:bg-[#0D0D0F] dark:hover:bg-[#151518] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/15 flex items-center justify-between gap-4 text-left transition-colors cursor-pointer shadow-[0_2px_10px_rgba(15,23,42,0.03)]"
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-11 h-11 rounded-xl bg-[#142347]/[0.07] dark:bg-white/[0.08] text-[#142347] dark:text-white flex items-center justify-center shrink-0">
+                  <Sparkles size={19} />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-[#142347] dark:text-white truncate">
+                    {language === 'ru'
+                      ? 'Выберите любимые жанры для еженедельных подборок'
+                      : 'Pick your favorite genres for weekly mixes'}
+                  </div>
+                  <div className="text-xs text-[#64748B] dark:text-white/55 truncate mt-0.5">
+                    {language === 'ru'
+                      ? 'Otofy будет собирать персональные плейлисты с обложками популярных артистов каждые 7 дней'
+                      : 'Otofy curates fresh genre playlists with top artist artwork every 7 days'}
+                  </div>
+                </div>
+              </div>
+              <span className="px-3.5 py-1.5 rounded-full text-xs font-bold bg-[#142347] dark:bg-white text-white dark:text-black shrink-0">
+                {language === 'ru' ? 'Выбрать' : 'Choose'}
+              </span>
+            </button>
+          ) : (
+            <div
+              ref={weeklyCarouselRef}
+              className={
+                favoriteGenres.length === 1
+                  ? 'grid grid-cols-1 gap-3.5'
+                  : favoriteGenres.length === 2
+                    ? 'grid grid-cols-1 @[480px]:grid-cols-2 gap-3.5'
+                    : favoriteGenres.length === 3
+                      ? 'grid grid-cols-1 @[640px]:grid-cols-3 gap-3.5'
+                      : favoriteGenres.length === 4
+                        ? 'grid grid-cols-1 @[480px]:grid-cols-2 @[960px]:grid-cols-4 gap-3.5'
+                        : 'flex items-stretch gap-3.5 overflow-x-auto scrollbar-none snap-x snap-mandatory pb-1'
+              }
+            >
+              {favoriteGenres.map((genreId) => {
+                const mix = weeklyMixes[genreId];
+                const isLoadingThis = loadingWeeklyIds[genreId] && !mix;
+                const carouselCardClass =
+                  favoriteGenres.length > 4
+                    ? 'w-full @[480px]:w-[calc((100%-14px)/2)] @[760px]:w-[calc((100%-28px)/3)] @[1100px]:w-[calc((100%-42px)/4)] shrink-0 snap-start'
+                    : '';
+
+                if (isLoadingThis || !mix) {
+                  return (
+                    <div
+                      key={genreId}
+                      className={`${carouselCardClass} rounded-2xl bg-white/95 dark:bg-[#0D0D0F] border border-slate-200/90 dark:border-white/[0.08] p-3.5 flex flex-col gap-3 animate-pulse`}
+                    >
+                      <div className="h-40 @[1100px]:h-44 rounded-xl bg-black/[0.06] dark:bg-white/[0.06]" />
+                      <div className="space-y-1.5">
+                        <div className="h-3.5 w-2/3 rounded bg-black/[0.08] dark:bg-white/[0.08]" />
+                        <div className="h-3 w-4/5 rounded bg-black/[0.05] dark:bg-white/[0.05]" />
+                      </div>
+                    </div>
+                  );
+                }
+
+                const mainCover = mix.coverArtworks[0];
+                const secondaryCovers = mix.coverArtworks.slice(1, 3);
+                const GenreIcon = getGenreIcon(genreId);
+
+                return (
+                  <div
+                    key={genreId}
+                    onClick={() => handleOpenWeeklyMix(mix)}
+                    className={`${carouselCardClass} group relative rounded-2xl bg-white/95 hover:bg-white dark:bg-[#0D0D0F] dark:hover:bg-[#151518] border border-slate-200/90 hover:border-slate-300 dark:border-white/[0.08] dark:hover:border-white/15 shadow-[0_2px_10px_rgba(15,23,42,0.04)] hover:shadow-md overflow-hidden cursor-pointer transition-all duration-150 flex flex-col`}
+                  >
+                    {/* Visual Artist Artwork Cover Stage (taller high-res preview) */}
+                    <div className="relative h-40 @[1100px]:h-44 w-full overflow-hidden bg-[#142347] dark:bg-[#16161B]">
+                      {mainCover ? (
+                        <CoverImage
+                          src={mainCover}
+                          alt={mix.title}
+                          tier="full"
+                          className="w-full h-full object-cover object-[center_25%] group-hover:scale-105 transition-transform duration-300"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-white/30">
+                          <GenreIcon className="w-12 h-12" />
+                        </div>
+                      )}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-black/10" />
+
+                      {/* Genre pill top-left */}
+                      <span className="absolute top-3 left-3 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-black/55 backdrop-blur-md text-white/95">
+                        <GenreIcon className="w-3 h-3 shrink-0" />
+                        <span>{mix.genreLabel}</span>
+                      </span>
+
+                      {/* Overlapping popular artist mini-artworks bottom-left */}
+                      {secondaryCovers.length > 0 && (
+                        <div className="absolute bottom-3 left-3 flex items-center -space-x-1.5">
+                          {secondaryCovers.map((artUrl, idx) => (
+                            <div
+                              key={idx}
+                              className="w-8 h-8 rounded-lg overflow-hidden ring-2 ring-black/60 shadow-sm bg-black/40"
+                            >
+                              <CoverImage
+                                src={artUrl}
+                                alt=""
+                                tier="thumb"
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Hover Play / Pause button bottom-right */}
+                      {(() => {
+                        const mixActive = isMixActive(mix);
+                        const mixPlaying = mixActive && isPlaying;
+                        return (
+                          <button
+                            type="button"
+                            onClick={(e) => handlePlayWeeklyMix(mix, e)}
+                            title={mixPlaying ? 'Pause' : t.moods.playItem.replace('{title}', mix.title)}
+                            className={`absolute bottom-3 right-3 w-10 h-10 rounded-full bg-white text-[#142347] dark:text-black flex items-center justify-center shadow-lg hover:scale-105 active:scale-95 transition-all duration-150 cursor-pointer ${
+                              mixActive
+                                ? 'opacity-100 translate-y-0'
+                                : 'opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0'
+                            }`}
+                          >
+                            {mixPlaying ? (
+                              <Pause size={16} className="fill-current" />
+                            ) : (
+                              <Play size={16} className="fill-current translate-x-0.5" />
+                            )}
+                          </button>
+                        );
+                      })()}
+                    </div>
+
+                    {/* Editorial Title & Top Artists */}
+                    <div className="p-4 flex-1 flex flex-col justify-between gap-1">
+                      <h3
+                        className="text-sm font-extrabold text-[#142347] dark:text-white tracking-tight truncate leading-snug"
+                        title={mix.title}
+                      >
+                        {mix.title}
+                      </h3>
+                      <p
+                        className="text-xs text-[#64748B] dark:text-white/55 truncate"
+                        title={mix.subtitle}
+                      >
+                        {mix.subtitle}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </section>
 
         {/* 3. TRENDING SCENES (4 rich cards) */}

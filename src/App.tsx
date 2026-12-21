@@ -13,6 +13,7 @@ import { HomeScreen } from './components/HomeScreen';
 import { GenreCatalogScreen } from './components/GenreCatalogScreen';
 import { MoodsAndGenresView } from './components/MoodsAndGenresView';
 import { OnboardingModal } from './components/OnboardingModal';
+import { FavoriteGenresModal } from './components/FavoriteGenresModal';
 import { WaveGeneratingModal } from './components/WaveGeneratingModal';
 import { SuggestedTracksSection } from './components/SuggestedTracksSection';
 import { SettingsScreen } from './components/SettingsScreen';
@@ -237,6 +238,8 @@ export default function App() {
   const onboardingCompleted = useSettingsStore((s) => s.onboardingCompleted);
   const isOnboardingModalOpen = useSettingsStore((s) => s.isOnboardingModalOpen);
   const setIsOnboardingModalOpen = useSettingsStore((s) => s.setIsOnboardingModalOpen);
+  const isGenrePickerModalOpen = useSettingsStore((s) => s.isGenrePickerModalOpen);
+  const setIsGenrePickerModalOpen = useSettingsStore((s) => s.setIsGenrePickerModalOpen);
   const isWaveGeneratingModalOpen = useSettingsStore((s) => s.isWaveGeneratingModalOpen);
   const setIsWaveGeneratingModalOpen = useSettingsStore((s) => s.setIsWaveGeneratingModalOpen);
   const isCloudSignedIn = useCloudAccountStore((s) => Boolean(s.user));
@@ -257,6 +260,11 @@ export default function App() {
   useEffect(() => {
     void useCloudAccountStore.getState().initCloudSession();
     const unsubConnect = useConnectStore.getState().initConnect();
+    const bgMatchTimer = window.setTimeout(() => {
+      import('./services/spotifyBackgroundMatcher')
+        .then((m) => m.startSpotifyBackgroundMatching())
+        .catch(() => {});
+    }, 6000);
 
     const handleDeepLinkUrl = (rawUrl: string) => {
       if (!rawUrl || !rawUrl.startsWith('otofy://')) return;
@@ -701,7 +709,12 @@ export default function App() {
 
   const isCurrentPlaylistActive = useMemo(() => {
     if (!activeTrack || sortedTracks.length === 0) return false;
-    return activeQueuePlaylistId === currentPlaylist.id;
+    if (activeQueuePlaylistId && activeQueuePlaylistId === currentPlaylist.id) return true;
+    return sortedTracks.some(
+      (tr) =>
+        tr.id === activeTrack.id ||
+        (Boolean(tr.sourceId) && Boolean(activeTrack.sourceId) && tr.sourceId === activeTrack.sourceId)
+    );
   }, [activeTrack, sortedTracks, activeQueuePlaylistId, currentPlaylist.id]);
 
   const recordCurrentEntityPlayed = () => {
@@ -1878,6 +1891,12 @@ export default function App() {
         <OnboardingModal
           isOpen={!onboardingCompleted || isOnboardingModalOpen}
           onClose={() => setIsOnboardingModalOpen(false)}
+        />
+      )}
+      {isGenrePickerModalOpen && (
+        <FavoriteGenresModal
+          isOpen={isGenrePickerModalOpen}
+          onClose={() => setIsGenrePickerModalOpen(false)}
         />
       )}
       {isWaveGeneratingModalOpen && (

@@ -128,6 +128,8 @@ export const en: TranslationSchema = {
   menu: {
     playNow: 'Play now',
     playSelection: 'Play selection',
+    addToQueue: 'Add to queue',
+    addedToQueue: 'Added to queue',
     startRadio: 'Start Radio',
     saveToLiked: 'Save to Liked Songs',
     removeFromLiked: 'Remove from Liked Songs',

@@ -164,6 +164,9 @@ export function toCanonicalCloudTrack(track: Track): CanonicalCloudTrack | null 
     track.source === 'SC' ? 'SC' : track.source === 'YT' ? 'YT' : null;
   if (!src) return null; // Local files are not synced to cloud catalog
 
+  // Unmatched lazy Spotify tracks (`sp-...` without resolved YT/SC sourceId) wait for background match
+  if (!track.sourceId && track.id?.startsWith('sp-')) return null;
+
   let sourceId = (track.sourceId || track.id || '').trim();
   if (src === 'YT') {
     const m = sourceId.match(/([a-zA-Z0-9_-]{11})$/);
@@ -342,36 +345,44 @@ export async function enqueueSyncOp(op: CloudSyncOp): Promise<void> {
 }
 
 export async function flushSyncOutbox(accessToken: string, userId?: string | null): Promise<number | null> {
-  const items = await db.syncOutbox.orderBy('id').limit(200).toArray();
-  if (items.length === 0) return null;
+  let latestRev: number | null = null;
+  const MAX_BATCHES = 100; // Up to 20,000 queued ops drained cleanly per sync
 
-  const ops = items.map((i) => i.op);
-  const res = await fetch(`${OTOFY_CLOUD_URL}/v1/sync/push`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-      'X-Device-Id': getOrCreateDeviceId(),
-    },
-    body: JSON.stringify({ ops, deviceId: getOrCreateDeviceId() }),
-  });
+  for (let batchIdx = 0; batchIdx < MAX_BATCHES; batchIdx++) {
+    const items = await db.syncOutbox.orderBy('id').limit(200).toArray();
+    if (items.length === 0) break;
 
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err?.error || err?.message || `Sync push failed (${res.status})`);
+    const ops = items.map((i) => i.op);
+    const res = await fetch(`${OTOFY_CLOUD_URL}/v1/sync/push`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        'X-Device-Id': getOrCreateDeviceId(),
+      },
+      body: JSON.stringify({ ops, deviceId: getOrCreateDeviceId() }),
+    });
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err?.error || err?.message || `Sync push failed (${res.status})`);
+    }
+
+    const data = await res.json();
+    const idsToDelete = items.map((i) => i.id).filter((id): id is number => typeof id === 'number');
+    if (idsToDelete.length > 0) {
+      await db.syncOutbox.bulkDelete(idsToDelete);
+    }
+
+    const newRev = typeof data?.rev === 'number' ? data.rev : 0;
+    if (newRev > getStoredSyncRev(userId)) {
+      setStoredSyncRev(newRev, userId);
+    }
+    latestRev = newRev;
+    if (items.length < 200) break;
   }
 
-  const data = await res.json();
-  const idsToDelete = items.map((i) => i.id).filter((id): id is number => typeof id === 'number');
-  if (idsToDelete.length > 0) {
-    await db.syncOutbox.bulkDelete(idsToDelete);
-  }
-
-  const newRev = typeof data?.rev === 'number' ? data.rev : 0;
-  if (newRev > getStoredSyncRev(userId)) {
-    setStoredSyncRev(newRev, userId);
-  }
-  return newRev;
+  return latestRev;
 }
 
 export async function pushInitialLibrarySnapshot(accessToken: string, userId?: string | null): Promise<number> {

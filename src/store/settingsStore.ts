@@ -54,7 +54,9 @@ export interface SettingsState {
   onboardingCompleted: boolean;
   favoriteArtists: string[];
   favoriteArtistAvatars: Record<string, string>;
+  favoriteGenres: string[];
   isOnboardingModalOpen: boolean;
+  isGenrePickerModalOpen: boolean;
   isWaveGeneratingModalOpen: boolean;
 
   // Actions
@@ -79,7 +81,9 @@ export interface SettingsState {
   setOnboardingCompleted: (completed: boolean) => void;
   setFavoriteArtists: (artists: string[], avatars?: Record<string, string>) => void;
   setFavoriteArtistAvatar: (artist: string, avatarUrl: string) => void;
+  setFavoriteGenres: (genres: string[]) => void;
   setIsOnboardingModalOpen: (open: boolean) => void;
+  setIsGenrePickerModalOpen: (open: boolean) => void;
   setIsWaveGeneratingModalOpen: (open: boolean) => void;
   resetOnboarding: () => void;
   initFromSystem: () => Promise<void>;
@@ -109,7 +113,9 @@ export const useSettingsStore = create<SettingsState>()(
       onboardingCompleted: false,
       favoriteArtists: [],
       favoriteArtistAvatars: {},
+      favoriteGenres: [],
       isOnboardingModalOpen: false,
+      isGenrePickerModalOpen: false,
       isWaveGeneratingModalOpen: false,
 
       setOnboardingCompleted: (onboardingCompleted) => set({ onboardingCompleted }),
@@ -127,7 +133,9 @@ export const useSettingsStore = create<SettingsState>()(
             [artist]: avatarUrl,
           },
         })),
+      setFavoriteGenres: (favoriteGenres) => set({ favoriteGenres }),
       setIsOnboardingModalOpen: (isOnboardingModalOpen) => set({ isOnboardingModalOpen }),
+      setIsGenrePickerModalOpen: (isGenrePickerModalOpen) => set({ isGenrePickerModalOpen }),
       setIsWaveGeneratingModalOpen: (isWaveGeneratingModalOpen) => set({ isWaveGeneratingModalOpen }),
       resetOnboarding: () =>
         set({

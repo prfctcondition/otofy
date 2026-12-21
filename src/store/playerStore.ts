@@ -73,6 +73,7 @@ interface PlayerActions {
   clearPlaybackError: () => void;
   toggleActiveTrackLike: (isLiked?: boolean) => void;
   jumpToQueueIndex: (index: number, isBackwardNavigation?: boolean) => Promise<void>;
+  addToQueue: (tracks: Track | Track[]) => void;
   removeFromQueue: (index: number) => void;
   reorderQueue: (fromIndex: number, toIndex: number) => void;
   clearQueue: () => void;
@@ -626,9 +627,48 @@ const resolveStreamUrl = async (
   const rawId = (track.sourceId && !track.sourceId.startsWith('wave-') && !track.sourceId.startsWith('track-') && !track.sourceId.startsWith('local-') && !track.sourceId.startsWith('sp-'))
     ? track.sourceId
     : (track.id && !track.id.startsWith('wave-') && !track.id.startsWith('track-') && !track.id.startsWith('local-') && !track.id.startsWith('sp-') ? track.id : '');
-  const targetId = cleanTrackId(rawId);
+  let targetId = cleanTrackId(rawId);
+  let effectiveSource = track.source;
+
+  // Lazy on-demand matching for instant-imported Spotify tracks (`sp-...` without sourceId yet)
+  if (!targetId && track.id.startsWith('sp-') && window.electronAPI?.importAndMatchSpotify) {
+    try {
+      const matched = await window.electronAPI.importAndMatchSpotify({
+        tracks: [
+          {
+            title: track.title,
+            artist: track.artist,
+            artists: track.artists,
+            durationMs: (track.durationSec || 0) * 1000,
+            durationSec: track.durationSec || 0,
+          },
+        ],
+        playlistTitle: track.album || 'Spotify',
+      });
+      const hit = matched?.tracks?.[0];
+      if (hit?.sourceId) {
+        targetId = cleanTrackId(hit.sourceId) || hit.sourceId;
+        effectiveSource = hit.source || 'YT';
+        track.sourceId = targetId;
+        track.source = effectiveSource;
+        track.sourceLabel = hit.sourceLabel || (effectiveSource === 'SC' ? 'SoundCloud' : 'YouTube Music');
+        if (hit.externalUrl) track.externalUrl = hit.externalUrl;
+        void repo.putTrack({ ...track }).catch(() => {});
+        usePlayerStore.setState((s) => ({
+          activeTrack:
+            s.activeTrack?.id === track.id
+              ? { ...s.activeTrack, sourceId: targetId, source: effectiveSource }
+              : s.activeTrack,
+          queue: s.queue.map((q) =>
+            q.id === track.id ? { ...q, sourceId: targetId, source: effectiveSource } : q
+          ),
+        }));
+      }
+    } catch {}
+  }
+
   if (!targetId && track.id.startsWith('sp-')) {
-    return { url: '', error: 'Track stream is unavailable because no valid source ID exists.' };
+    return { url: '', error: 'Could not find a playable stream for this Spotify track.' };
   }
   let lastError = '';
   let lastErrorCode: string | undefined;
@@ -638,7 +678,7 @@ const resolveStreamUrl = async (
     try {
       const info = await window.electronAPI.resolveStream(
         targetId,
-        track.source,
+        effectiveSource,
         track.title,
         track.artist,
         excludeIds,
@@ -2050,6 +2090,37 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
         st.queue
       );
     }
+  },
+
+  addToQueue: (input: Track | Track[]) => {
+    const list = (Array.isArray(input) ? input : [input]).filter(Boolean);
+    if (list.length === 0) return;
+
+    if (listenTogetherService.isGuestMode()) {
+      useToastStore.getState().info('Listen Together', 'Host controls the queue');
+      return;
+    }
+
+    const st = get();
+    if (!st.activeTrack && st.queue.length === 0) {
+      void st.playTrack(list[0], list, 'playlist');
+      return;
+    }
+
+    const nextQueue = [...st.queue, ...list];
+    const nextIndex = st.queueIndex >= 0 ? st.queueIndex : 0;
+    persistLastQueue(nextQueue, nextIndex);
+    set({ queue: nextQueue, queueIndex: nextIndex });
+
+    if (listenTogetherService.getSnapshot().role === 'host' && st.activeTrack) {
+      listenTogetherService.notifyHostEvent(
+        st.activeTrack,
+        st.isPlaying,
+        st.currentTime,
+        nextQueue
+      );
+    }
+    scheduleSongRequestSnapshotSync(true);
   },
 
   reorderQueue: (fromIndex: number, toIndex: number) => {

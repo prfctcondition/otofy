@@ -1,10 +1,12 @@
 import React, { useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { CoverImage } from './CoverImage';
-import { Play, Plus, Search, Check, User, ExternalLink, Sparkles, ListMusic, Loader2 } from 'lucide-react';
+import { Play, Pause, Plus, Search, Check, User, ExternalLink, Sparkles, ListMusic, Loader2 } from 'lucide-react';
 import { useSearchStore } from '../store/searchStore';
 import { usePlayerStore } from '../store/playerStore';
 import { useLibraryStore } from '../store/libraryStore';
 import { ArtistLinks } from './ArtistLinks';
+import { TrackContextMenu } from './TrackContextMenu';
 import { useTranslation } from '../i18n';
 import type { SearchResult, SearchPlaylistResult, Track } from '../types';
 
@@ -38,19 +40,37 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
   } = useSearchStore();
 
   const playTrack = usePlayerStore((state) => state.playTrack);
+  const togglePlay = usePlayerStore((state) => state.togglePlay);
+  const currentTrack = usePlayerStore((state) => state.activeTrack);
+  const isPlaying = usePlayerStore((state) => state.isPlaying);
+  const [activeSearchPlaylistId, setActiveSearchPlaylistId] = React.useState<string | null>(null);
+  const playlistTracksCacheRef = useRef<Map<string, Track[]>>(new Map());
   const addTrackToPlaylist = useLibraryStore((state) => state.addTrackToPlaylist);
+  const playlists = useLibraryStore((state) => state.playlists);
+  const toggleLike = useLibraryStore((state) => state.toggleLike);
+  const createPlaylist = useLibraryStore((state) => state.createPlaylist);
   const selectedPlaylistId = useLibraryStore((state) => state.selectedPlaylistId);
   const [addedIds, setAddedIds] = React.useState<Record<string, boolean>>({});
   const [loadingPlaylistId, setLoadingPlaylistId] = React.useState<string | null>(null);
+  const [contextMenu, setContextMenu] = React.useState<{ track: Track; x: number; y: number } | null>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (contextMenu) {
+          setContextMenu(null);
+          return;
+        }
+        onClose();
+      }
     };
 
     const handleClickOutside = (e: MouseEvent) => {
-      if (overlayRef.current && !overlayRef.current.contains(e.target as Node)) {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('#track-context-menu')) return;
+      if (overlayRef.current && !overlayRef.current.contains(target as Node)) {
+        setContextMenu(null);
         onClose();
       }
     };
@@ -64,7 +84,7 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
       document.removeEventListener('keydown', handleEscape);
       document.removeEventListener('mousedown', handleClickOutside);
     };
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, contextMenu]);
 
   if (!isOpen) return null;
 
@@ -148,11 +168,30 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
     }
   };
 
-  const handlePlaylistClick = async (playlist: SearchPlaylistResult) => {
+  const isSearchPlaylistActive = (playlistId: string): boolean => {
+    if (!currentTrack) return false;
+    const cached = playlistTracksCacheRef.current.get(playlistId);
+    if (cached && cached.length > 0) {
+      return cached.some(
+        (tr) =>
+          tr.id === currentTrack.id ||
+          (Boolean(tr.sourceId) && Boolean(currentTrack.sourceId) && tr.sourceId === currentTrack.sourceId)
+      );
+    }
+    return activeSearchPlaylistId === playlistId;
+  };
+
+  const handlePlaylistClick = async (playlist: SearchPlaylistResult, autoPlay = false) => {
+    // If user clicked Play/Pause on a playlist that is already active, just toggle play/pause without navigating
+    if (autoPlay && isSearchPlaylistActive(playlist.id)) {
+      togglePlay();
+      return;
+    }
+
     setLoadingPlaylistId(playlist.id);
     try {
-      let tracks: Track[] = [];
-      if (window.electronAPI?.getPlaylistTracks) {
+      let tracks = playlistTracksCacheRef.current.get(playlist.id) || [];
+      if (tracks.length === 0 && window.electronAPI?.getPlaylistTracks) {
         const resp = await window.electronAPI.getPlaylistTracks({ id: playlist.id, source: playlist.source });
         if (resp && Array.isArray(resp.tracks)) {
           tracks = resp.tracks.map((t: any, i: number) => ({
@@ -180,7 +219,18 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
             gradientTo: '#142347',
             isLiked: false,
           }));
+          if (tracks.length > 0) {
+            playlistTracksCacheRef.current.set(playlist.id, tracks);
+          }
         }
+      }
+
+      if (autoPlay) {
+        if (tracks.length > 0) {
+          setActiveSearchPlaylistId(playlist.id);
+          void playTrack(tracks[0], tracks, 'playlist');
+        }
+        return;
       }
 
       useLibraryStore.getState().setCustomPlaylistView(playlist.title, tracks, {
@@ -229,11 +279,11 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
         number: i + 1,
         album: r.album || playlist.title,
       }));
-      playTrack(tracks[0], tracks);
+      playTrack(tracks[0], tracks, 'playlist');
       onClose();
       return;
     }
-    await handlePlaylistClick(playlist);
+    await handlePlaylistClick(playlist, true);
   };
 
   const isEmpty =
@@ -456,6 +506,8 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 p-1">
           {playlistResults.map((playlist) => {
             const isLoadingThis = loadingPlaylistId === playlist.id;
+            const isActiveThis = isSearchPlaylistActive(playlist.id);
+            const isPlayingThis = isActiveThis && isPlaying;
             return (
               <div
                 key={`${playlist.source}-${playlist.id}`}
@@ -488,19 +540,29 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
                     </span>
                   </div>
 
-                  {/* Hover Play / Loading Overlay */}
+                  {/* Hover Play / Pause / Loading Overlay */}
                   <div
                     className={`absolute inset-0 bg-black/40 flex items-center justify-center transition-opacity ${
-                      isLoadingThis ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                      isLoadingThis || isActiveThis ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
                     }`}
                   >
-                    <div className="w-10 h-10 rounded-full bg-white text-black flex items-center justify-center shadow-lg transform transition-transform">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (!isLoadingThis) void handlePlaylistClick(playlist, true);
+                      }}
+                      title={isPlayingThis ? 'Pause' : t.menu.playNow}
+                      className="w-10 h-10 rounded-full bg-white text-black flex items-center justify-center shadow-lg transform hover:scale-105 active:scale-95 transition-transform cursor-pointer"
+                    >
                       {isLoadingThis ? (
                         <Loader2 size={18} className="animate-spin text-black" />
+                      ) : isPlayingThis ? (
+                        <Pause size={18} fill="currentColor" />
                       ) : (
                         <Play size={18} fill="currentColor" className="ml-0.5" />
                       )}
-                    </div>
+                    </button>
                   </div>
                 </div>
 
@@ -576,6 +638,15 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
               key={result.id}
               className="group flex items-center justify-between p-2.5 hover:bg-white/65 dark:hover:bg-white/10 active:bg-white/85 dark:active:bg-white/15 rounded-xl transition-all cursor-pointer"
               onClick={() => handlePlay(result)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setContextMenu({
+                  track: resultToTrack(result),
+                  x: e.clientX,
+                  y: e.clientY,
+                });
+              }}
             >
               <div className="flex items-center gap-3 overflow-hidden min-w-0">
                 {/* Artwork with specular highlight */}
@@ -644,6 +715,47 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
           ))}
         </div>
       )}
+      {contextMenu &&
+        createPortal(
+          <TrackContextMenu
+            track={contextMenu.track}
+            x={contextMenu.x}
+            y={contextMenu.y}
+            playlists={playlists}
+            onClose={() => setContextMenu(null)}
+            onPlay={(tr) => {
+              playTrack(tr, [tr]);
+              setContextMenu(null);
+              onClose();
+            }}
+            onAddToPlaylist={(plId, tr) => addTrackToPlaylist(plId, tr)}
+            onCreatePlaylistWithTrack={(tr) => {
+              void (async () => {
+                const created = await createPlaylist({
+                  title: tr.title,
+                  description: `${tr.artist}`,
+                  artworkUrl: tr.artworkUrl,
+                });
+                if (created?.id) {
+                  await addTrackToPlaylist(created.id, tr);
+                }
+              })();
+              setContextMenu(null);
+              onClose();
+            }}
+            onToggleLike={(trackId, tr) => {
+              void toggleLike(trackId, tr);
+            }}
+            onSelectArtist={(art, src, bId) => {
+              if (onOpenArtist) {
+                onOpenArtist(art, src, bId);
+                setContextMenu(null);
+                onClose();
+              }
+            }}
+          />,
+          document.body
+        )}
     </div>
   );
 };

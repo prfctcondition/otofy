@@ -16,7 +16,15 @@ import {
   Sparkles,
   Shuffle,
   Cloud,
+  ExternalLink,
+  Download,
 } from 'lucide-react';
+import { SpotifyLogo, YouTubeMusicLogo, SoundCloudLogo } from './PlatformLogos';
+import { startSpotifyBackgroundMatching } from '../services/spotifyBackgroundMatcher';
+import { SUBGENRE_CATEGORIES, getLocalizedSubgenre } from '../data/subgenresCatalog';
+import { getGenreIcon } from '../data/genreIcons';
+import { useLibraryStore } from '../store/libraryStore';
+import repo from '../db/repository';
 import { useSettingsStore } from '../store/settingsStore';
 import { useThemeStore } from '../store/themeStore';
 import { useToastStore } from '../store/toastStore';
@@ -34,7 +42,21 @@ interface OnboardingArtist {
   gradient: string;
 }
 
-type OnboardingStep = 'welcome' | 'guide' | 'cloud' | 'artists';
+const MAINSTREAM_GENRE_ORDER = [
+  'hiphop-rap',
+  'rock-metal-alt',
+  'electronic-internet',
+  'bass-dubstep',
+  'hard-rave',
+];
+
+const ORDERED_GENRE_CATEGORIES = [...SUBGENRE_CATEGORIES].sort(
+  (a, b) =>
+    (MAINSTREAM_GENRE_ORDER.indexOf(a.id) === -1 ? 99 : MAINSTREAM_GENRE_ORDER.indexOf(a.id)) -
+    (MAINSTREAM_GENRE_ORDER.indexOf(b.id) === -1 ? 99 : MAINSTREAM_GENRE_ORDER.indexOf(b.id))
+);
+
+type OnboardingStep = 'welcome' | 'guide' | 'cloud' | 'import' | 'genres' | 'artists';
 type IntroStage = 'blank' | 'welcome' | 'setup_prompt' | 'done';
 
 const GRADIENT_PALETTE = [
@@ -150,8 +172,117 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   const [selectedArtists, setSelectedArtists] = useState<string[]>(
     settingsStore.favoriteArtists || []
   );
+  const [selectedGenres, setSelectedGenres] = useState<string[]>(
+    settingsStore.favoriteGenres || []
+  );
+  const [onboardingGenreGroup, setOnboardingGenreGroup] = useState<string>('all');
+  const toggleFavoriteGenre = (id: string) => {
+    setSelectedGenres((prev) => {
+      const next = prev.includes(id) ? prev.filter((g) => g !== id) : [...prev, id];
+      settingsStore.setFavoriteGenres(next);
+      return next;
+    });
+  };
   const toastStore = useToastStore();
   const [failedAvatars, setFailedAvatars] = useState<Set<string>>(new Set());
+
+  // First-time setup external platform import state
+  const [importBusyPlatform, setImportBusyPlatform] = useState<'spotify' | 'youtube' | 'soundcloud' | null>(null);
+  const [importProgressText, setImportProgressText] = useState<string>('');
+  const [importProgressPct, setImportProgressPct] = useState<number | null>(null);
+  const [importedPlatforms, setImportedPlatforms] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    if (!isOpen || !window.electronAPI?.onCloudSyncProgress) return;
+    const unsub = window.electronAPI.onCloudSyncProgress((p) => {
+      if (importBusyPlatform && p.platform === importBusyPlatform) {
+        const pct = p.total > 0 ? Math.round((p.current / p.total) * 100) : 0;
+        setImportProgressPct(pct);
+        setImportProgressText(p.message);
+      }
+    });
+    return () => unsub?.();
+  }, [isOpen, importBusyPlatform]);
+
+  const handleOnboardingPlatformImport = async (platform: 'spotify' | 'youtube' | 'soundcloud') => {
+    if (importBusyPlatform) return;
+    if (!window.electronAPI?.loginAccount || !window.electronAPI?.syncCloudLibrary) return;
+
+    setImportBusyPlatform(platform);
+    setImportProgressPct(null);
+    setImportProgressText(
+      language === 'ru'
+        ? 'Ожидание входа во внутреннем окне...'
+        : 'Waiting for sign-in in the browser window...'
+    );
+
+    try {
+      const loginRes = await window.electronAPI.loginAccount(platform);
+      if (!loginRes.success) {
+        toastStore.info(
+          language === 'ru' ? 'Вход отменён' : 'Sign-in canceled',
+          loginRes.error || ''
+        );
+        return;
+      }
+
+      setImportProgressPct(5);
+      setImportProgressText(
+        language === 'ru' ? 'Импортируем ваши плейлисты...' : 'Importing your playlists...'
+      );
+
+      const syncRes = await window.electronAPI.syncCloudLibrary(platform);
+      if (syncRes.success && syncRes.playlists?.length > 0) {
+        let count = 0;
+        for (const pl of syncRes.playlists) {
+          if (pl.id === 'pl-yt-liked' || pl.id === 'pl-sc-likes') continue;
+          if (platform === 'spotify' && pl.id === 'pl-sp-liked') {
+            await repo.mergeTracksIntoLikedSongs(pl.tracks as any);
+            count++;
+            continue;
+          }
+          await repo.createPlaylist({
+            id: pl.id,
+            title: pl.title,
+            creator: pl.creator,
+            artworkUrl: pl.artworkUrl,
+            iconName: pl.iconName || 'music',
+            gradientFrom: pl.gradientFrom || '#334155',
+            gradientTo: pl.gradientTo || '#142347',
+            isSynced: platform !== 'spotify',
+            syncSource: platform !== 'spotify' ? platform : undefined,
+          });
+          await repo.reconcilePlaylistTracks(pl.id, pl.tracks as any);
+          count++;
+        }
+        await useLibraryStore.getState().loadLibrary();
+        if (platform === 'spotify') {
+          startSpotifyBackgroundMatching();
+        }
+        setImportedPlatforms((prev) => ({ ...prev, [platform]: count }));
+        toastStore.success(
+          language === 'ru' ? 'Музыка перенесена!' : 'Library imported!',
+          language === 'ru'
+            ? `Добавлено плейлистов: ${count}`
+            : `Imported ${count} playlists into your library`
+        );
+      } else if (syncRes.error) {
+        toastStore.error('Import failed', syncRes.error);
+      } else {
+        setImportedPlatforms((prev) => ({ ...prev, [platform]: 0 }));
+        toastStore.info(
+          language === 'ru' ? 'Аккаунт подключён' : 'Account connected',
+          language === 'ru' ? 'Плейлистов для импорта не найдено.' : 'No playlists found to import.'
+        );
+      }
+    } catch (err: any) {
+      toastStore.error('Import failed', err?.message || 'Could not import playlists.');
+    } finally {
+      setImportBusyPlatform(null);
+      setImportProgressPct(null);
+      setImportProgressText('');
+    }
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -363,7 +494,29 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     : 'bg-black/[0.04] text-slate-600 hover:bg-black/[0.08] dark:bg-white/10 dark:text-white/70 dark:hover:bg-white/15'
                 }`}
               >
-                3. {language === 'ru' ? 'Облако' : 'Cloud Sync'}
+                3. {language === 'ru' ? 'Облако' : 'Cloud'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCurrentStep('import')}
+                className={`px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${
+                  currentStep === 'import'
+                    ? 'bg-[#142347] text-white dark:bg-white dark:text-black shadow-xs'
+                    : 'bg-black/[0.04] text-slate-600 hover:bg-black/[0.08] dark:bg-white/10 dark:text-white/70 dark:hover:bg-white/15'
+                }`}
+              >
+                4. {language === 'ru' ? 'Импорт' : 'Import'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCurrentStep('genres')}
+                className={`px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${
+                  currentStep === 'genres'
+                    ? 'bg-[#142347] text-white dark:bg-white dark:text-black shadow-xs'
+                    : 'bg-black/[0.04] text-slate-600 hover:bg-black/[0.08] dark:bg-white/10 dark:text-white/70 dark:hover:bg-white/15'
+                }`}
+              >
+                5. {language === 'ru' ? 'Жанры' : 'Genres'}
               </button>
               <button
                 type="button"
@@ -374,7 +527,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     : 'bg-black/[0.04] text-slate-600 hover:bg-black/[0.08] dark:bg-white/10 dark:text-white/70 dark:hover:bg-white/15'
                 }`}
               >
-                4. {t.onboarding?.stepArtists || (language === 'ru' ? 'Артисты' : 'Artists')}
+                6. {t.onboarding?.stepArtists || (language === 'ru' ? 'Артисты' : 'Artists')}
               </button>
             </div>
 
@@ -651,10 +804,280 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                   <CloudAuthForm
                     defaultMode="register"
                     compact
-                    onSuccess={() => setCurrentStep('artists')}
+                    onSuccess={() => setCurrentStep('import')}
                   />
                 )}
               </div>
+            </div>
+          </div>
+        )}
+
+        {currentStep === 'import' && (
+          <div className="flex-1 overflow-y-auto px-6 sm:px-8 py-6 flex flex-col gap-5">
+            <div className="space-y-2 max-w-2xl">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider bg-[#142347]/[0.07] dark:bg-white/10 text-[#142347] dark:text-white">
+                <Download size={13} />
+                <span>{language === 'ru' ? 'Мгновенный перенос' : 'Instant Migration'}</span>
+              </div>
+              <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-[#142347] dark:text-white leading-tight">
+                {language === 'ru'
+                  ? 'Не начинайте с нуля — заберите свою музыку с собой'
+                  : "Don't start from scratch — bring your playlists with you"}
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-white/65 leading-relaxed">
+                {language === 'ru'
+                  ? 'Войдите в Spotify, YouTube Music или SoundCloud прямо сейчас — все плейлисты и треки появятся в Otofy за пару секунд.'
+                  : 'Sign in to Spotify, YouTube Music, or SoundCloud right now — all your playlists and tracks appear in Otofy in seconds.'}
+              </p>
+            </div>
+
+            {importBusyPlatform && (
+              <div className="p-3.5 rounded-2xl bg-black/[0.03] dark:bg-white/[0.05] space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-[#142347] dark:text-white">
+                  <div className="flex items-center gap-2">
+                    <Loader2 size={14} className="animate-spin" />
+                    <span>{importProgressText}</span>
+                  </div>
+                  {importProgressPct !== null && <span className="font-mono">{importProgressPct}%</span>}
+                </div>
+                {importProgressPct !== null && (
+                  <div className="w-full h-1.5 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full bg-[#142347] dark:bg-white rounded-full transition-all duration-300"
+                      style={{ width: `${Math.max(importProgressPct, 5)}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {/* Spotify Card */}
+              <div className="flex flex-col justify-between p-5 rounded-2xl bg-black/[0.03] dark:bg-white/[0.04] hover:bg-black/[0.05] dark:hover:bg-white/[0.06] transition-all">
+                <div>
+                  <div className="flex items-center justify-between mb-3.5">
+                    <div className="w-12 h-12 rounded-2xl bg-[#142347]/[0.08] dark:bg-white/[0.09] text-[#142347] dark:text-white flex items-center justify-center">
+                      <SpotifyLogo size={26} />
+                    </div>
+                    {importedPlatforms.spotify !== undefined && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#142347]/[0.08] dark:bg-white/12 text-[#142347] dark:text-white">
+                        <Check size={11} />
+                        {importedPlatforms.spotify} {language === 'ru' ? 'пл.' : 'pl.'}
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="text-base font-extrabold text-[#142347] dark:text-white mb-1">Spotify</h3>
+                  <p className="text-xs text-slate-600 dark:text-white/60 leading-relaxed mb-4">
+                    {language === 'ru'
+                      ? 'Мгновенный импорт плейлистов и «Любимых треков» с обложками — можно сразу нажимать Play.'
+                      : 'Instant import of playlists and Liked Songs with artwork — ready to play right away.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={importBusyPlatform !== null}
+                  onClick={() => handleOnboardingPlatformImport('spotify')}
+                  className="w-full py-2.5 px-3.5 rounded-xl text-xs font-bold bg-[#142347] dark:bg-white text-white dark:text-black hover:opacity-90 transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <span>
+                    {importBusyPlatform === 'spotify'
+                      ? language === 'ru'
+                        ? 'Подключение...'
+                        : 'Connecting...'
+                      : importedPlatforms.spotify !== undefined
+                        ? language === 'ru'
+                          ? 'Импортировать снова'
+                          : 'Import Again'
+                        : language === 'ru'
+                          ? 'Войти в Spotify'
+                          : 'Connect Spotify'}
+                  </span>
+                  {importBusyPlatform !== 'spotify' && <ExternalLink size={13} />}
+                </button>
+              </div>
+
+              {/* YouTube Music Card */}
+              <div className="flex flex-col justify-between p-5 rounded-2xl bg-black/[0.03] dark:bg-white/[0.04] hover:bg-black/[0.05] dark:hover:bg-white/[0.06] transition-all">
+                <div>
+                  <div className="flex items-center justify-between mb-3.5">
+                    <div className="w-12 h-12 rounded-2xl bg-[#142347]/[0.08] dark:bg-white/[0.09] text-[#142347] dark:text-white flex items-center justify-center">
+                      <YouTubeMusicLogo size={26} />
+                    </div>
+                    {importedPlatforms.youtube !== undefined && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#142347]/[0.08] dark:bg-white/12 text-[#142347] dark:text-white">
+                        <Check size={11} />
+                        {importedPlatforms.youtube} {language === 'ru' ? 'пл.' : 'pl.'}
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="text-base font-extrabold text-[#142347] dark:text-white mb-1">YouTube Music</h3>
+                  <p className="text-xs text-slate-600 dark:text-white/60 leading-relaxed mb-4">
+                    {language === 'ru'
+                      ? 'Синхронизация ваших плейлистов YouTube Music и мгновенный старт библиотеки.'
+                      : 'Syncs your YouTube Music playlists directly into your Otofy library.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={importBusyPlatform !== null}
+                  onClick={() => handleOnboardingPlatformImport('youtube')}
+                  className="w-full py-2.5 px-3.5 rounded-xl text-xs font-bold bg-[#142347] dark:bg-white text-white dark:text-black hover:opacity-90 transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <span>
+                    {importBusyPlatform === 'youtube'
+                      ? language === 'ru'
+                        ? 'Подключение...'
+                        : 'Connecting...'
+                      : importedPlatforms.youtube !== undefined
+                        ? language === 'ru'
+                          ? 'Обновить'
+                          : 'Sync Again'
+                        : language === 'ru'
+                          ? 'Войти в YT Music'
+                          : 'Connect YT Music'}
+                  </span>
+                  {importBusyPlatform !== 'youtube' && <ExternalLink size={13} />}
+                </button>
+              </div>
+
+              {/* SoundCloud Card */}
+              <div className="flex flex-col justify-between p-5 rounded-2xl bg-black/[0.03] dark:bg-white/[0.04] hover:bg-black/[0.05] dark:hover:bg-white/[0.06] transition-all">
+                <div>
+                  <div className="flex items-center justify-between mb-3.5">
+                    <div className="w-12 h-12 rounded-2xl bg-[#142347]/[0.08] dark:bg-white/[0.09] text-[#142347] dark:text-white flex items-center justify-center">
+                      <SoundCloudLogo size={28} />
+                    </div>
+                    {importedPlatforms.soundcloud !== undefined && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#142347]/[0.08] dark:bg-white/12 text-[#142347] dark:text-white">
+                        <Check size={11} />
+                        {importedPlatforms.soundcloud} {language === 'ru' ? 'пл.' : 'pl.'}
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="text-base font-extrabold text-[#142347] dark:text-white mb-1">SoundCloud</h3>
+                  <p className="text-xs text-slate-600 dark:text-white/60 leading-relaxed mb-4">
+                    {language === 'ru'
+                      ? 'Перенесите ваши сеты, андеграунд-плейлисты и лайки из SoundCloud в один клик.'
+                      : 'Bring over your SoundCloud sets, underground playlists, and likes in one click.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={importBusyPlatform !== null}
+                  onClick={() => handleOnboardingPlatformImport('soundcloud')}
+                  className="w-full py-2.5 px-3.5 rounded-xl text-xs font-bold bg-[#142347] dark:bg-white text-white dark:text-black hover:opacity-90 transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <span>
+                    {importBusyPlatform === 'soundcloud'
+                      ? language === 'ru'
+                        ? 'Подключение...'
+                        : 'Connecting...'
+                      : importedPlatforms.soundcloud !== undefined
+                        ? language === 'ru'
+                          ? 'Обновить'
+                          : 'Sync Again'
+                        : language === 'ru'
+                          ? 'Войти в SoundCloud'
+                          : 'Connect SoundCloud'}
+                  </span>
+                  {importBusyPlatform !== 'soundcloud' && <ExternalLink size={13} />}
+                </button>
+              </div>
+            </div>
+
+            <p className="text-[11px] text-[#64748B]/80 dark:text-white/40 leading-relaxed px-1">
+              {language === 'ru'
+                ? 'Вход открывается во внутреннем окне: крупные сервисы ограничивают OAuth или требуют платных квот, а Otofy — бесплатный open-source. Сессия хранится строго локально, а публичные плейлисты всегда можно импортировать просто по ссылке.'
+                : 'Sign-in opens in an in-app window: major platforms restrict OAuth or require paid quotas, while Otofy is free and open-source. Sessions stay strictly local, and public playlists can always be imported by link.'}
+            </p>
+          </div>
+        )}
+
+        {currentStep === 'genres' && (
+          <div className="flex-1 overflow-y-auto px-6 sm:px-8 py-5 flex flex-col gap-4 min-h-0">
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider bg-[#142347]/[0.07] dark:bg-white/10 text-[#142347] dark:text-white">
+                <Compass size={13} />
+                <span>{language === 'ru' ? 'Еженедельные подборки' : 'Weekly Genre Picks'}</span>
+              </div>
+              <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-[#142347] dark:text-white leading-tight">
+                {language === 'ru' ? 'Выберите любимые жанры' : 'Pick your favorite genres'}
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-white/65 max-w-2xl leading-relaxed">
+                {language === 'ru'
+                  ? 'Выберите любые любимые жанры — Otofy соберёт для вас еженедельные подборки на главном экране, которые будут тихо обновляться каждые 7 дней. Поменять их можно в любой момент.'
+                  : 'Choose any genres you love — Otofy will curate fresh weekly mixes on your Home screen that quietly refresh every 7 days. You can change them anytime.'}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setOnboardingGenreGroup('all')}
+                className={`px-3 py-1.5 rounded-full text-xs font-bold shrink-0 transition-all cursor-pointer ${
+                  onboardingGenreGroup === 'all'
+                    ? 'bg-[#142347] text-white dark:bg-white dark:text-black'
+                    : 'bg-black/[0.04] dark:bg-white/[0.06] text-slate-600 dark:text-white/70 hover:bg-black/[0.08] dark:hover:bg-white/[0.12]'
+                }`}
+              >
+                {language === 'ru' ? 'Все' : 'All'}
+              </button>
+              {ORDERED_GENRE_CATEGORIES.map((grp) => (
+                <button
+                  key={grp.id}
+                  type="button"
+                  onClick={() => setOnboardingGenreGroup(grp.id)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-bold shrink-0 transition-all cursor-pointer ${
+                    onboardingGenreGroup === grp.id
+                      ? 'bg-[#142347] text-white dark:bg-white dark:text-black'
+                      : 'bg-black/[0.04] dark:bg-white/[0.06] text-slate-600 dark:text-white/70 hover:bg-black/[0.08] dark:hover:bg-white/[0.12]'
+                  }`}
+                >
+                  {grp.title}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 pb-2">
+              {(onboardingGenreGroup === 'all'
+                ? ORDERED_GENRE_CATEGORIES
+                : ORDERED_GENRE_CATEGORIES.filter((g) => g.id === onboardingGenreGroup)
+              )
+                .flatMap((g) => g.items)
+                .map((sub) => {
+                  const loc = getLocalizedSubgenre(sub, language);
+                  const isSel = selectedGenres.includes(sub.id);
+                  const Icon = getGenreIcon(sub.id);
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => toggleFavoriteGenre(sub.id)}
+                      className={`flex items-center gap-2.5 p-3 rounded-2xl text-left transition-all cursor-pointer ${
+                        isSel
+                          ? 'bg-[#142347] text-white dark:bg-white dark:text-black shadow-sm'
+                          : 'bg-black/[0.03] hover:bg-black/[0.06] dark:bg-white/[0.04] dark:hover:bg-white/[0.08] text-[#142347] dark:text-white'
+                      }`}
+                    >
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          isSel ? 'text-white dark:text-black' : 'text-[#142347]/75 dark:text-white/75'
+                        }`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-bold truncate leading-tight">{loc.name}</div>
+                        <div
+                          className={`text-[10px] truncate mt-0.5 ${
+                            isSel ? 'text-white/70 dark:text-black/60' : 'text-[#64748B] dark:text-white/45'
+                          }`}
+                        >
+                          {loc.category}
+                        </div>
+                      </div>
+                      {isSel && <Check size={13} className="shrink-0" />}
+                    </button>
+                  );
+                })}
             </div>
           </div>
         )}
@@ -886,14 +1309,28 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           ) : (
             <button
               type="button"
-              onClick={() => setCurrentStep(currentStep === 'cloud' ? 'guide' : 'cloud')}
+              onClick={() =>
+                setCurrentStep(
+                  currentStep === 'cloud'
+                    ? 'guide'
+                    : currentStep === 'import'
+                      ? 'cloud'
+                      : currentStep === 'genres'
+                        ? 'import'
+                        : 'genres'
+                )
+              }
               className="flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-slate-900 dark:text-white/70 dark:hover:text-white px-3 py-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
             >
               <ArrowLeft size={14} />
               <span>
                 {currentStep === 'cloud'
                   ? (t.onboarding?.back ? `${t.onboarding.back}: ${t.onboarding?.stepGuide || 'Features'}` : (language === 'ru' ? 'Назад: Возможности' : 'Back: Features'))
-                  : (language === 'ru' ? 'Назад: Облако' : 'Back: Cloud Sync')}
+                  : currentStep === 'import'
+                    ? (language === 'ru' ? 'Назад: Облако' : 'Back: Cloud Sync')
+                    : currentStep === 'genres'
+                      ? (language === 'ru' ? 'Назад: Импорт' : 'Back: Import')
+                      : (language === 'ru' ? 'Назад: Жанры' : 'Back: Genres')}
               </span>
             </button>
           )}
@@ -919,16 +1356,37 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           ) : currentStep === 'cloud' ? (
             <button
               type="button"
-              onClick={() => setCurrentStep('artists')}
+              onClick={() => setCurrentStep('import')}
               className="px-6 py-2.5 rounded-full text-sm font-bold flex items-center gap-2 bg-[#142347] text-white hover:bg-[#101b38] dark:bg-white dark:text-black dark:hover:bg-white/90 shadow-md cursor-pointer hover:scale-105 active:scale-95 transition-all"
             >
-              <span>
-                {cloudUser
-                  ? (language === 'ru' ? 'Далее: Выбрать артистов' : 'Next: Choose Artists')
-                  : (language === 'ru' ? 'Пропустить → Артисты' : 'Skip → Choose Artists')}
-              </span>
+              <span>{language === 'ru' ? 'Далее: Импорт' : 'Next: Import'}</span>
               <ArrowRight size={16} />
             </button>
+          ) : currentStep === 'import' ? (
+            <button
+              type="button"
+              onClick={() => setCurrentStep('genres')}
+              className="px-6 py-2.5 rounded-full text-sm font-bold flex items-center gap-2 bg-[#142347] text-white hover:bg-[#101b38] dark:bg-white dark:text-black dark:hover:bg-white/90 shadow-md cursor-pointer hover:scale-105 active:scale-95 transition-all"
+            >
+              <span>{language === 'ru' ? 'Далее: Жанры' : 'Next: Genres'}</span>
+              <ArrowRight size={16} />
+            </button>
+          ) : currentStep === 'genres' ? (
+            <div className="flex items-center gap-3">
+              {selectedGenres.length > 0 && (
+                <span className="text-xs font-semibold text-slate-500 dark:text-white/60">
+                  {language === 'ru' ? `Выбрано: ${selectedGenres.length}` : `Selected: ${selectedGenres.length}`}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setCurrentStep('artists')}
+                className="px-6 py-2.5 rounded-full text-sm font-bold flex items-center gap-2 bg-[#142347] text-white hover:bg-[#101b38] dark:bg-white dark:text-black dark:hover:bg-white/90 shadow-md cursor-pointer hover:scale-105 active:scale-95 transition-all"
+              >
+                <span>{language === 'ru' ? 'Далее: Артисты' : 'Next: Artists'}</span>
+                <ArrowRight size={16} />
+              </button>
+            </div>
           ) : (
             <div className="flex items-center gap-3">
               <div className="flex items-center gap-2">

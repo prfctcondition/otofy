@@ -8,7 +8,6 @@ import {
   ListFilter,
   Pin,
   Download,
-  Upload,
   RefreshCw,
   Trash2,
   Check,
@@ -29,8 +28,9 @@ import { usePlayerStore } from '../store/playerStore';
 import { useDownloadStore } from '../store/downloadStore';
 import { useContextMenuStore } from '../store/contextMenuStore';
 import { useToastStore } from '../store/toastStore';
-import { exportOtofyBackup, downloadOtofyBackup } from '../services/backupService';
 import { fuzzyMatch } from '../utils/fuzzySearch';
+import { isVisualSleep } from '../utils/windowVisibility';
+import { SpotifyLogo, YouTubeMusicLogo, SoundCloudLogo } from './PlatformLogos';
 import { useTranslation } from '../i18n';
 
 interface LeftLibraryDockProps {
@@ -392,27 +392,16 @@ export const LeftLibraryDock: React.FC<LeftLibraryDockProps> = ({
   const toggleFollowArtist = useLibraryStore((state) => state.toggleFollowArtist);
   const toggleSaveAlbum = useLibraryStore((state) => state.toggleSaveAlbum);
 
-  const [isExporting, setIsExporting] = useState(false);
-
-  const handleExportLibrary = async () => {
-    if (isExporting) return;
-    setIsExporting(true);
-    try {
-      const backupData = await exportOtofyBackup();
-      const success = await downloadOtofyBackup(backupData);
-      if (success) {
-        useToastStore.getState().success(
-          'Otofy Export Complete',
-          `Exported ${backupData.stats.playlistsCount} playlists and ${backupData.stats.likedTracksCount} liked tracks (.oto)`
-        );
+  // Smoothly cycle import button icon between Spotify, YouTube, and SoundCloud (slow, calm 8.4s pace)
+  const [importLogoIdx, setImportLogoIdx] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (!isVisualSleep()) {
+        setImportLogoIdx((prev) => (prev + 1) % 3);
       }
-    } catch (err: any) {
-      console.error('Failed to export library:', err);
-      useToastStore.getState().error('Otofy Export Failed', err.message || 'Could not export library.');
-    } finally {
-      setIsExporting(false);
-    }
-  };
+    }, 8400);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     const handleDocClick = (e: MouseEvent) => {
@@ -632,23 +621,33 @@ export const LeftLibraryDock: React.FC<LeftLibraryDockProps> = ({
           {!isCollapsed && (
             <div ref={actionsRef} className="flex items-center gap-0.5 text-[#64748B] dark:text-white/80 shrink-0">
               <button
-                id="export-library-btn"
-                onClick={handleExportLibrary}
-                disabled={isExporting}
-                className="p-1.5 rounded-full hover:bg-white/60 dark:hover:bg-white/10 hover:text-[#142347] dark:hover:text-white transition-colors cursor-pointer disabled:opacity-50"
-                title="Otofy Export (.oto)"
-                aria-label="Otofy Export"
-              >
-                {isExporting ? <RefreshCw size={17} className="animate-spin text-[#142347] dark:text-white" /> : <Upload size={17} />}
-              </button>
-              <button
                 id="import-playlist-btn"
                 onClick={onImportCode}
-                className="p-1.5 rounded-full hover:bg-white/60 dark:hover:bg-white/10 hover:text-[#142347] dark:hover:text-white transition-colors cursor-pointer"
-                title="Otofy Import"
-                aria-label="Otofy Import"
+                className="relative w-7 h-7 rounded-full hover:bg-white/60 dark:hover:bg-white/10 text-[#142347] dark:text-white transition-colors cursor-pointer flex items-center justify-center group"
+                title="Import from Spotify, YouTube Music, SoundCloud & .oto"
+                aria-label="Import playlists"
               >
-                <Download size={17} />
+                <span
+                  className={`absolute inset-0 flex items-center justify-center transition-all duration-500 ${
+                    importLogoIdx === 0 ? 'opacity-100 scale-100' : 'opacity-0 scale-75 pointer-events-none'
+                  }`}
+                >
+                  <SpotifyLogo size={16} />
+                </span>
+                <span
+                  className={`absolute inset-0 flex items-center justify-center transition-all duration-500 ${
+                    importLogoIdx === 1 ? 'opacity-100 scale-100' : 'opacity-0 scale-75 pointer-events-none'
+                  }`}
+                >
+                  <YouTubeMusicLogo size={17} />
+                </span>
+                <span
+                  className={`absolute inset-0 flex items-center justify-center transition-all duration-500 ${
+                    importLogoIdx === 2 ? 'opacity-100 scale-100' : 'opacity-0 scale-75 pointer-events-none'
+                  }`}
+                >
+                  <SoundCloudLogo size={18} />
+                </span>
               </button>
               <button
                 id="create-playlist-btn"

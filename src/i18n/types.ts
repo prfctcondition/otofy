@@ -128,6 +128,8 @@ export interface TranslationSchema {
   menu: {
     playNow: string;
     playSelection: string;
+    addToQueue: string;
+    addedToQueue: string;
     startRadio: string;
     saveToLiked: string;
     removeFromLiked: string;

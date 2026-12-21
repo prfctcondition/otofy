@@ -128,6 +128,8 @@ export const ja: TranslationSchema = {
   menu: {
     playNow: '今すぐ再生',
     playSelection: '選択した曲を再生',
+    addToQueue: 'キューに追加',
+    addedToQueue: 'キューに追加しました',
     startRadio: 'ラジオを開始',
     saveToLiked: 'お気に入りに保存',
     removeFromLiked: 'お気に入りから削除',

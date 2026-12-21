@@ -7,6 +7,8 @@ export interface Env {
   SUPABASE_URL: string;
   SUPABASE_ANON_KEY: string;
   JOIN_BASE_URL: string;
+  GOOGLE_OAUTH_CLIENT_ID?: string;
+  GOOGLE_OAUTH_CLIENT_SECRET?: string;
   LISTEN_ROOM: DurableObjectNamespace<ListenRoomDO>;
   USER_SYNC: DurableObjectNamespace<UserSyncDO>;
 }
@@ -104,7 +106,7 @@ export default {
       return jsonResponse({
         ok: true,
         service: 'otofy-cloud',
-        version: '1.2.4',
+        version: '1.2.5',
         serverNowMs: Date.now(),
         ...(dbOk !== undefined ? { dbOk } : {}),
       });
@@ -134,6 +136,109 @@ export default {
         });
       } catch (err: any) {
         return jsonResponse({ error: err?.message || 'Failed to fetch latest release' }, 502);
+      }
+    }
+
+    // 1.6 Google OAuth 2.0 PKCE Proxy for YouTube Data API v3 (keeps Client ID & Secret strictly server-side)
+    if (path === '/v1/oauth/google/config' && request.method === 'GET') {
+      const configured = Boolean(env.GOOGLE_OAUTH_CLIENT_ID && env.GOOGLE_OAUTH_CLIENT_SECRET);
+      if (!configured) {
+        return jsonResponse({ enabled: false, error: 'Google OAuth is not configured on server' }, 503);
+      }
+      return jsonResponse({
+        enabled: true,
+        clientId: env.GOOGLE_OAUTH_CLIENT_ID,
+      });
+    }
+
+    if (path === '/v1/oauth/google/exchange' && request.method === 'POST') {
+      if (!env.GOOGLE_OAUTH_CLIENT_ID || !env.GOOGLE_OAUTH_CLIENT_SECRET) {
+        return jsonResponse({ error: 'Google OAuth is not configured on server' }, 503);
+      }
+      try {
+        const body = (await request.json()) as {
+          code?: string;
+          codeVerifier?: string;
+          redirectUri?: string;
+        };
+        const code = (body.code || '').trim();
+        const codeVerifier = (body.codeVerifier || '').trim();
+        const redirectUri = (body.redirectUri || '').trim();
+        if (!code || !codeVerifier || !/^http:\/\/127\.0\.0\.1:\d{4,5}\/oauth\/google\/callback$/.test(redirectUri)) {
+          return jsonResponse({ error: 'Invalid OAuth exchange parameters' }, 400);
+        }
+
+        const params = new URLSearchParams({
+          client_id: env.GOOGLE_OAUTH_CLIENT_ID,
+          client_secret: env.GOOGLE_OAUTH_CLIENT_SECRET,
+          code,
+          code_verifier: codeVerifier,
+          redirect_uri: redirectUri,
+          grant_type: 'authorization_code',
+        });
+
+        const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString(),
+        });
+        const tokenData = (await tokenRes.json()) as any;
+        if (!tokenRes.ok || !tokenData?.access_token) {
+          return jsonResponse(
+            { error: tokenData?.error_description || tokenData?.error || 'Token exchange failed' },
+            tokenRes.status || 400
+          );
+        }
+        return jsonResponse({
+          access_token: tokenData.access_token,
+          refresh_token: tokenData.refresh_token,
+          expires_in: tokenData.expires_in,
+          scope: tokenData.scope,
+          token_type: tokenData.token_type,
+        });
+      } catch (err: any) {
+        return jsonResponse({ error: err?.message || 'OAuth exchange error' }, 400);
+      }
+    }
+
+    if (path === '/v1/oauth/google/refresh' && request.method === 'POST') {
+      if (!env.GOOGLE_OAUTH_CLIENT_ID || !env.GOOGLE_OAUTH_CLIENT_SECRET) {
+        return jsonResponse({ error: 'Google OAuth is not configured on server' }, 503);
+      }
+      try {
+        const body = (await request.json()) as { refreshToken?: string };
+        const refreshToken = (body.refreshToken || '').trim();
+        if (!refreshToken) {
+          return jsonResponse({ error: 'Missing refreshToken' }, 400);
+        }
+
+        const params = new URLSearchParams({
+          client_id: env.GOOGLE_OAUTH_CLIENT_ID,
+          client_secret: env.GOOGLE_OAUTH_CLIENT_SECRET,
+          refresh_token: refreshToken,
+          grant_type: 'refresh_token',
+        });
+
+        const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString(),
+        });
+        const tokenData = (await tokenRes.json()) as any;
+        if (!tokenRes.ok || !tokenData?.access_token) {
+          return jsonResponse(
+            { error: tokenData?.error_description || tokenData?.error || 'Token refresh failed' },
+            tokenRes.status || 400
+          );
+        }
+        return jsonResponse({
+          access_token: tokenData.access_token,
+          expires_in: tokenData.expires_in,
+          scope: tokenData.scope,
+          token_type: tokenData.token_type,
+        });
+      } catch (err: any) {
+        return jsonResponse({ error: err?.message || 'OAuth refresh error' }, 400);
       }
     }
 

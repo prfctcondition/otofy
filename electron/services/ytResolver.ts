@@ -169,6 +169,45 @@ export function invalidateAllStreams(): void {
   resolverLogger.log('WARN', 'CACHE', 'FLUSH_ALL', 'Cleared all cached YouTube stream URLs');
 }
 
+/**
+ * Called when Chromium <audio> receives HTTP 403/410 from googlevideo.com.
+ * Clears cached URLs, rotates the failing Innertube client session (fresh visitorData),
+ * and records a client failure so repeated 403s demote the broken client immediately.
+ */
+export function reportPlayback403(url: string): void {
+  invalidateAllStreams();
+  let clientParam = '';
+  try {
+    clientParam = (new URL(url).searchParams.get('c') || '').toUpperCase();
+  } catch {
+    const m = url.match(/[?&]c=([^&#]+)/i);
+    clientParam = m ? decodeURIComponent(m[1]).toUpperCase() : '';
+  }
+
+  let label: string | null = null;
+  if (clientParam === 'VISIONOS') {
+    label = 'VisionOS';
+    visionClientPromise = null;
+    visionClientReady = false;
+  } else if (clientParam === 'ANDROID_VR') {
+    label = 'Android VR';
+    vrClientPromise = null;
+  } else if (clientParam === 'IOS' || clientParam === 'IOS_MUSIC') {
+    label = 'iOS';
+    iosClientPromise = null;
+  }
+
+  if (label) {
+    recordClientFailure(label);
+    resolverLogger.log(
+      'WARN',
+      'YT',
+      'SESSION_ROTATE',
+      `Playback HTTP 403 on c=${clientParam} — rotated ${label} session and recorded failure`
+    );
+  }
+}
+
 let visionClientPromise: Promise<Innertube> | null = null;
 let visionClientReady = false;
 let vrClientPromise: Promise<Innertube> | null = null;
@@ -385,7 +424,10 @@ async function verifyStreamUrlOnce(
   try {
     const gvHeaders = getGoogleVideoHeaders(url);
     const reqHeaders: Record<string, string> = {
-      Range: 'bytes=0-1',
+      // Use open-ended Range: bytes=0- (matching HTMLAudioElement) so YouTube's 1MB PO-Token
+      // gate (which returns 206 for bytes=0-1 but 403 for bytes=0-) is caught BEFORE playback.
+      // Response body is cancelled immediately after headers arrive, so no payload is downloaded.
+      Range: 'bytes=0-',
       'User-Agent': gvHeaders['User-Agent'],
     };
     if (gvHeaders.Referer) {
@@ -781,9 +823,34 @@ async function tryInnertubeClient(
           'WARN',
           'YT',
           'VERIFY_FAIL',
-          `client=${label} all ${candidates.length} candidate formats (itags=${candidates.map((c) => c.itag).join(',')}) failed Range/Content-Type check`,
+          `client=${label} all ${candidates.length} candidate formats (itags=${candidates.map((c) => c.itag).join(',')}) failed Range 0-/Content-Type check`,
           { track: `YT:${vId}` }
         );
+        // If VisionOS returned direct formats that all got 403 on Range: bytes=0-, its visitorData
+        // session landed in YouTube's PO-Token 403 bucket. Rotate immediately and retry once.
+        if (label === 'VisionOS' && retryParseError) {
+          visionClientPromise = null;
+          visionClientReady = false;
+          const remainingBudget = stepDeadline - Date.now();
+          if (remainingBudget > 1600) {
+            resolverLogger.log(
+              'WARN',
+              'YT',
+              'SESSION_ROTATE',
+              `VisionOS session failed Range 0- check — rotating fresh session and retrying`,
+              { track: `YT:${vId}` }
+            );
+            return await tryInnertubeClient(
+              label,
+              getClient,
+              vId,
+              remainingBudget,
+              checkStatus,
+              false,
+              signal
+            );
+          }
+        }
       }
     } else {
       resolverLogger.log(
@@ -1841,5 +1908,6 @@ export default {
   resetClients,
   invalidateStreamCache,
   invalidateAllStreams,
+  reportPlayback403,
   getGoogleVideoHeaders,
 };
