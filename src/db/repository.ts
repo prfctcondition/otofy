@@ -421,13 +421,26 @@ export const repo = {
 
   async putTrack(track: Track): Promise<void> {
     const incoming = trackToDbTrack(track);
-    if (!incoming.durationSec || incoming.durationSec <= 0 || incoming.duration === '0:00') {
+    const needsDurCheck = !incoming.durationSec || incoming.durationSec <= 0 || incoming.duration === '0:00';
+    const needsSourcePreserve = !incoming.sourceId;
+    if (needsDurCheck || needsSourcePreserve) {
       const existing = await db.tracks.get(incoming.id);
-      if (existing && typeof existing.durationSec === 'number' && existing.durationSec > 0) {
-        incoming.durationSec = existing.durationSec;
-        incoming.duration = existing.duration && existing.duration !== '0:00'
-          ? existing.duration
-          : formatDurationSec(existing.durationSec);
+      if (existing) {
+        if (needsDurCheck && typeof existing.durationSec === 'number' && existing.durationSec > 0) {
+          incoming.durationSec = existing.durationSec;
+          incoming.duration = existing.duration && existing.duration !== '0:00'
+            ? existing.duration
+            : formatDurationSec(existing.durationSec);
+        }
+        // Never wipe an already-resolved stream sourceId (e.g. re-importing Spotify playlists)
+        if (needsSourcePreserve && existing.sourceId) {
+          incoming.sourceId = existing.sourceId;
+          incoming.source = existing.source;
+          incoming.sourceLabel = existing.sourceLabel;
+          if (!incoming.externalUrl && existing.externalUrl) {
+            incoming.externalUrl = existing.externalUrl;
+          }
+        }
       }
     }
     await db.tracks.put(incoming);

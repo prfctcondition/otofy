@@ -3,6 +3,33 @@ import { usePlayerStore } from '../store/playerStore';
 import { enqueueSyncOp, toCanonicalCloudTrack } from './otofyCloudService';
 
 const BACKFILL_FLAG_KEY = 'otofy_sp_cloud_backfill_v1';
+const FAILED_IDS_KEY = 'otofy_sp_match_failed_v1';
+
+function loadFailedIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(FAILED_IDS_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr.filter((x) => typeof x === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveFailedIds(ids: Set<string>): void {
+  try {
+    localStorage.setItem(FAILED_IDS_KEY, JSON.stringify(Array.from(ids).slice(-5000)));
+  } catch {}
+}
+
+function normalizeTitleKey(s: string): string {
+  return (s || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 async function enqueueMatchedTrackForCloud(trackId: string): Promise<void> {
   try {
@@ -103,8 +130,9 @@ export function startSpotifyBackgroundMatching(): void {
 
       do {
         shouldRestart = false;
+        const failedIds = loadFailedIds();
         const unmatched = await db.tracks
-          .filter((t) => Boolean(t.id?.startsWith('sp-')) && !t.sourceId)
+          .filter((t) => Boolean(t.id?.startsWith('sp-')) && !t.sourceId && !failedIds.has(t.id))
           .toArray();
 
         if (unmatched.length === 0) break;
@@ -148,16 +176,29 @@ export function startSpotifyBackgroundMatching(): void {
               playlistTitle: 'Background Match',
             });
             const results = res?.tracks || [];
+            const matchedBatchIds = new Set<string>();
 
-            for (const m of results) {
-              // Match back by normalized title+artist
-              const mTitle = (((m as any).matchedTitle as string | undefined) || m.title || '').toLowerCase().trim();
-              const target = batch.find(
-                (b) =>
-                  b.title.toLowerCase().trim() === mTitle ||
-                  b.title.toLowerCase().trim() === (m.title || '').toLowerCase().trim()
-              );
-              if (target && m.sourceId) {
+            for (let rIdx = 0; rIdx < results.length; rIdx++) {
+              const m = results[rIdx];
+              if (!m?.sourceId) continue;
+              const rawMatchTitle = ((m as any).matchedTitle as string | undefined) || m.title || '';
+              const exactKey = rawMatchTitle.toLowerCase().trim();
+              const normKey = normalizeTitleKey(rawMatchTitle);
+              const normAltKey = normalizeTitleKey(m.title || '');
+              const target =
+                batch.find(
+                  (b) =>
+                    !matchedBatchIds.has(b.id) &&
+                    (b.title.toLowerCase().trim() === exactKey ||
+                      b.title.toLowerCase().trim() === (m.title || '').toLowerCase().trim() ||
+                      (normKey.length >= 2 && normalizeTitleKey(b.title) === normKey) ||
+                      (normAltKey.length >= 2 && normalizeTitleKey(b.title) === normAltKey))
+                ) ||
+                // If result count equals batch count, align by index as last resort
+                (results.length === batch.length && !matchedBatchIds.has(batch[rIdx].id) ? batch[rIdx] : undefined);
+
+              if (target) {
+                matchedBatchIds.add(target.id);
                 await db.tracks.update(target.id, {
                   sourceId: m.sourceId,
                   source: m.source || 'YT',
@@ -170,6 +211,16 @@ export function startSpotifyBackgroundMatching(): void {
                 matchedSinceSync++;
               }
             }
+
+            // Record genuinely unmatchable tracks so they are not retried endlessly on every restart
+            let failedAdded = false;
+            for (const b of batch) {
+              if (!matchedBatchIds.has(b.id)) {
+                failedIds.add(b.id);
+                failedAdded = true;
+              }
+            }
+            if (failedAdded) saveFailedIds(failedIds);
           } catch {
             // Non-fatal; next launch or on-demand play will resolve remaining tracks
           }
