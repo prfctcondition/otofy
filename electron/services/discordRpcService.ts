@@ -19,6 +19,9 @@ const RAPID_CHANGE_DEBOUNCE_MS = 700;
 const PAUSE_CLEAR_DEBOUNCE_MS = 1500;
 const MIN_DISPATCH_INTERVAL_MS = 4000;
 const SEEK_DRIFT_THRESHOLD_SEC = 4;
+// If Discord hangs proxying an external cover URL via /external-assets, fall back to built-in 'logo'
+const EXTERNAL_ASSET_ACK_TIMEOUT_MS = 2500;
+const EXTERNAL_ASSET_COOLDOWN_MS = 5 * 60 * 1000;
 
 export interface DiscordActivityPayload {
   title?: string;
@@ -53,6 +56,9 @@ class DiscordRpcService {
   private lastDispatchAtMs = 0;
   private readBuffer: Buffer = Buffer.alloc(0);
   private forceFallbackAssetForSignature: string | null = null;
+  private pendingAckNonce: string | null = null;
+  private pendingAckTimer: NodeJS.Timeout | null = null;
+  private externalAssetsCooldownUntil = 0;
 
   constructor() {
     this.connect();
@@ -187,12 +193,16 @@ class DiscordRpcService {
             }
           }
 
+          if (msg?.cmd === 'SET_ACTIVITY' && msg?.nonce && msg.nonce === this.pendingAckNonce) {
+            this.clearPendingAck();
+          }
+
           if (msg?.evt === 'ERROR') {
             const code = msg?.data?.code;
             const errMsg = msg?.data?.message || JSON.stringify(msg?.data || {});
             console.warn(`[DiscordRPC] Discord rejected frame (${msg?.cmd || 'unknown'}): code=${code} ${errMsg}`);
 
-            // If Discord rejected a SET_ACTIVITY with an external artwork URL, retry once with the built-in 'logo' asset
+            // If Discord rejected a SET_ACTIVITY with an external artwork URL, retry immediately with the built-in 'logo' asset
             if (
               msg?.cmd === 'SET_ACTIVITY' &&
               this.lastDispatched &&
@@ -200,9 +210,11 @@ class DiscordRpcService {
               !this.lastDispatched.usedFallbackAsset &&
               this.lastActivity?.isPlaying
             ) {
+              this.clearPendingAck();
               this.forceFallbackAssetForSignature = this.lastDispatched.signature;
+              this.externalAssetsCooldownUntil = Date.now() + EXTERNAL_ASSET_COOLDOWN_MS;
               this.lastDispatched = null;
-              this.scheduleDispatch(1200);
+              this.dispatchActivity(this.lastActivity, true);
             }
           }
         }
@@ -210,11 +222,20 @@ class DiscordRpcService {
     } catch {}
   }
 
+  private clearPendingAck(): void {
+    this.pendingAckNonce = null;
+    if (this.pendingAckTimer) {
+      clearTimeout(this.pendingAckTimer);
+      this.pendingAckTimer = null;
+    }
+  }
+
   private handleSocketError(err?: any): void {
     if (err && err.code !== 'ENOENT' && err.code !== 'ECONNREFUSED') {
       console.warn('[DiscordRPC] Socket disconnected / error:', err?.message || err);
     }
 
+    this.clearPendingAck();
     if (this.handshakeFallbackTimer) {
       clearTimeout(this.handshakeFallbackTimer);
       this.handshakeFallbackTimer = null;
@@ -343,7 +364,7 @@ class DiscordRpcService {
     }
 
     if (!data || !data.title || !data.isPlaying) {
-      if (!this.lastDispatched?.isCleared) {
+      if (this.lastDispatched && !this.lastDispatched.isCleared) {
         this.sendClearFrame();
       }
       return;
@@ -385,8 +406,16 @@ class DiscordRpcService {
     this.scheduleDispatch(RAPID_CHANGE_DEBOUNCE_MS);
   }
 
-  private sanitizeArtworkUrl(rawArtwork: string, signature: string): { url: string; usedFallback: boolean } {
-    if (this.forceFallbackAssetForSignature === signature) {
+  private sanitizeArtworkUrl(
+    rawArtwork: string,
+    signature: string,
+    forceFallback = false
+  ): { url: string; usedFallback: boolean } {
+    if (
+      forceFallback ||
+      this.forceFallbackAssetForSignature === signature ||
+      Date.now() < this.externalAssetsCooldownUntil
+    ) {
       return { url: DEFAULT_ASSET_KEY, usedFallback: true };
     }
     const trimmed = rawArtwork.trim();
@@ -404,7 +433,7 @@ class DiscordRpcService {
     return { url: DEFAULT_ASSET_KEY, usedFallback: true };
   }
 
-  private dispatchActivity(data: DiscordActivityPayload): void {
+  private dispatchActivity(data: DiscordActivityPayload, forceFallback = false): void {
     const cleanArtist = (data.artist || 'Unknown Artist').trim();
     const rawTitle = data.title || 'Unknown Track';
 
@@ -416,7 +445,11 @@ class DiscordRpcService {
     const stateText = stateTrimmed ? (stateTrimmed.length < 2 ? `${stateTrimmed} ` : stateTrimmed) : '';
 
     const signature = this.computeSignature(data);
-    const { url: largeImageUrl, usedFallback } = this.sanitizeArtworkUrl(data.artworkUrl || '', signature);
+    const { url: largeImageUrl, usedFallback } = this.sanitizeArtworkUrl(
+      data.artworkUrl || '',
+      signature,
+      forceFallback
+    );
     const { startTimestamp, endTimestamp } = this.computeTimestamps(data);
 
     const isListening = (typeof data.activityType === 'number' ? data.activityType : 2) === 2;
@@ -457,13 +490,16 @@ class DiscordRpcService {
           ],
     };
 
+    this.clearPendingAck();
+    const nonce = crypto.randomUUID();
+
     const sent = this.sendPacket(OPCODE_FRAME, {
       cmd: 'SET_ACTIVITY',
       args: {
         pid: process.pid,
         activity,
       },
-      nonce: crypto.randomUUID(),
+      nonce,
     });
 
     if (sent) {
@@ -475,6 +511,22 @@ class DiscordRpcService {
         endTimestamp,
         usedFallbackAsset: usedFallback,
       };
+
+      // Watchdog: if Discord hangs trying to proxy an external image URL via /external-assets,
+      // automatically retry with built-in 'logo' and cool down external image attempts for 5 min.
+      if (!usedFallback) {
+        this.pendingAckNonce = nonce;
+        this.pendingAckTimer = setTimeout(() => {
+          if (this.pendingAckNonce !== nonce) return;
+          console.warn('[DiscordRPC] SET_ACTIVITY with external artwork timed out; falling back to built-in logo');
+          this.clearPendingAck();
+          this.externalAssetsCooldownUntil = Date.now() + EXTERNAL_ASSET_COOLDOWN_MS;
+          this.lastDispatched = null;
+          if (this.lastActivity && this.lastActivity.title && this.lastActivity.isPlaying) {
+            this.dispatchActivity(this.lastActivity, true);
+          }
+        }, EXTERNAL_ASSET_ACK_TIMEOUT_MS);
+      }
     }
   }
 
@@ -513,6 +565,7 @@ class DiscordRpcService {
   }
 
   public destroy(): void {
+    this.clearPendingAck();
     if (this.handshakeFallbackTimer) {
       clearTimeout(this.handshakeFallbackTimer);
       this.handshakeFallbackTimer = null;
