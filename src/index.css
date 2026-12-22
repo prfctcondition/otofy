@@ -279,6 +279,40 @@ button:active,
   }
 }
 
+/* Responsive DenseTrackTable using CSS Container Queries (adapts to Lyrics panel & narrow windows) */
+.track-table-cq {
+  container-type: inline-size;
+  container-name: trackTable;
+}
+
+.track-table-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) 116px;
+}
+
+.track-table-col-album,
+.track-table-col-meta {
+  display: none;
+}
+
+@container trackTable (min-width: 620px) {
+  .track-table-row {
+    grid-template-columns: 36px minmax(220px, 2.4fr) minmax(120px, 1.15fr) 120px;
+  }
+  .track-table-col-album {
+    display: flex;
+  }
+}
+
+@container trackTable (min-width: 820px) {
+  .track-table-row {
+    grid-template-columns: 36px minmax(220px, 3.4fr) minmax(130px, 1.8fr) 140px 124px;
+  }
+  .track-table-col-meta {
+    display: flex;
+  }
+}
+
 @keyframes floatOrbA {
   0% { transform: translate3d(-50%, -50%, 0) scale(1); }
   50% { transform: translate3d(calc(-50% + 50px), calc(-50% - 40px), 0) scale(1.06); }

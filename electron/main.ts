@@ -1379,6 +1379,31 @@ ipcMain.handle('spotify:import-and-match', async (event, { tracks, playlistTitle
   });
 });
 
+ipcMain.handle('music:re-resolve-track', async (_event, payload: {
+  title: string;
+  artist: string;
+  artists?: string[];
+  durationSec?: number;
+  durationMs?: number;
+  excludeSourceIds?: string[];
+}) => {
+  try {
+    const durSec = payload.durationSec || (payload.durationMs ? Math.round(payload.durationMs / 1000) : 0);
+    const match = await spotifyService.reResolveTrack({
+      title: payload.title,
+      artist: payload.artist,
+      artists: payload.artists,
+      durationSec: durSec,
+      durationMs: durSec * 1000,
+      excludeSourceIds: payload.excludeSourceIds || [],
+    });
+    return { matched: Boolean(match), track: match };
+  } catch (err: any) {
+    console.warn('[Main] music:re-resolve-track failed:', err);
+    return { matched: false, track: null, error: err?.message || 'Re-resolve failed' };
+  }
+});
+
 const OTOFY_CLOUD_ORIGIN = 'https://otofy-cloud.otofy.workers.dev';
 let activeGoogleOAuthServer: http.Server | null = null;
 

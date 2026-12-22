@@ -1041,18 +1041,18 @@ export const FullscreenLyricsModal: React.FC = () => {
               onClick={isLtGuest ? undefined : toggleShuffle}
               disabled={isLtGuest}
               aria-disabled={isLtGuest}
-              className={`relative flex flex-col items-center justify-center p-1.5 rounded-md transition-colors ${
+              className={`relative flex flex-col items-center justify-center p-1.5 rounded-full transition-colors ${
                 isLtGuest
                   ? 'text-white/25 cursor-not-allowed'
                   : isShuffle
-                  ? 'text-white bg-white/15 font-bold cursor-pointer'
+                  ? 'text-white font-bold cursor-pointer'
                   : 'text-white/40 hover:text-white cursor-pointer'
               }`}
               title={isLtGuest ? t.player.ltGuestLocked : `Shuffle: ${isShuffle ? 'On' : 'Off'}`}
             >
               <Shuffle size={16} />
               {isShuffle && !isLtGuest && (
-                <span className="absolute -bottom-1 w-1 h-1 rounded-full bg-white" />
+                <span className="absolute -bottom-0.5 w-1 h-1 rounded-full bg-white" />
               )}
             </button>
 
@@ -1110,18 +1110,18 @@ export const FullscreenLyricsModal: React.FC = () => {
               onClick={isLtGuest ? undefined : cycleRepeat}
               disabled={isLtGuest}
               aria-disabled={isLtGuest}
-              className={`relative flex flex-col items-center justify-center p-1.5 rounded-md transition-colors ${
+              className={`relative flex flex-col items-center justify-center p-1.5 rounded-full transition-colors ${
                 isLtGuest
                   ? 'text-white/25 cursor-not-allowed'
                   : repeatMode !== 'off'
-                  ? 'text-white bg-white/15 font-bold cursor-pointer'
+                  ? 'text-white font-bold cursor-pointer'
                   : 'text-white/40 hover:text-white cursor-pointer'
               }`}
               title={isLtGuest ? t.player.ltGuestLocked : `Repeat: ${repeatMode}`}
             >
               {repeatMode === 'one' ? <Repeat1 size={16} /> : <Repeat size={16} />}
               {repeatMode !== 'off' && !isLtGuest && (
-                <span className="absolute -bottom-1 w-1 h-1 rounded-full bg-white" />
+                <span className="absolute -bottom-0.5 w-1 h-1 rounded-full bg-white" />
               )}
             </button>
           </div>

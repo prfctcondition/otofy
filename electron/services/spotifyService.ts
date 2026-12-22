@@ -14,6 +14,7 @@ export interface SpotifyTrackItem {
   durationSec: number;
   previewUrl?: string;
   uri?: string;
+  excludeSourceIds?: string[];
 }
 
 export interface SpotifyPlaylistDetails {
@@ -384,6 +385,21 @@ const DISALLOWED_VERSION_PATTERNS: Array<{ key: string; pattern: RegExp }> = [
 const SOFT_REUPLOAD_OR_LYRICS_PATTERN =
   /\blyrics?\s*(?:video|on\s*screen)?\b|\bwith\s*lyrics\b|\breupload\b|\bre-upload\b|\bfan[\s-]*upload\b/i;
 
+// Arabic, Hebrew, Devanagari, Bengali, Gurmukhi-Malayalam, Thai, Lao, Myanmar, Khmer scripts
+const UNEXPECTED_FOREIGN_SCRIPT_REGEX =
+  /[\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\u0900-\u097F\u0980-\u09FF\u0A00-\u0D7F\u0E00-\u0E7F\u0E80-\u0EFF\u1000-\u109F\u1780-\u17FF]/;
+
+function extractLatinArtistAlias(name: string): string | null {
+  if (!name) return null;
+  // Handle underground artist names with decorative CJK/symbol prefixes glued to Latin (e.g. "綺jakelaurent" -> "jakelaurent")
+  const hasNonAscii = /[^\x00-\x7F]/.test(name);
+  if (!hasNonAscii) return null;
+  const latinParts = name.match(/[A-Za-z][A-Za-z0-9._-]{2,}/g);
+  if (!latinParts || latinParts.length === 0) return null;
+  const joined = latinParts.join(' ').trim();
+  return joined.length >= 3 && joined.toLowerCase() !== name.trim().toLowerCase() ? joined : null;
+}
+
 function normalizeMatchText(text: string): string {
   return (text || '')
     .normalize('NFKC')
@@ -451,6 +467,15 @@ function collectSpotifyArtists(spTrack: SpotifyTrackItem): string[] {
     if (!clean || INVALID_CANDIDATE_ARTISTS.has(low) || seen.has(low)) continue;
     seen.add(low);
     out.push(clean);
+
+    const latinAlias = extractLatinArtistAlias(clean);
+    if (latinAlias) {
+      const aliasLow = latinAlias.toLowerCase();
+      if (!INVALID_CANDIDATE_ARTISTS.has(aliasLow) && !seen.has(aliasLow)) {
+        seen.add(aliasLow);
+        out.push(latinAlias);
+      }
+    }
   }
   return out;
 }
@@ -476,6 +501,29 @@ function scoreSpotifyCandidate(
   requestedModifiers: Set<string>,
   cand: InternalMatchCandidate
 ): ScoredMatchCandidate {
+  // Reject candidates in completely unrelated foreign scripts (e.g. Arabic/Hindi/Thai)
+  // when neither the Spotify title nor artist contains that script.
+  const spCombinedText = `${spTrack.title || ''} ${spTrack.artist || ''} ${(spTrack.artists || []).join(' ')}`;
+  const spHasForeignScript = UNEXPECTED_FOREIGN_SCRIPT_REGEX.test(spCombinedText);
+  if (
+    !spHasForeignScript &&
+    (UNEXPECTED_FOREIGN_SCRIPT_REGEX.test(cand.rawTitle || '') ||
+      UNEXPECTED_FOREIGN_SCRIPT_REGEX.test(cand.title || '') ||
+      UNEXPECTED_FOREIGN_SCRIPT_REGEX.test(cand.artist || '') ||
+      UNEXPECTED_FOREIGN_SCRIPT_REGEX.test(cand.channelName || ''))
+  ) {
+    return {
+      ...cand,
+      passesTitleGate: false,
+      isAutoEligible: false,
+      artistMatched: false,
+      hasDisallowedModifier: false,
+      hasSoftPenalty: false,
+      confidence: 0,
+      durationDiff: 999,
+    };
+  }
+
   const candCoreTitle = stripCoreTitleNoise(cand.title);
   const candRawCoreTitle = stripCoreTitleNoise(cand.rawTitle);
 
@@ -650,11 +698,29 @@ function scoreSpotifyCandidate(
   }
 
   const confidence = Math.max(0, Math.min(1, Number(score.toFixed(3))));
+  // Short or purely numeric titles (e.g. "<888", "999", "Now") collide heavily with unrelated tracks;
+  // NEVER auto-match them without an artist match.
+  const isShortOrNumericTitle =
+    strippedSpTitle.length <= 4 ||
+    /^\d+$/.test(strippedSpTitle) ||
+    (spTitleTokens.length <= 1 && strippedSpTitle.length <= 5);
+
+  const hasArtistSignal = artistMatched || artistMatchStrength === 'partial';
+
   // Auto-eligible rules:
-  // - If Spotify duration is known: passesTitleGate + durationDiff <= 5s (no artist block!)
+  // - If Spotify duration is known:
+  //   * Short/numeric titles MUST match artist + duration <= 5s
+  //   * Longer titles without artist match require strict duration (<= 2s), high title precision (>= 0.72), and no disallowed modifiers
   // - If Spotify duration is unknown: require strong title + artist match without modifiers
   const isAutoEligible = hasKnownDuration
-    ? passesTitleGate && durationWithinTolerance
+    ? passesTitleGate &&
+      durationWithinTolerance &&
+      (spArtists.length === 0 ||
+        hasArtistSignal ||
+        (!isShortOrNumericTitle &&
+          durationDiff <= 2 &&
+          titlePrecision >= 0.72 &&
+          !hasDisallowedModifier))
     : passesTitleGate && artistMatched && !hasDisallowedModifier && confidence >= 0.72;
 
   return {
@@ -843,9 +909,14 @@ async function matchSingleSpotifyTrack(
     spArtists.length > 0 ? spArtists.slice(0, 2).join(' ') : spTrack.artist;
   const searchQuery = `${primaryArtistsForQuery} ${spCoreTitle}`.trim();
 
+  const excludeSet = new Set(
+    (spTrack.excludeSourceIds || []).map((id) => String(id).trim()).filter(Boolean)
+  );
+
   const candidateMap = new Map<string, InternalMatchCandidate>();
   const addCandidate = (cand: InternalMatchCandidate | null) => {
     if (!cand || !cand.sourceId) return;
+    if (excludeSet.has(cand.sourceId) || excludeSet.has(cand.id)) return;
     const key = `${cand.source}:${cand.sourceId}`;
     const existing = candidateMap.get(key);
     if (!existing) {
@@ -957,9 +1028,86 @@ async function matchSingleSpotifyTrack(
 
     eligibleCandidates = evaluateEligible();
 
-    // Stage 2b: Title-only rescue when Spotify track is reuploaded under an alias (e.g. "stack$" instead of "Sematary")
+    // Stage 2a: Cleaned ASCII/symbol query rescue for underground artists with decorative symbols/CJK (e.g. "綺jakelaurent <888" -> "jakelaurent 888")
+    const cleanedTitleForSearch = spCoreTitle.replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim();
+    const cleanedArtistsForSearch = spArtists
+      .map((a) => extractLatinArtistAlias(a) || a)
+      .filter((v, idx, arr) => v && arr.indexOf(v) === idx)
+      .slice(0, 2)
+      .join(' ');
+    const cleanedSearchQuery = `${cleanedArtistsForSearch} ${cleanedTitleForSearch}`.trim();
     if (
       eligibleCandidates.length === 0 &&
+      cleanedSearchQuery.length >= 3 &&
+      cleanedSearchQuery.toLowerCase() !== searchQuery.toLowerCase()
+    ) {
+      const [cleanSongRes, cleanVideoRes, cleanScRes] = await Promise.allSettled([
+        withTimeout(
+          yt.music.search(cleanedSearchQuery, { type: 'song' }),
+          SEARCH_TIMEOUT_MS,
+          `YT Music clean search "${cleanedSearchQuery}"`
+        ),
+        withTimeout(
+          yt.search(cleanedSearchQuery, { type: 'video' }),
+          SEARCH_TIMEOUT_MS,
+          `YouTube clean search "${cleanedSearchQuery}"`
+        ),
+        withTimeout(
+          scResolver.search(cleanedSearchQuery),
+          SEARCH_TIMEOUT_MS,
+          `SoundCloud clean search "${cleanedSearchQuery}"`
+        ),
+      ]);
+
+      if (cleanSongRes.status === 'fulfilled' && cleanSongRes.value?.contents) {
+        for (const shelf of cleanSongRes.value.contents as any[]) {
+          const items: any[] = shelf && 'contents' in shelf ? (shelf.contents as any[]) : [];
+          for (const item of items.slice(0, 8)) {
+            addCandidate(mapYtMusicSearchItem(item, 'yt_song'));
+          }
+        }
+      }
+      if (cleanVideoRes.status === 'fulfilled' && cleanVideoRes.value) {
+        const rawYtItems: any[] =
+          (cleanVideoRes.value as any)?.videos || (cleanVideoRes.value as any)?.results || [];
+        for (const item of rawYtItems.slice(0, 10)) {
+          addCandidate(mapRegularYouTubeVideoItem(item));
+        }
+      }
+      if (cleanScRes.status === 'fulfilled' && Array.isArray(cleanScRes.value)) {
+        for (const item of cleanScRes.value.slice(0, 10)) {
+          if (!item?.sourceId) continue;
+          addCandidate({
+            id: `sc-${item.sourceId}`,
+            title: item.title || 'Untitled',
+            rawTitle: item.title || 'Untitled',
+            artist: item.artist || 'Unknown Artist',
+            artists: item.artist ? splitArtists(item.artist) : [],
+            channelName: item.artist || '',
+            duration: item.duration || formatDuration(item.durationSec || 0),
+            durationSec: item.durationSec || 0,
+            source: 'SC',
+            sourceLabel: 'SoundCloud',
+            sourceKind: 'sc',
+            sourceId: String(item.sourceId),
+            externalUrl: item.externalUrl || `https://soundcloud.com/tracks/${item.sourceId}`,
+            artworkUrl: item.artworkUrl,
+            thumbnail: item.artworkUrl,
+            views: item.views ?? item.playbackCount,
+          });
+        }
+      }
+      eligibleCandidates = evaluateEligible();
+    }
+
+    // Stage 2b: Title-only rescue when Spotify track is reuploaded under an alias (e.g. "stack$" instead of "Sematary")
+    // Never run title-only rescue for short or purely numeric titles (e.g. "<888") where collisions are rampant.
+    const strippedCoreTitle = normalizeMatchText(spCoreTitle).replace(/[^\p{L}\p{N}]/gu, '');
+    const allowTitleOnlyRescue =
+      strippedCoreTitle.length >= 5 && !/^\d+$/.test(strippedCoreTitle);
+    if (
+      eligibleCandidates.length === 0 &&
+      allowTitleOnlyRescue &&
       spTrack.durationSec > 0 &&
       spCoreTitle.length >= 3 &&
       spTitleTokens.length > 0 &&
@@ -1176,8 +1324,18 @@ export async function matchSpotifyTracks(
   };
 }
 
+export async function reResolveTrack(
+  spTrack: SpotifyTrackItem,
+  playlistTitle = 'Re-resolve'
+): Promise<MatchedTrackResult | null> {
+  const yt = await innertubeService.getInnertube();
+  const outcome = await matchSingleSpotifyTrack(yt, spTrack, 0, playlistTitle);
+  return outcome.matched ? outcome.trackItem : null;
+}
+
 export default {
   parseSpotifyPlaylistId,
   inspectSpotifyPlaylist,
   matchSpotifyTracks,
+  reResolveTrack,
 };

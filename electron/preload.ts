@@ -83,6 +83,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('spotify:inspect-playlist', { url }),
   importAndMatchSpotify: (payload: { tracks: any[]; playlistTitle: string }) =>
     ipcRenderer.invoke('spotify:import-and-match', payload),
+  reResolveTrack: (payload: {
+    title: string;
+    artist: string;
+    artists?: string[];
+    durationSec?: number;
+    durationMs?: number;
+    excludeSourceIds?: string[];
+  }) => ipcRenderer.invoke('music:re-resolve-track', payload),
   onSpotifyImportProgress: (
     callback: (data: {
       current: number;

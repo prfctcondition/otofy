@@ -13,6 +13,13 @@ const OPCODE_CLOSE = 2;
 const OPCODE_PING = 3;
 const OPCODE_PONG = 4;
 
+// Discord IPC / Gateway enforces strict presence rate limits (~5 SET_ACTIVITY per 20s).
+// Keep a trailing throttle so rapid track skipping never triggers silent drops.
+const RAPID_CHANGE_DEBOUNCE_MS = 700;
+const PAUSE_CLEAR_DEBOUNCE_MS = 1500;
+const MIN_DISPATCH_INTERVAL_MS = 4000;
+const SEEK_DRIFT_THRESHOLD_SEC = 4;
+
 export interface DiscordActivityPayload {
   title?: string;
   artist?: string;
@@ -25,14 +32,27 @@ export interface DiscordActivityPayload {
   listenTogetherToken?: string;
 }
 
+interface DispatchedSnapshot {
+  isCleared: boolean;
+  signature: string;
+  startTimestamp: number;
+  endTimestamp: number;
+  usedFallbackAsset: boolean;
+}
+
 class DiscordRpcService {
   private socket: net.Socket | null = null;
   private isConnected = false;
   private isConnecting = false;
   private isHandshakeComplete = false;
+  private handshakeFallbackTimer: NodeJS.Timeout | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
-  private debounceTimer: NodeJS.Timeout | null = null;
+  private dispatchTimer: NodeJS.Timeout | null = null;
   private lastActivity: DiscordActivityPayload | null = null;
+  private lastDispatched: DispatchedSnapshot | null = null;
+  private lastDispatchAtMs = 0;
+  private readBuffer: Buffer = Buffer.alloc(0);
+  private forceFallbackAssetForSignature: string | null = null;
 
   constructor() {
     this.connect();
@@ -71,32 +91,28 @@ class DiscordRpcService {
     }
 
     this.socket = socket;
+    this.readBuffer = Buffer.alloc(0);
 
     socket.on('connect', () => {
       this.isConnected = true;
       this.isConnecting = false;
+      this.isHandshakeComplete = false;
+      this.lastDispatched = null;
       this.sendHandshake();
 
-      // Handshake takes ~200-300ms to be processed by Discord IPC
-      setTimeout(() => {
-        this.isHandshakeComplete = true;
-        if (this.lastActivity && this.lastActivity.isPlaying) {
-          this.dispatchActivity();
+      // Fallback in case READY frame arrives fragmented or delayed
+      if (this.handshakeFallbackTimer) clearTimeout(this.handshakeFallbackTimer);
+      this.handshakeFallbackTimer = setTimeout(() => {
+        this.handshakeFallbackTimer = null;
+        if (this.isConnected && !this.isHandshakeComplete) {
+          this.isHandshakeComplete = true;
+          this.flushPendingActivity();
         }
-      }, 300);
+      }, 1200);
     });
 
-    socket.on('data', (data) => {
-      try {
-        if (data.length >= 8) {
-          const op = data.readInt32LE(0);
-          if (op === OPCODE_PING) {
-            this.sendPacket(OPCODE_PONG, {});
-          } else if (op === OPCODE_FRAME) {
-            this.isHandshakeComplete = true;
-          }
-        }
-      } catch {}
+    socket.on('data', (chunk: Buffer) => {
+      this.handleIncomingData(chunk);
     });
 
     socket.on('error', (err: any) => {
@@ -123,9 +139,85 @@ class DiscordRpcService {
     });
   }
 
+  private handleIncomingData(chunk: Buffer): void {
+    try {
+      this.readBuffer = Buffer.concat([this.readBuffer, chunk]);
+      // Prevent unbounded growth on malformed stream
+      if (this.readBuffer.length > 512 * 1024) {
+        this.readBuffer = Buffer.alloc(0);
+        return;
+      }
+
+      while (this.readBuffer.length >= 8) {
+        const op = this.readBuffer.readInt32LE(0);
+        const len = this.readBuffer.readInt32LE(4);
+        if (len < 0 || len > 256 * 1024) {
+          this.readBuffer = Buffer.alloc(0);
+          return;
+        }
+        if (this.readBuffer.length < 8 + len) {
+          // Wait for remaining bytes of this frame
+          return;
+        }
+
+        const payloadBuf = this.readBuffer.subarray(8, 8 + len);
+        this.readBuffer = this.readBuffer.subarray(8 + len);
+
+        if (op === OPCODE_PING) {
+          this.sendPacket(OPCODE_PONG, {});
+        } else if (op === OPCODE_CLOSE) {
+          console.warn('[DiscordRPC] Received OPCODE_CLOSE from Discord:', payloadBuf.toString('utf8'));
+          this.handleSocketError();
+          return;
+        } else if (op === OPCODE_FRAME) {
+          let msg: any = null;
+          try {
+            msg = JSON.parse(payloadBuf.toString('utf8'));
+          } catch {}
+
+          if (msg?.evt === 'READY' || !this.isHandshakeComplete) {
+            if (this.handshakeFallbackTimer) {
+              clearTimeout(this.handshakeFallbackTimer);
+              this.handshakeFallbackTimer = null;
+            }
+            const wasReady = this.isHandshakeComplete;
+            this.isHandshakeComplete = true;
+            if (!wasReady) {
+              this.flushPendingActivity();
+            }
+          }
+
+          if (msg?.evt === 'ERROR') {
+            const code = msg?.data?.code;
+            const errMsg = msg?.data?.message || JSON.stringify(msg?.data || {});
+            console.warn(`[DiscordRPC] Discord rejected frame (${msg?.cmd || 'unknown'}): code=${code} ${errMsg}`);
+
+            // If Discord rejected a SET_ACTIVITY with an external artwork URL, retry once with the built-in 'logo' asset
+            if (
+              msg?.cmd === 'SET_ACTIVITY' &&
+              this.lastDispatched &&
+              !this.lastDispatched.isCleared &&
+              !this.lastDispatched.usedFallbackAsset &&
+              this.lastActivity?.isPlaying
+            ) {
+              this.forceFallbackAssetForSignature = this.lastDispatched.signature;
+              this.lastDispatched = null;
+              this.scheduleDispatch(1200);
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
   private handleSocketError(err?: any): void {
     if (err && err.code !== 'ENOENT' && err.code !== 'ECONNREFUSED') {
       console.warn('[DiscordRPC] Socket disconnected / error:', err?.message || err);
+    }
+
+    if (this.handshakeFallbackTimer) {
+      clearTimeout(this.handshakeFallbackTimer);
+      this.handshakeFallbackTimer = null;
     }
 
     if (this.socket) {
@@ -135,9 +227,11 @@ class DiscordRpcService {
       } catch {}
       this.socket = null;
     }
+    this.readBuffer = Buffer.alloc(0);
     this.isConnected = false;
     this.isConnecting = false;
     this.isHandshakeComplete = false;
+    this.lastDispatched = null;
 
     // Plan automatic reconnection (self-healing backoff)
     this.scheduleReconnect(2500);
@@ -181,46 +275,136 @@ class DiscordRpcService {
     });
   }
 
+  private computeSignature(data: DiscordActivityPayload): string {
+    const title = (data.title || '').trim();
+    const artist = (data.artist || '').trim();
+    const artwork = (data.artworkUrl || '').trim();
+    const durationSec = Math.max(0, Math.floor(data.durationSec || 0));
+    const activityType = typeof data.activityType === 'number' ? data.activityType : 2;
+    const ltToken = (data.listenTogetherToken || '').trim();
+    return `${title}|${artist}|${artwork}|${durationSec}|${activityType}|${ltToken}`;
+  }
+
+  private computeTimestamps(data: DiscordActivityPayload): { startTimestamp: number; endTimestamp: number } {
+    const now = Math.floor(Date.now() / 1000);
+    const currentSec = Math.max(0, Math.floor(data.currentSec || 0));
+    const startTimestamp = Math.max(0, now - currentSec);
+    const durationSec = Math.max(0, Math.floor(data.durationSec || 0));
+    const endTimestamp = durationSec > 0 ? startTimestamp + durationSec : startTimestamp + 180;
+    return { startTimestamp, endTimestamp };
+  }
+
+  private isRedundantUpdate(data: DiscordActivityPayload): boolean {
+    if (!this.lastDispatched) return false;
+
+    const wantsClear = !data.title || !data.isPlaying;
+    if (wantsClear) {
+      return this.lastDispatched.isCleared;
+    }
+
+    if (this.lastDispatched.isCleared) return false;
+
+    const sig = this.computeSignature(data);
+    if (sig !== this.lastDispatched.signature) return false;
+
+    // Periodic 5s syncs while playing normally produce the exact same startTimestamp (±1s jitter).
+    // Only re-send SET_ACTIVITY if the user actually seeked (drift >= SEEK_DRIFT_THRESHOLD_SEC).
+    const { startTimestamp, endTimestamp } = this.computeTimestamps(data);
+    const startDrift = Math.abs(startTimestamp - this.lastDispatched.startTimestamp);
+    const endDrift = Math.abs(endTimestamp - this.lastDispatched.endTimestamp);
+    return startDrift < SEEK_DRIFT_THRESHOLD_SEC && endDrift < SEEK_DRIFT_THRESHOLD_SEC;
+  }
+
+  private scheduleDispatch(baseDelayMs: number): void {
+    if (this.dispatchTimer) {
+      clearTimeout(this.dispatchTimer);
+      this.dispatchTimer = null;
+    }
+
+    // Respect Discord's SET_ACTIVITY rate limit by pacing consecutive dispatches
+    const elapsedSinceLast = Date.now() - this.lastDispatchAtMs;
+    const paceWaitMs = Math.max(0, MIN_DISPATCH_INTERVAL_MS - elapsedSinceLast);
+    const delayMs = Math.max(baseDelayMs, paceWaitMs);
+
+    this.dispatchTimer = setTimeout(() => {
+      this.dispatchTimer = null;
+      this.flushPendingActivity();
+    }, delayMs);
+  }
+
+  private flushPendingActivity(): void {
+    const data = this.lastActivity;
+    if (!this.isConnected || !this.socket || this.socket.destroyed) {
+      if (!this.isConnecting) this.connect(0);
+      return;
+    }
+    if (!this.isHandshakeComplete) {
+      return;
+    }
+
+    if (!data || !data.title || !data.isPlaying) {
+      if (!this.lastDispatched?.isCleared) {
+        this.sendClearFrame();
+      }
+      return;
+    }
+
+    if (this.isRedundantUpdate(data)) {
+      return;
+    }
+
+    this.dispatchActivity(data);
+  }
+
   /**
-   * Debounced presence update to protect against Discord IPC rate limiting
-   * when rapidly skipping multiple tracks.
+   * Smart deduplicated & rate-limit-paced presence update.
+   * Ignores redundant periodic heartbeats, absorbs rapid track skips, and avoids
+   * flickering/clearing on brief pauses or track transitions.
    */
   public updatePresence(data: DiscordActivityPayload): void {
     this.lastActivity = data;
 
-    if (this.debounceTimer) {
-      clearTimeout(this.debounceTimer);
-      this.debounceTimer = null;
-    }
-
-    if (!data.title || !data.isPlaying) {
-      this.clearPresence();
-      return;
-    }
-
     if (!this.isConnected || !this.socket || this.socket.destroyed) {
       if (!this.isConnecting) this.connect(0);
       return;
     }
 
-    // Debounce SET_ACTIVITY calls by 400ms
-    this.debounceTimer = setTimeout(() => {
-      this.debounceTimer = null;
-      this.dispatchActivity();
-    }, 400);
+    // If nothing has actually changed compared to what Discord already displays,
+    // do not reset pending timers or waste Discord IPC rate-limit budget.
+    if (!this.dispatchTimer && this.isRedundantUpdate(data)) {
+      return;
+    }
+
+    const wantsClear = !data.title || !data.isPlaying;
+    if (wantsClear) {
+      // Delay clear slightly so track switches / brief pauses don't flicker or burn rate limit
+      this.scheduleDispatch(PAUSE_CLEAR_DEBOUNCE_MS);
+      return;
+    }
+
+    this.scheduleDispatch(RAPID_CHANGE_DEBOUNCE_MS);
   }
 
-  private dispatchActivity(): void {
-    const data = this.lastActivity;
-    if (!data || !data.title || !data.isPlaying) {
-      return;
+  private sanitizeArtworkUrl(rawArtwork: string, signature: string): { url: string; usedFallback: boolean } {
+    if (this.forceFallbackAssetForSignature === signature) {
+      return { url: DEFAULT_ASSET_KEY, usedFallback: true };
     }
+    const trimmed = rawArtwork.trim();
+    if (!trimmed) return { url: DEFAULT_ASSET_KEY, usedFallback: true };
 
-    if (!this.isConnected || !this.socket || this.socket.destroyed) {
-      if (!this.isConnecting) this.connect(0);
-      return;
+    const httpsUrl = trimmed.replace(/^http:\/\//i, 'https://');
+    // Discord enforces a strict 256-character max length on assets.large_image
+    if (
+      httpsUrl.startsWith('https://') &&
+      httpsUrl.length <= 256 &&
+      !/\s/.test(httpsUrl)
+    ) {
+      return { url: httpsUrl, usedFallback: false };
     }
+    return { url: DEFAULT_ASSET_KEY, usedFallback: true };
+  }
 
+  private dispatchActivity(data: DiscordActivityPayload): void {
     const cleanArtist = (data.artist || 'Unknown Artist').trim();
     const rawTitle = data.title || 'Unknown Track';
 
@@ -231,20 +415,16 @@ class DiscordRpcService {
     const stateTrimmed = cleanArtist.length > 128 ? `${cleanArtist.slice(0, 125)}...` : cleanArtist;
     const stateText = stateTrimmed ? (stateTrimmed.length < 2 ? `${stateTrimmed} ` : stateTrimmed) : '';
 
-    // Large image: direct HTTPS URL of album cover, fallback to 'logo'
-    const rawArtwork = (data.artworkUrl || '').trim();
-    let largeImageUrl = DEFAULT_ASSET_KEY;
-    if (rawArtwork && (rawArtwork.startsWith('https://') || rawArtwork.startsWith('http://'))) {
-      largeImageUrl = rawArtwork.replace(/^http:\/\//i, 'https://');
-    }
-
-    const now = Math.floor(Date.now() / 1000);
-    const currentSec = Math.max(0, Math.floor(data.currentSec || 0));
-    const startTimestamp = Math.max(0, now - currentSec);
-    const durationSec = Math.max(0, Math.floor(data.durationSec || 0));
-    const endTimestamp = durationSec > 0 ? startTimestamp + durationSec : startTimestamp + 180;
+    const signature = this.computeSignature(data);
+    const { url: largeImageUrl, usedFallback } = this.sanitizeArtworkUrl(data.artworkUrl || '', signature);
+    const { startTimestamp, endTimestamp } = this.computeTimestamps(data);
 
     const isListening = (typeof data.activityType === 'number' ? data.activityType : 2) === 2;
+
+    const joinUrl = data.listenTogetherToken
+      ? `${LISTEN_TOGETHER_JOIN_URL}?token=${encodeURIComponent(data.listenTogetherToken)}`
+      : '';
+    const hasValidJoinButton = Boolean(joinUrl && joinUrl.length <= 512);
 
     const activity: any = {
       type: isListening ? 2 : 0,
@@ -258,11 +438,11 @@ class DiscordRpcService {
       assets: {
         large_image: largeImageUrl,
       },
-      buttons: data.listenTogetherToken
+      buttons: hasValidJoinButton
         ? [
             {
               label: 'Join Listen Together',
-              url: `${LISTEN_TOGETHER_JOIN_URL}?token=${encodeURIComponent(data.listenTogetherToken)}`,
+              url: joinUrl,
             },
             {
               label: 'Get Otofy',
@@ -277,7 +457,7 @@ class DiscordRpcService {
           ],
     };
 
-    this.sendPacket(OPCODE_FRAME, {
+    const sent = this.sendPacket(OPCODE_FRAME, {
       cmd: 'SET_ACTIVITY',
       args: {
         pid: process.pid,
@@ -285,18 +465,23 @@ class DiscordRpcService {
       },
       nonce: crypto.randomUUID(),
     });
+
+    if (sent) {
+      this.lastDispatchAtMs = Date.now();
+      this.lastDispatched = {
+        isCleared: false,
+        signature,
+        startTimestamp,
+        endTimestamp,
+        usedFallbackAsset: usedFallback,
+      };
+    }
   }
 
-  public clearPresence(): void {
-    this.lastActivity = null;
-    if (this.debounceTimer) {
-      clearTimeout(this.debounceTimer);
-      this.debounceTimer = null;
-    }
-
+  private sendClearFrame(): void {
     if (!this.isConnected || !this.socket || this.socket.destroyed) return;
 
-    this.sendPacket(OPCODE_FRAME, {
+    const sent = this.sendPacket(OPCODE_FRAME, {
       cmd: 'SET_ACTIVITY',
       args: {
         pid: process.pid,
@@ -304,16 +489,41 @@ class DiscordRpcService {
       },
       nonce: crypto.randomUUID(),
     });
+
+    if (sent) {
+      this.lastDispatchAtMs = Date.now();
+      this.lastDispatched = {
+        isCleared: true,
+        signature: '',
+        startTimestamp: 0,
+        endTimestamp: 0,
+        usedFallbackAsset: false,
+      };
+    }
+  }
+
+  public clearPresence(): void {
+    this.lastActivity = null;
+    if (this.dispatchTimer) {
+      clearTimeout(this.dispatchTimer);
+      this.dispatchTimer = null;
+    }
+
+    this.sendClearFrame();
   }
 
   public destroy(): void {
+    if (this.handshakeFallbackTimer) {
+      clearTimeout(this.handshakeFallbackTimer);
+      this.handshakeFallbackTimer = null;
+    }
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (this.debounceTimer) {
-      clearTimeout(this.debounceTimer);
-      this.debounceTimer = null;
+    if (this.dispatchTimer) {
+      clearTimeout(this.dispatchTimer);
+      this.dispatchTimer = null;
     }
     this.clearPresence();
     if (this.socket) {
@@ -323,9 +533,11 @@ class DiscordRpcService {
       } catch {}
       this.socket = null;
     }
+    this.readBuffer = Buffer.alloc(0);
     this.isConnected = false;
     this.isConnecting = false;
     this.isHandshakeComplete = false;
+    this.lastDispatched = null;
   }
 }
 

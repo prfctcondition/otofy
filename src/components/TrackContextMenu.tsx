@@ -18,9 +18,12 @@ import {
   ExternalLink,
   Link2,
   ListPlus,
+  RefreshCw,
 } from 'lucide-react';
 import { Track, Playlist } from '../types';
+import db from '../db/database';
 import repo from '../db/repository';
+import { enqueueSyncOp, toCanonicalCloudTrack } from '../services/otofyCloudService';
 import { useDownloadStore, IDLE_DOWNLOAD } from '../store/downloadStore';
 import { usePlayerStore, cleanTrackId } from '../store/playerStore';
 import { useLibraryStore } from '../store/libraryStore';
@@ -836,6 +839,122 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
             <span>{t.menu.viewArtist} ({track.artist})</span>
           </button>
         )}
+
+      {/* Re-resolve track (Single track only) */}
+      {!isMulti && typeof window !== 'undefined' && Boolean(window.electronAPI?.reResolveTrack) && (
+        <button
+          onClick={() => {
+            const targetTrack = track;
+            const prevSourceId = cleanTrackId(targetTrack.sourceId || targetTrack.id);
+            const isRu = language === 'ru';
+            useToastStore
+              .getState()
+              .info(
+                isRu ? 'Перепоиск трека' : 'Re-resolving track',
+                `${targetTrack.artist} — ${targetTrack.title}`
+              );
+            onClose();
+
+            void (async () => {
+              try {
+                const res = await window.electronAPI!.reResolveTrack!({
+                  title: targetTrack.title,
+                  artist: targetTrack.artist,
+                  artists: targetTrack.artists,
+                  durationSec: targetTrack.durationSec || 0,
+                  excludeSourceIds: prevSourceId ? [prevSourceId] : [],
+                });
+
+                if (!res?.matched || !res.track?.sourceId) {
+                  useToastStore
+                    .getState()
+                    .warning(
+                      isRu ? 'Другой источник не найден' : 'No alternative found',
+                      isRu
+                        ? 'Подходящий вариант не найден на YouTube и SoundCloud'
+                        : 'No matching version found on YouTube or SoundCloud'
+                    );
+                  return;
+                }
+
+                const matched = res.track;
+                const patch: Partial<Track> = {
+                  sourceId: matched.sourceId,
+                  source: matched.source,
+                  sourceLabel: matched.sourceLabel,
+                  externalUrl: matched.externalUrl || targetTrack.externalUrl,
+                  durationSec: matched.durationSec || targetTrack.durationSec,
+                  duration: matched.duration || targetTrack.duration,
+                };
+
+                // Persist to IndexedDB
+                try {
+                  await db.tracks.update(targetTrack.id, patch);
+                  const updatedRow = await db.tracks.get(targetTrack.id);
+                  if (updatedRow) {
+                    const canonical = toCanonicalCloudTrack(updatedRow as any);
+                    if (canonical) {
+                      const pts = await db.playlistTracks.where('trackId').equals(targetTrack.id).toArray();
+                      for (const pt of pts) {
+                        await enqueueSyncOp({
+                          type: 'add_track',
+                          playlistClientId: pt.playlistId,
+                          track: canonical,
+                          position: pt.position,
+                          addedAt: pt.addedAt,
+                        });
+                      }
+                    }
+                  }
+                } catch {}
+
+                const updatedTrack: Track = { ...targetTrack, ...patch };
+
+                // Refresh in-memory playlist tracks view
+                useLibraryStore.setState((state) => ({
+                  currentPlaylistTracks: state.currentPlaylistTracks.map((tItem) =>
+                    tItem.id === targetTrack.id ? { ...tItem, ...patch } : tItem
+                  ),
+                }));
+
+                // Refresh player queue & reload stream if this track is currently active
+                const player = usePlayerStore.getState();
+                const updatedQueue = player.queue.map((qItem) =>
+                  qItem.id === targetTrack.id ? { ...qItem, ...patch } : qItem
+                );
+                const isActive = player.activeTrack?.id === targetTrack.id;
+                usePlayerStore.setState({
+                  queue: updatedQueue,
+                  ...(isActive ? { activeTrack: updatedTrack } : {}),
+                });
+
+                if (isActive) {
+                  void usePlayerStore.getState().playTrack(updatedTrack, updatedQueue);
+                }
+
+                useToastStore
+                  .getState()
+                  .success(
+                    isRu ? 'Трек перенайден' : 'Track re-resolved',
+                    `${matched.matchedTitle || targetTrack.title} (${matched.source})`
+                  );
+              } catch (err) {
+                console.warn('[TrackContextMenu] Re-resolve failed:', err);
+                useToastStore
+                  .getState()
+                  .error(
+                    isRu ? 'Ошибка перепоиска' : 'Re-resolve failed',
+                    isRu ? 'Не удалось найти замену для трека' : 'Could not re-resolve this track'
+                  );
+              }
+            })();
+          }}
+          className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-black/[0.05] dark:hover:bg-white/10 transition-colors text-left cursor-pointer"
+        >
+          <RefreshCw size={15} className="text-[#64748B] dark:text-white/70" />
+          <span>{language === 'ru' ? 'Перенайти трек' : 'Re-resolve track'}</span>
+        </button>
+      )}
 
       {/* Open Link in Browser (Single track only) */}
       {!isMulti && (

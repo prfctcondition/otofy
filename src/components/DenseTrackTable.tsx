@@ -330,7 +330,7 @@ const TrackRow = React.memo<TrackRowProps>(({
       onClick={(e) => onRowClick(e, track, index)}
       onDoubleClick={() => onDoubleClick(track)}
       onContextMenu={(e) => onOpenContextMenu(e, track)}
-      className={`group grid grid-cols-[36px_minmax(0,1fr)_120px] md:grid-cols-[36px_minmax(0,1fr)_minmax(120px,220px)_120px] lg:grid-cols-[36px_minmax(0,4fr)_minmax(140px,2.5fr)_140px_130px] items-center gap-3 px-3 h-[58px] rounded-xl text-xs transition-colors duration-100 relative border select-none ${
+      className={`group track-table-row items-center gap-3 px-3 h-[58px] rounded-xl text-xs transition-colors duration-100 relative border select-none ${
         isReorderable ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
       } ${
         isDragged ? 'opacity-40 scale-[0.99] border-dashed border-[#142347]/40 bg-[#142347]/5 dark:border-white/40 dark:bg-white/5' : ''
@@ -444,7 +444,7 @@ const TrackRow = React.memo<TrackRowProps>(({
         </div>
       </div>
 
-      <div className="hidden md:flex items-center gap-2 min-w-0">
+      <div className="track-table-col-album items-center gap-2 min-w-0">
         <span
           draggable={false}
           onMouseDown={(e) => e.stopPropagation()}
@@ -464,7 +464,7 @@ const TrackRow = React.memo<TrackRowProps>(({
         <div className="shrink-0">{renderSourceBadge(track.source)}</div>
       </div>
 
-      <div className="hidden lg:flex items-center text-xs text-[#64748B] dark:text-white/70 min-w-0 truncate">
+      <div className="track-table-col-meta items-center text-xs text-[#64748B] dark:text-white/70 min-w-0 truncate">
         {metaColumnText}
       </div>
 
@@ -1214,15 +1214,15 @@ export const DenseTrackTable: React.FC<DenseTrackTableProps> = ({
       ref={tableRef}
       id="dense-track-table"
       onClick={handleContainerClick}
-      className="w-full px-6 py-2 select-none"
+      className="w-full px-6 py-2 select-none track-table-cq"
     >
-      <div className="grid grid-cols-[36px_minmax(0,1fr)_120px] md:grid-cols-[36px_minmax(0,1fr)_minmax(120px,220px)_120px] lg:grid-cols-[36px_minmax(0,4fr)_minmax(140px,2.5fr)_140px_130px] items-center gap-3 px-3 py-2 border-b border-black/[0.05] dark:border-white/[0.08] text-[11px] font-bold text-[#94A3B8] dark:text-white/70 uppercase tracking-wider">
+      <div className="track-table-row items-center gap-3 px-3 py-2 border-b border-black/[0.05] dark:border-white/[0.08] text-[11px] font-bold text-[#94A3B8] dark:text-white/70 uppercase tracking-wider">
         <div className="w-9 shrink-0 flex items-center justify-center">
           {hideTrackNumber ? '' : (t.table.trackNumber || '#')}
         </div>
         <div className="min-w-0 flex items-center">{t.table.title}</div>
-        <div className="hidden md:flex items-center min-w-0">{t.table.album}</div>
-        <div className="hidden lg:flex items-center min-w-0">
+        <div className="track-table-col-album items-center min-w-0">{t.table.album}</div>
+        <div className="track-table-col-meta items-center min-w-0">
           {tracklistSortBy === 'popularity'
             ? t.table.popularity
             : (isArtist || isAlbum)

@@ -505,6 +505,18 @@ declare global {
         matchedCount: number;
         skippedCount: number;
       }>;
+      reResolveTrack?: (payload: {
+        title: string;
+        artist: string;
+        artists?: string[];
+        durationSec?: number;
+        durationMs?: number;
+        excludeSourceIds?: string[];
+      }) => Promise<{
+        matched: boolean;
+        track: (Track & { matchedTitle?: string; matchedArtist?: string }) | null;
+        error?: string;
+      }>;
       onSpotifyImportProgress?: (
         callback: (data: {
           current: number;
