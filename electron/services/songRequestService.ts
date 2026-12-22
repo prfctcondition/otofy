@@ -837,11 +837,38 @@ class SongRequestService {
             message: 'YouTube song requests are disabled in Otofy.',
           };
         }
+        const targetVideoId = detected.videoId;
         const searchRes = await searchService.searchAll(trimmed, 'YT', 'raw');
-        let best = searchRes.results.find((r) => r.source === 'YT');
+        // Strict videoId check: NEVER accept an unrelated fuzzy search result for a direct YouTube URL!
+        let best = searchRes.results.find(
+          (r) => r.source === 'YT' && (r.sourceId === targetVideoId || r.id === targetVideoId)
+        );
         if (!best) {
-          const idRes = await searchService.searchAll(detected.videoId, 'YT', 'raw');
-          best = idRes.results.find((r) => r.sourceId === detected.videoId || r.source === 'YT');
+          // Direct oEmbed fallback for the exact videoId
+          try {
+            const oembedRes = await fetch(
+              `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${targetVideoId}`)}&format=json`,
+              { signal: AbortSignal.timeout(4000) }
+            );
+            if (oembedRes.ok) {
+              const oembed: any = await oembedRes.json();
+              const rawArtist = String(oembed?.author_name || '').replace(/\s*-\s*Topic$/i, '').trim();
+              const { title, artist } = cleanArtistAndTitle(String(oembed?.title || 'Untitled'), rawArtist);
+              best = {
+                id: targetVideoId,
+                title,
+                artist: artist || rawArtist || 'YouTube',
+                album: `${artist || rawArtist || 'YouTube'} Single`,
+                duration: '0:00',
+                durationSec: 0,
+                source: 'YT',
+                sourceLabel: 'YouTube Music',
+                artworkUrl: oembed?.thumbnail_url || `https://i.ytimg.com/vi/${targetVideoId}/hqdefault.jpg`,
+                sourceId: targetVideoId,
+                externalUrl: `https://music.youtube.com/watch?v=${targetVideoId}`,
+              };
+            }
+          } catch {}
         }
         if (!best) {
           return { reason: 'not_found', message: 'Could not find or load that YouTube track.' };

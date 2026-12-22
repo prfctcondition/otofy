@@ -517,9 +517,9 @@ async function searchAll(
     if (detected.type === 'yt_track') {
       try {
         const yt = await innertubeService.getInnertube();
-        let info: any = await withTimeout(yt.getBasicInfo(detected.videoId), URL_RESOLVE_TIMEOUT_MS, null);
+        let info: any = await withTimeout(yt.getBasicInfo(detected.videoId), Math.max(URL_RESOLVE_TIMEOUT_MS, 6000), null);
         if (!info?.basic_info) {
-          info = await withTimeout(yt.getInfo(detected.videoId), URL_RESOLVE_TIMEOUT_MS, null);
+          info = await withTimeout(yt.getInfo(detected.videoId), Math.max(URL_RESOLVE_TIMEOUT_MS, 6000), null);
         }
         if (info && info.basic_info) {
           const b = info.basic_info;
@@ -528,7 +528,7 @@ async function searchAll(
           const secs = durSec % 60;
           const durStr = `${mins}:${secs.toString().padStart(2, '0')}`;
           const rawArt = b.thumbnail?.[0]?.url || `https://i.ytimg.com/vi/${detected.videoId}/hqdefault.jpg`;
-          const rawArtist = b.author || '';
+          const rawArtist = (b.author || '').replace(/\s*-\s*Topic$/i, '').trim();
           const { title, artist } = cleanArtistAndTitle(b.title || 'Untitled', rawArtist);
 
           const trackResult: SearchResult = {
@@ -558,6 +558,41 @@ async function searchAll(
       } catch (err) {
         console.warn('[searchService] Direct YT track resolution failed:', err);
       }
+
+      // Fast oEmbed fallback so direct YouTube links still resolve cleanly when InnerTube getBasicInfo times out
+      try {
+        const oembedRes = await withTimeout(
+          fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${detected.videoId}`)}&format=json`),
+          4000,
+          null
+        );
+        if (oembedRes && oembedRes.ok) {
+          const oembed: any = await oembedRes.json();
+          const rawArtist = String(oembed?.author_name || '').replace(/\s*-\s*Topic$/i, '').trim();
+          const { title, artist } = cleanArtistAndTitle(String(oembed?.title || 'Untitled'), rawArtist);
+          const trackResult: SearchResult = {
+            id: detected.videoId,
+            title,
+            artist: artist || rawArtist || 'YouTube',
+            album: `${artist || rawArtist || 'YouTube'} Single`,
+            duration: '0:00',
+            durationSec: 0,
+            source: 'YT',
+            sourceLabel: 'YouTube Music',
+            artworkUrl: oembed?.thumbnail_url || `https://i.ytimg.com/vi/${detected.videoId}/hqdefault.jpg`,
+            sourceId: detected.videoId,
+            externalUrl: `https://music.youtube.com/watch?v=${detected.videoId}`,
+          };
+          const resp: UnifiedSearchResponse = {
+            artistCard: undefined,
+            resolvedType: 'track',
+            results: [trackResult],
+          };
+          searchServiceCache.set(cacheKey, resp);
+          return resp;
+        }
+      } catch {}
+
       return { artistCard: undefined, resolvedType: 'track', results: [] };
     }
 

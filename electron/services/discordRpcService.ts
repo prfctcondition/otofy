@@ -20,8 +20,8 @@ const PAUSE_CLEAR_DEBOUNCE_MS = 1500;
 const MIN_DISPATCH_INTERVAL_MS = 4000;
 const SEEK_DRIFT_THRESHOLD_SEC = 4;
 // If Discord hangs proxying an external cover URL via /external-assets, fall back to built-in 'logo'
-const EXTERNAL_ASSET_ACK_TIMEOUT_MS = 2500;
-const EXTERNAL_ASSET_COOLDOWN_MS = 5 * 60 * 1000;
+const EXTERNAL_ASSET_ACK_TIMEOUT_MS = 4000;
+const EXTERNAL_ASSET_COOLDOWN_MS = 30 * 1000;
 
 export interface DiscordActivityPayload {
   title?: string;
