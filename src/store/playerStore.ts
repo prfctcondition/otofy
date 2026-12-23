@@ -37,6 +37,7 @@ interface PlayerState {
   cachedTracks: Track[];
   playbackHistory: Track[];
   queueSource?: 'playlist' | 'album' | 'artist' | 'radio' | 'single';
+  activeQueueContextId: string | null;
 }
 
 export interface PlayTrackOptions {
@@ -66,6 +67,8 @@ interface PlayerActions {
   toggleMute: () => void;
   toggleShuffle: () => void;
   cycleRepeat: () => void;
+  hydratePlaybackModes: () => Promise<void>;
+  setActiveQueueContextId: (contextId: string | null) => void;
   setCurrentTime: (time: number) => void;
   setDuration: (duration: number) => void;
   setIsPlaying: (playing: boolean) => void;
@@ -881,6 +884,53 @@ const STORAGE_KEY_LAST_TRACK = 'otofy_last_active_track';
 const STORAGE_KEY_LAST_QUEUE = 'otofy_last_queue';
 const STORAGE_KEY_LAST_QUEUE_INDEX = 'otofy_last_queue_index';
 const STORAGE_KEY_LAST_QUEUE_SOURCE = 'otofy_last_queue_source';
+const STORAGE_KEY_SHUFFLE = 'otofy_shuffle_enabled';
+const STORAGE_KEY_REPEAT = 'otofy_repeat_mode';
+const DB_KEY_SHUFFLE = 'player_shuffle_enabled';
+const DB_KEY_REPEAT = 'player_repeat_mode';
+const MAX_PERSISTED_QUEUE_TRACKS = 150;
+
+let userChangedShuffleThisSession = false;
+let userChangedRepeatThisSession = false;
+
+export const getInitialSavedShuffle = (): boolean => {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      return localStorage.getItem(STORAGE_KEY_SHUFFLE) === 'true';
+    } catch {}
+  }
+  return false;
+};
+
+export const getInitialSavedRepeatMode = (): 'off' | 'all' | 'one' => {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_REPEAT);
+      if (raw === 'off' || raw === 'all' || raw === 'one') {
+        return raw;
+      }
+    } catch {}
+  }
+  return 'off';
+};
+
+const persistSavedShuffle = (enabled: boolean) => {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      localStorage.setItem(STORAGE_KEY_SHUFFLE, String(enabled));
+    } catch {}
+  }
+  void repo.setSetting(DB_KEY_SHUFFLE, String(enabled)).catch(() => {});
+};
+
+const persistSavedRepeatMode = (mode: 'off' | 'all' | 'one') => {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      localStorage.setItem(STORAGE_KEY_REPEAT, mode);
+    } catch {}
+  }
+  void repo.setSetting(DB_KEY_REPEAT, mode).catch(() => {});
+};
 
 export const getInitialSavedVolume = (): number => {
   if (typeof window !== 'undefined' && window.localStorage) {
@@ -973,9 +1023,24 @@ const persistLastActiveTrack = (track: Track | null) => {
 const persistLastQueue = (queue: Track[], queueIndex: number, queueSource?: string) => {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    const cleanQueue = queue.map((t) => sanitizeTrackForStorage(t));
+    // Cap persisted queue size around queueIndex so localStorage never hits the 5MB QuotaExceededError
+    let sliced = queue;
+    let adjustedIndex = queueIndex;
+    if (queue.length > MAX_PERSISTED_QUEUE_TRACKS) {
+      const safeIdx = Math.max(0, Math.min(queue.length - 1, queueIndex));
+      const half = Math.floor(MAX_PERSISTED_QUEUE_TRACKS / 2);
+      let start = Math.max(0, safeIdx - half);
+      let end = start + MAX_PERSISTED_QUEUE_TRACKS;
+      if (end > queue.length) {
+        end = queue.length;
+        start = Math.max(0, end - MAX_PERSISTED_QUEUE_TRACKS);
+      }
+      sliced = queue.slice(start, end);
+      adjustedIndex = safeIdx - start;
+    }
+    const cleanQueue = sliced.map((t) => sanitizeTrackForStorage(t));
     localStorage.setItem(STORAGE_KEY_LAST_QUEUE, JSON.stringify(cleanQueue));
-    localStorage.setItem(STORAGE_KEY_LAST_QUEUE_INDEX, String(queueIndex));
+    localStorage.setItem(STORAGE_KEY_LAST_QUEUE_INDEX, String(adjustedIndex));
     if (queueSource) {
       localStorage.setItem(STORAGE_KEY_LAST_QUEUE_SOURCE, queueSource);
     }
@@ -994,6 +1059,8 @@ const initialSavedVolume = getInitialSavedVolume();
 const initialSavedQueue = getInitialLastQueue();
 const initialSavedQueueIndex = getInitialLastQueueIndex();
 const initialSavedQueueSource = getInitialLastQueueSource();
+const initialSavedShuffle = getInitialSavedShuffle();
+const initialSavedRepeatMode = getInitialSavedRepeatMode();
 
 const resolvedInitialQueue = initialSavedQueue.length > 0 ? initialSavedQueue : (initialSavedTrack ? [initialSavedTrack] : []);
 let resolvedInitialIndex = -1;
@@ -1132,13 +1199,14 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
   queue: resolvedInitialQueue,
   queueIndex: resolvedInitialIndex,
   queueSource: initialSavedQueueSource,
+  activeQueueContextId: null,
   isPlaying: false,
   currentTime: 0,
   duration: initialTrackDuration,
   volume: initialSavedVolume,
   isMuted: initialSavedVolume === 0,
-  isShuffle: false,
-  repeatMode: 'off',
+  isShuffle: initialSavedShuffle,
+  repeatMode: initialSavedRepeatMode,
   isSeeking: false,
   isBuffering: false,
   playbackError: null,
@@ -2039,18 +2107,54 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
   },
 
   toggleShuffle: () => {
+    userChangedShuffleThisSession = true;
     const next = !get().isShuffle;
     if (next) {
       resetShuffleHistory(get().queueIndex);
     }
+    persistSavedShuffle(next);
     set({ isShuffle: next });
   },
 
   cycleRepeat: () => {
+    userChangedRepeatThisSession = true;
     const modes: Array<'off' | 'all' | 'one'> = ['off', 'all', 'one'];
     const next = modes[(modes.indexOf(get().repeatMode) + 1) % modes.length];
+    persistSavedRepeatMode(next);
     set({ repeatMode: next });
   },
+
+  hydratePlaybackModes: async () => {
+    try {
+      const [dbShuffle, dbRepeat] = await Promise.all([
+        repo.getSetting(DB_KEY_SHUFFLE),
+        repo.getSetting(DB_KEY_REPEAT),
+      ]);
+      const patch: Partial<PlayerState> = {};
+      if (!userChangedShuffleThisSession && (dbShuffle === 'true' || dbShuffle === 'false')) {
+        const nextShuffle = dbShuffle === 'true';
+        if (nextShuffle !== get().isShuffle) {
+          patch.isShuffle = nextShuffle;
+        }
+        try {
+          localStorage.setItem(STORAGE_KEY_SHUFFLE, dbShuffle);
+        } catch {}
+      }
+      if (!userChangedRepeatThisSession && (dbRepeat === 'off' || dbRepeat === 'all' || dbRepeat === 'one')) {
+        if (dbRepeat !== get().repeatMode) {
+          patch.repeatMode = dbRepeat;
+        }
+        try {
+          localStorage.setItem(STORAGE_KEY_REPEAT, dbRepeat);
+        } catch {}
+      }
+      if (Object.keys(patch).length > 0) {
+        set(patch);
+      }
+    } catch {}
+  },
+
+  setActiveQueueContextId: (contextId: string | null) => set({ activeQueueContextId: contextId }),
 
   setCurrentTime: (time: number) => set({ currentTime: time }),
   setDuration: (duration: number) => set({ duration: duration }),

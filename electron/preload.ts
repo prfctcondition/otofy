@@ -55,8 +55,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   getArtistDetails: (artistName: string, source?: 'YT' | 'SC', browseId?: string) =>
     ipcRenderer.invoke('music:get-artist-details', { artistName, source, browseId }),
-  getArtistFullTracks: (channelId: string, artistName?: string) =>
-    ipcRenderer.invoke('music:get-artist-full-tracks', { channelId, artistName }),
+  getArtistFullTracks: (channelId: string, artistName?: string, source?: 'YT' | 'SC') =>
+    ipcRenderer.invoke('music:get-artist-full-tracks', { channelId, artistName, source }),
   getAlbum: (browseId: string, source?: 'YT' | 'SC') =>
     ipcRenderer.invoke('music:get-album', { browseId, source }),
   getLyrics: (videoId: string) =>

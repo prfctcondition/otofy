@@ -281,16 +281,23 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
     if (playlist.type !== 'Artist') return '';
     let tracksCount = totalSongCount || (tracks ? tracks.length : 0);
     if (tracksCount === 0 && playlist.creator) {
-      const match = playlist.creator.match(/([0-9]+)\s+Official/i);
+      const match = playlist.creator.match(/([0-9]+)\s+(?:Official|Tracks)/i);
       if (match) tracksCount = parseInt(match[1], 10);
     }
+
+    const effectiveSource: 'YT' | 'SC' =
+      playlist.source ||
+      currentArtistDetails?.source ||
+      (playlist.externalUrl?.includes('soundcloud.com') || currentArtistDetails?.externalUrl?.includes('soundcloud.com')
+        ? 'SC'
+        : 'YT');
 
     let audience = currentArtistDetails?.subscribers;
     if (!audience && playlist.creator) {
       const parts = playlist.creator.split(/[•·]|\u00E2\u20AC\u00A2/);
       for (const p of parts) {
         const trimmed = p.trim();
-        if (/([0-9.,KkMmBb]+)/.test(trimmed) && !trimmed.includes('Official') && !trimmed.includes('Releases')) {
+        if (/([0-9.,KkMmBb]+)/.test(trimmed) && !trimmed.includes('Official') && !trimmed.includes('Tracks') && !trimmed.includes('Releases')) {
           audience = trimmed;
           break;
         }
@@ -307,9 +314,10 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
       tracksCount,
       audience,
       releaseCount,
+      source: effectiveSource,
       t,
     });
-  }, [playlist.type, playlist.creator, totalSongCount, tracks, currentArtistDetails, t]);
+  }, [playlist.type, playlist.creator, playlist.source, playlist.externalUrl, totalSongCount, tracks, currentArtistDetails, t]);
 
   // Dynamic Spotify / Liked Songs style square artwork rendering
   const renderCoverArtwork = () => {
@@ -431,7 +439,7 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
             {/* Category / Type Badge */}
             <div className="flex items-center gap-2 mb-2 flex-wrap">
               <span className="text-[11px] font-black uppercase tracking-wider text-[#142347] dark:text-white bg-white/70 dark:bg-white/10 px-2.5 py-0.5 rounded-full border border-white/95 dark:border-white/15 shadow-[inset_0_1px_1px_#FFFFFF,0_1px_3px_rgba(0,0,0,0.04)] dark:shadow-none">
-                {playlist.type || 'Playlist'}
+                {playlist.type === 'Album' && playlist.releaseType ? playlist.releaseType : (playlist.type || 'Playlist')}
               </span>
               {(playlist.isSynced || playlist.id.startsWith('pl-yt-') || playlist.id.startsWith('pl-sc-')) && (
                 <span
@@ -451,7 +459,7 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
                 <Sparkles size={12} className="text-[#142347] dark:text-white" />
                 Hi-Res Master Audio
               </span>
-              {playlist.externalUrl && (
+              {playlist.externalUrl && playlist.type !== 'Artist' && playlist.type !== 'Album' && (
                 <>
                   <span className="text-[#94A3B8] dark:text-white/40">·</span>
                   <a
@@ -558,7 +566,7 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
               {playlist.type !== 'Artist' && (
                 <>
                   <span>·</span>
-                  <span>{playlist.type === 'Album' ? t.library.albumSingle : t.hero.publicPlaylist}</span>
+                  <span>{playlist.type === 'Album' ? (playlist.releaseType || t.library.albumSingle) : t.hero.publicPlaylist}</span>
                   <span>·</span>
                   <span className="font-semibold text-[#142347] dark:text-white">
                     {totalSongCount} {t.hero.songsCount}, {formattedDuration}
@@ -697,11 +705,18 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
             {/* External Official Link Button (YouTube Music ↗ / SoundCloud ↗) */}
             {(playlist.type === 'Artist' || playlist.type === 'Album') && (
               (() => {
-                let targetUrl = playlist.externalUrl || (playlist as any).artistUrl;
+                let targetUrl =
+                  playlist.externalUrl ||
+                  (playlist as any).artistUrl ||
+                  (playlist.type === 'Artist' ? currentArtistDetails?.externalUrl : undefined);
                 if (!targetUrl && playlist.type === 'Artist') {
                   const channelId = currentArtistDetails?.channelId || currentArtistDetails?.browseId;
                   if (channelId && channelId.startsWith('UC')) {
                     targetUrl = `https://music.youtube.com/channel/${channelId}`;
+                  } else if (currentArtistDetails?.source === 'SC' || playlist.source === 'SC') {
+                    // Fallback to artist's SoundCloud permalink from their loaded tracks when profile URL is missing
+                    const trackArtistUrl = tracks?.find((tr) => tr.artistUrl?.includes('soundcloud.com'))?.artistUrl;
+                    if (trackArtistUrl) targetUrl = trackArtistUrl;
                   }
                 }
                 if (!targetUrl && playlist.type === 'Album') {
@@ -714,7 +729,12 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
                 if (!targetUrl || targetUrl.includes('/search?') || targetUrl.includes('/search/')) {
                   return null;
                 }
-                const isSC = targetUrl.includes('soundcloud.com') || playlist.id?.startsWith('artist-sc-') || playlist.creator?.toLowerCase().includes('soundcloud');
+                const isSC =
+                  targetUrl.includes('soundcloud.com') ||
+                  playlist.source === 'SC' ||
+                  currentArtistDetails?.source === 'SC' ||
+                  playlist.id?.startsWith('artist-sc-') ||
+                  playlist.creator?.toLowerCase().includes('soundcloud');
                 const label = isSC ? 'SoundCloud' : 'YouTube Music';
                 return (
                   <button
@@ -883,11 +903,17 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
 
                   {/* Open Official Artist Channel / Official Album */}
                   {(() => {
-                    let externalLinkUrl = playlist.externalUrl || (playlist as any).artistUrl;
+                    let externalLinkUrl =
+                      playlist.externalUrl ||
+                      (playlist as any).artistUrl ||
+                      (playlist.type === 'Artist' ? currentArtistDetails?.externalUrl : undefined);
                     if (!externalLinkUrl && playlist.type === 'Artist') {
                       const channelId = currentArtistDetails?.channelId || currentArtistDetails?.browseId;
                       if (channelId && channelId.startsWith('UC')) {
                         externalLinkUrl = `https://music.youtube.com/channel/${channelId}`;
+                      } else if (currentArtistDetails?.source === 'SC' || playlist.source === 'SC') {
+                        const trackArtistUrl = tracks?.find((tr) => tr.artistUrl?.includes('soundcloud.com'))?.artistUrl;
+                        if (trackArtistUrl) externalLinkUrl = trackArtistUrl;
                       }
                     }
                     if (!externalLinkUrl && playlist.type === 'Album') {
@@ -901,6 +927,8 @@ export const LiquidHeroHeader: React.FC<LiquidHeroHeaderProps> = ({
                     }
                     const isSC =
                       externalLinkUrl.includes('soundcloud.com') ||
+                      playlist.source === 'SC' ||
+                      currentArtistDetails?.source === 'SC' ||
                       playlist.id?.startsWith('artist-sc-') ||
                       playlist.creator?.toLowerCase().includes('soundcloud');
                     const platformName = isSC ? 'SoundCloud' : 'YouTube Music';

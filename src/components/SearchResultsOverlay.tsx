@@ -146,6 +146,8 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
 
   const handlePlay = (result: SearchResult) => {
     const track = resultToTrack(result);
+    // Playing a standalone search track detaches from any previously active playlist context
+    usePlayerStore.getState().setActiveQueueContextId(null);
     playTrack(track, [track]);
     onClose();
   };
@@ -613,12 +615,19 @@ export const SearchResultsOverlay: React.FC<SearchResultsOverlayProps> = ({
                     <span className="font-bold text-sm text-[#142347] dark:text-white truncate">
                       {artistCard.name}
                     </span>
-                    <span className="flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-600 text-white shadow-xs">
-                      <Sparkles size={10} /> Official Artist
+                    <span
+                      className={`flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded text-white shadow-xs ${
+                        artistCard.source === 'SC' ? 'bg-orange-500' : 'bg-red-600'
+                      }`}
+                    >
+                      <Sparkles size={10} /> {artistCard.source === 'SC' ? 'SoundCloud' : 'Official Artist'}
                     </span>
                   </div>
                   <span className="text-xs text-[#334155] dark:text-white/80 font-semibold truncate mt-0.5">
-                    {artistCard.subtitle || 'Official YouTube Music Channel & Discography'}
+                    {artistCard.subtitle ||
+                      (artistCard.source === 'SC'
+                        ? 'SoundCloud Artist & Discography'
+                        : 'Official YouTube Music Channel & Discography')}
                   </span>
                 </div>
               </div>

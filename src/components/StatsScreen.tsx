@@ -133,7 +133,7 @@ export const StatsScreen: React.FC = () => {
   const maxDayValue = stats ? Math.max(1, ...stats.dayOfWeekDistribution) : 1;
 
   return (
-    <div className="flex-1 overflow-y-auto px-4 sm:px-6 md:px-8 lg:px-10 py-6 sm:py-8 select-none">
+    <div id="stats-screen" className="flex-1 overflow-y-auto px-4 sm:px-6 md:px-8 lg:px-10 py-6 sm:py-8 select-none">
       <div className="max-w-6xl mx-auto space-y-6 mb-8">
         <div className="flex items-center gap-3.5">
           <button

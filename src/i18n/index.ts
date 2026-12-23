@@ -64,17 +64,26 @@ export function formatArtistStats(params: {
   tracksCount: number;
   audience?: string;
   releaseCount: number;
+  source?: 'YT' | 'SC';
   t: TranslationSchema;
 }): string {
+  const audienceLower = (params.audience || '').toLowerCase();
+  const isSoundCloud = params.source === 'SC' || audienceLower.includes('follower') || audienceLower.includes('подписч');
+  const songsLabel = isSoundCloud ? params.t.library.tracksCount : params.t.hero.officialSongs;
   const parts: string[] = [
-    `${params.tracksCount} ${params.t.hero.officialSongs}`,
+    `${params.tracksCount} ${songsLabel}`,
     params.t.library.artistSingle,
   ];
   if (params.audience) {
     const audienceStr = params.audience.trim();
     const token = audienceStr.split(' ')[0];
     const cleanAudience = token || audienceStr;
-    parts.push(`${cleanAudience} ${params.t.hero.monthlyAudience}`);
+    if (isSoundCloud) {
+      const followersWord = params.t.library.artistSingle === 'Исполнитель' ? 'подписчиков' : 'followers';
+      parts.push(`${cleanAudience} ${followersWord}`);
+    } else {
+      parts.push(`${cleanAudience} ${params.t.hero.monthlyAudience}`);
+    }
   }
   if (params.releaseCount > 0) {
     parts.push(`${params.releaseCount} ${params.t.hero.releases}`);

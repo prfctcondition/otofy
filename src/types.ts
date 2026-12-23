@@ -164,6 +164,8 @@ export interface Playlist {
   syncSource?: 'youtube' | 'soundcloud';
   removedTrackIds?: string[];
   externalUrl?: string;
+  source?: 'YT' | 'SC';
+  releaseType?: 'Album' | 'EP' | 'Single';
 }
 
 export interface FollowedArtist {
@@ -310,6 +312,7 @@ export interface AlbumDetails {
   artist: string;
   year?: string;
   releaseDate?: string;
+  releaseType?: 'Album' | 'EP' | 'Single';
   artworkUrl?: string;
   browseId: string;
   playlistId?: string;
@@ -467,7 +470,7 @@ declare global {
         tracks: any[];
       }>;
       getArtistDetails?: (artistName: string, source?: 'YT' | 'SC', browseId?: string) => Promise<ArtistDetails>;
-      getArtistFullTracks?: (channelId: string, artistName?: string) => Promise<SearchResult[]>;
+      getArtistFullTracks?: (channelId: string, artistName?: string, source?: 'YT' | 'SC') => Promise<SearchResult[]>;
       getAlbum?: (browseId: string, source?: 'YT' | 'SC') => Promise<AlbumDetails>;
       getLyrics?: (videoId: string) => Promise<string | undefined>;
       analyzeTracksPopularity?: (tracks: Array<{ id: string; sourceId?: string; source?: 'YT' | 'SC' }>) => Promise<Record<string, number>>;

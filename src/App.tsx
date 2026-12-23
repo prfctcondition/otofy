@@ -23,7 +23,7 @@ import { StationItem, MadeForYouItem, QuickAccessItem } from './data/homeData';
 import { apiGetGenreTracks } from './services/musicApiService';
 
 import { usePlayerStore } from './store/playerStore';
-import { useLibraryStore } from './store/libraryStore';
+import { useLibraryStore, registerScrollGetter } from './store/libraryStore';
 import { useSearchStore } from './store/searchStore';
 import { useSettingsStore } from './store/settingsStore';
 import { useCloudAccountStore } from './store/cloudAccountStore';
@@ -181,12 +181,13 @@ export default function App() {
     isQueueOpen,
     isFullscreenLyrics,
   } = libraryStore;
-  const [activeQueuePlaylistId, setActiveQueuePlaylistId] = useState<string | null>(null);
-  const activeQueuePlaylistIdRef = useRef<string | null>(null);
+  const activeQueuePlaylistId = usePlayerStore((s) => s.activeQueueContextId);
+  const activeQueuePlaylistIdRef = useRef<string | null>(activeQueuePlaylistId);
+  activeQueuePlaylistIdRef.current = activeQueuePlaylistId;
 
   const updateActiveQueuePlaylistId = (id: string | null) => {
     activeQueuePlaylistIdRef.current = id;
-    setActiveQueuePlaylistId(id);
+    usePlayerStore.getState().setActiveQueueContextId(id);
   };
 
   const [windowWidth, setWindowWidth] = useState<number>(typeof window !== 'undefined' ? window.innerWidth : 1200);
@@ -312,14 +313,85 @@ export default function App() {
   const mainScrollRef = useRef<HTMLDivElement>(null);
   const mobileScrollRef = useRef<HTMLDivElement>(null);
 
+  const getActiveScrollContainer = useCallback((): HTMLElement | null => {
+    if (viewportMode === 'mobile' && mobileScrollRef.current) {
+      return mobileScrollRef.current;
+    }
+    if (currentView === 'home') return document.getElementById('home-screen-view');
+    if (currentView === 'catalog') return document.getElementById('moods-and-genres-view');
+    if (currentView === 'settings') return document.getElementById('settings-screen');
+    if (currentView === 'stats') return document.getElementById('stats-screen');
+    return mainScrollRef.current || mobileScrollRef.current;
+  }, [currentView, viewportMode]);
+
   useEffect(() => {
-    if (mainScrollRef.current) {
-      mainScrollRef.current.scrollTop = 0;
+    registerScrollGetter(() => getActiveScrollContainer()?.scrollTop ?? 0);
+    return () => registerScrollGetter(null);
+  }, [getActiveScrollContainer]);
+
+  const pendingRestoreScroll = useLibraryStore((s) => s.pendingRestoreScroll);
+  const lastScrollNavKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    const navKey = `${currentView}|${selectedPlaylistId}|${libraryStore.viewingPlaylist?.id ?? ''}|${mobileActiveTab}`;
+    const restore = useLibraryStore.getState().pendingRestoreScroll;
+
+    if (restore) {
+      lastScrollNavKeyRef.current = navKey;
+      const targetScroll = Math.max(0, restore.scrollTop);
+      // Wait for async list reload (only when a history entry was evicted past memory budget)
+      if (currentView === 'playlist' && libraryStore.isLoadingTracks && currentPlaylistTracks.length === 0) {
+        return;
+      }
+      let attempts = 0;
+      let rafId = 0;
+      let cancelled = false;
+      const tryApplyScroll = () => {
+        if (cancelled) return;
+        const el = getActiveScrollContainer();
+        if (el) {
+          el.scrollTop = targetScroll;
+          const reached = targetScroll === 0 || el.scrollTop >= targetScroll - 4;
+          if (reached || attempts >= 10) {
+            useLibraryStore.getState().clearPendingRestoreScroll();
+            return;
+          }
+        }
+        attempts++;
+        if (attempts <= 10) {
+          rafId = requestAnimationFrame(tryApplyScroll);
+        } else {
+          useLibraryStore.getState().clearPendingRestoreScroll();
+        }
+      };
+      rafId = requestAnimationFrame(tryApplyScroll);
+      return () => {
+        cancelled = true;
+        cancelAnimationFrame(rafId);
+      };
     }
-    if (mobileScrollRef.current) {
-      mobileScrollRef.current.scrollTop = 0;
+
+    // Only reset scroll to top on an actual forward/new navigation,
+    // NEVER when pendingRestoreScroll clears or track counts update.
+    if (lastScrollNavKeyRef.current !== navKey) {
+      lastScrollNavKeyRef.current = navKey;
+      if (mainScrollRef.current) {
+        mainScrollRef.current.scrollTop = 0;
+      }
+      if (mobileScrollRef.current) {
+        mobileScrollRef.current.scrollTop = 0;
+      }
     }
-  }, [currentView, selectedPlaylistId, libraryStore.viewingPlaylist?.id, mobileActiveTab]);
+  }, [
+    currentView,
+    selectedPlaylistId,
+    libraryStore.viewingPlaylist?.id,
+    mobileActiveTab,
+    pendingRestoreScroll?.seq,
+    libraryStore.isLoadingTracks,
+    currentPlaylistTracks.length,
+    getActiveScrollContainer,
+  ]);
 
   useEffect(() => {
     const initApp = async () => {
@@ -332,6 +404,7 @@ export default function App() {
 
       await seedDatabaseIfEmpty();
       await libraryStore.loadLibrary();
+      await usePlayerStore.getState().hydratePlaybackModes();
       await useSettingsStore.getState().initFromSystem();
       initAnalyticsTracker();
 
@@ -428,13 +501,18 @@ export default function App() {
     const viewing = currentLib.viewingPlaylist;
     if (!viewing || viewing.type !== 'Artist') return;
     const channelId = currentLib.currentArtistDetails?.channelId || currentLib.currentArtistDetails?.browseId;
-    if (!channelId) return;
+    const artistSource = currentLib.currentArtistDetails?.source || viewing.source;
+    // SoundCloud artist tracks are already paginated inside scResolver.getArtistDetails; never send numeric SC ID to YouTube
+    if (!channelId || artistSource === 'SC' || /^\d+$/.test(channelId)) {
+      setHasMoreTracks(false);
+      return;
+    }
 
     setIsLoadingMoreTracks(true);
     try {
       let fullResults: any[] | null = null;
       if (window.electronAPI?.getArtistFullTracks) {
-        fullResults = await window.electronAPI.getArtistFullTracks(channelId, viewing.title);
+        fullResults = await window.electronAPI.getArtistFullTracks(channelId, viewing.title, artistSource);
       } else {
         const res = await fetch(`/api/music/artist-full-tracks?channelId=${encodeURIComponent(channelId)}&artistName=${encodeURIComponent(viewing.title)}`);
         if (res.ok) {
@@ -709,7 +787,12 @@ export default function App() {
 
   const isCurrentPlaylistActive = useMemo(() => {
     if (!activeTrack || sortedTracks.length === 0) return false;
-    if (activeQueuePlaylistId && activeQueuePlaylistId === currentPlaylist.id) return true;
+    // Strict context check whenever activeQueuePlaylistId is known so opening a different
+    // album/artist/playlist that shares the currently playing track never hijacks Play/Pause
+    if (activeQueuePlaylistId !== null) {
+      return activeQueuePlaylistId === currentPlaylist.id;
+    }
+    // Fallback only immediately after app launch before any playlist/track context is set
     return sortedTracks.some(
       (tr) =>
         tr.id === activeTrack.id ||
@@ -1116,12 +1199,13 @@ export default function App() {
       : undefined;
 
     setHasMoreTracks(false);
-    libraryStore.setCustomPlaylistView(cleanName, [], {
+      libraryStore.setCustomPlaylistView(cleanName, [], {
       id: artistViewId,
       type: 'Artist',
       creator: cleanName,
       description: `${cleanName} Discography`,
       iconName: 'user',
+      source,
       externalUrl: initialExternalUrl,
     });
     libraryStore.setIsLoadingTracks(true);
@@ -1140,19 +1224,23 @@ export default function App() {
               details.avatarUrl = details.topTracks[0].artworkUrl;
             }
             detailsResult = details;
+            const resolvedArtistSource: 'YT' | 'SC' = details.source || source || 'YT';
             const hasReleases = Boolean((details.albums && details.albums.length > 0) || (details.singles && details.singles.length > 0));
             const realTracksCount = Math.max(details.totalTracksCount || 0, details.topTracks ? details.topTracks.length : 0);
-            const moreTracksAvailable = Boolean(
-              details.hasMore ||
-              (details.totalTracksCount && details.totalTracksCount > (details.topTracks?.length || 0)) ||
-              hasReleases
-            );
+            const moreTracksAvailable =
+              resolvedArtistSource !== 'SC' &&
+              Boolean(
+                details.hasMore ||
+                (details.totalTracksCount && details.totalTracksCount > (details.topTracks?.length || 0)) ||
+                hasReleases
+              );
             setHasMoreTracks(moreTracksAvailable);
             libraryStore.setCurrentArtistDetails(details);
 
             if (details.topTracks && details.topTracks.length > 0) {
               const releaseCount = (details.albums?.length || 0) + (details.singles?.length || 0);
-              artistSubtitle = `${realTracksCount} Official Songs${details.subscribers ? ` • ${details.subscribers}` : ''}${releaseCount > 0 ? ` • ${releaseCount} Releases` : ''}`;
+              const tracksWord = resolvedArtistSource === 'SC' ? 'Tracks' : 'Official Songs';
+              artistSubtitle = `${realTracksCount} ${tracksWord}${details.subscribers ? ` • ${details.subscribers}` : ''}${releaseCount > 0 ? ` • ${releaseCount} Releases` : ''}`;
 
               const mappedTracks: Track[] = details.topTracks.map((r, idx) => ({
                 id: `artist-${(r.source || source || 'YT').toLowerCase()}-${cleanName.replace(/\s+/g, '-').toLowerCase()}-${idx}-${r.id || r.sourceId}`,
@@ -1330,6 +1418,11 @@ export default function App() {
       artistTracks = artistTracks.map((t, idx) => ({ ...t, number: idx + 1 }));
       const resolvedArtistTitle = detailsResult?.artist || cleanName;
 
+      const resolvedArtistSource: 'YT' | 'SC' =
+        detailsResult?.source ||
+        source ||
+        (detailsResult?.externalUrl?.includes('soundcloud.com') ? 'SC' : 'YT');
+
       libraryStore.setCustomPlaylistView(resolvedArtistTitle, artistTracks, {
         id: artistViewId,
         type: 'Artist',
@@ -1338,16 +1431,20 @@ export default function App() {
         iconName: 'user',
         gradientFrom: '#4338CA',
         gradientTo: '#6D28D9',
+        source: resolvedArtistSource,
         artworkUrl: detailsResult?.avatarUrl || artistTracks[0]?.artworkUrl,
         externalUrl:
           detailsResult?.externalUrl ||
           (detailsResult?.browseId || browseId
             ? ((detailsResult?.browseId || browseId)!.startsWith('UC')
                 ? `https://music.youtube.com/channel/${detailsResult?.browseId || browseId}`
-                : source === 'SC'
+                : resolvedArtistSource === 'SC'
                 ? ((detailsResult?.browseId || browseId)!.startsWith('http')
                     ? (detailsResult?.browseId || browseId)
-                    : `https://soundcloud.com/${detailsResult?.browseId || browseId}`)
+                    : artistTracks.find((tr) => tr.artistUrl?.includes('soundcloud.com'))?.artistUrl ||
+                      (!/^\d+$/.test(detailsResult?.browseId || browseId || '')
+                        ? `https://soundcloud.com/${detailsResult?.browseId || browseId}`
+                        : undefined))
                 : undefined)
             : undefined),
       });
@@ -1510,6 +1607,8 @@ export default function App() {
         libraryStore.setCustomPlaylistView(resolvedTitle, albumTracks, {
           id: albumViewId,
           type: 'Album',
+          releaseType: albumData.releaseType,
+          source: albumData.source || source,
           creator: `${resolvedArtist}${albumData.year ? ` • ${albumData.year}` : ''}`,
           iconName: 'disc',
           artworkUrl: albumArt || albumTracks[0]?.artworkUrl,
@@ -1959,7 +2058,7 @@ export default function App() {
             libraryStore.createPlaylistFromTracks(title, tracksToSave);
           }}
           onToggleLike={(id, t) => libraryStore.toggleLike(id, t)}
-          onSelectArtist={(a) => handleOpenArtistView(a)}
+          onSelectArtist={(a, src, bId) => handleOpenArtistView(a, src, bId)}
         />
       )}
 

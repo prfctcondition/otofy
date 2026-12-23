@@ -6,7 +6,7 @@ import { PlaceholderArtwork } from './PlaceholderArtwork';
 interface ArtistDiscographySectionProps {
   details: ArtistDetails;
   onSelectAlbum: (browseId?: string, albumTitle?: string, artistName?: string, source?: 'YT' | 'SC') => void;
-  onSelectArtist: (artistName: string, source?: 'YT' | 'SC') => void;
+  onSelectArtist: (artistName: string, source?: 'YT' | 'SC', browseId?: string) => void;
 }
 
 export const ArtistDiscographySection: React.FC<ArtistDiscographySectionProps> = ({
@@ -74,7 +74,7 @@ export const ArtistDiscographySection: React.FC<ArtistDiscographySectionProps> =
                     {album.title}
                   </span>
                   <span className="text-[11px] text-[#64748B] dark:text-white/70 mt-0.5">
-                    {album.year ? album.year : 'Album'}
+                    {album.year ? `${album.type || 'Album'} • ${album.year}` : (album.type || 'Album')}
                   </span>
                 </div>
               );
@@ -126,7 +126,7 @@ export const ArtistDiscographySection: React.FC<ArtistDiscographySectionProps> =
                   {single.title}
                 </span>
                 <span className="text-[11px] text-[#64748B] dark:text-white/70 mt-0.5">
-                  {single.year ? single.year : 'Single'}
+                  {single.year ? `${single.type || 'Single'} • ${single.year}` : (single.type || 'Single')}
                 </span>
               </div>
             );
@@ -147,7 +147,7 @@ export const ArtistDiscographySection: React.FC<ArtistDiscographySectionProps> =
             {details.relatedArtists!.map((rel, idx) => (
               <div
                 key={rel.channelId || `rel-${idx}`}
-                onClick={() => onSelectArtist(rel.name)}
+                onClick={() => onSelectArtist(rel.name, details.source || 'YT', rel.channelId)}
                 className="group flex flex-col items-center p-3 rounded-2xl bg-white/75 dark:bg-white/[0.04] hover:bg-white/90 dark:hover:bg-white/[0.09] border border-white/80 dark:border-white/10 hover:border-white dark:hover:border-white/20 shadow-[0_4px_16px_rgba(0,0,0,0.03)] dark:shadow-none hover:shadow-[0_12px_32px_rgba(0,0,0,0.08)] transition-colors duration-200 cursor-pointer text-center"
               >
                 <div className="relative w-20 h-20 rounded-full overflow-hidden bg-slate-800 border-2 border-white dark:border-white/20 shadow-md mb-2 group-hover:scale-105 transition-transform duration-300">

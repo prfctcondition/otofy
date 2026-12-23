@@ -1009,34 +1009,64 @@ ipcMain.handle('music:get-artist-details', async (_event, { artistName, source, 
   const cleanBrowseId = (browseId || '').trim();
   const cleanName = (artistName || '').trim();
   const isDirectScUrl = cleanBrowseId.startsWith('http') && cleanBrowseId.includes('soundcloud.com');
-  const ytTarget = cleanBrowseId.startsWith('UC') ? cleanBrowseId : (cleanName || cleanBrowseId);
-  const cacheKey = `artist:${(ytTarget || cleanBrowseId).toLowerCase()}:${cleanName.toLowerCase()}`;
+  const isNumericScId = /^\d+$/.test(cleanBrowseId);
+  // Honor explicit source='SC' (or SC URL / numeric SC user ID) instead of forcing YouTube Music
+  const preferSoundCloud = source === 'SC' || isDirectScUrl || isNumericScId;
+  const effectiveSource: 'SC' | 'YT' = preferSoundCloud ? 'SC' : 'YT';
+  const targetForKey = preferSoundCloud
+    ? (isDirectScUrl || isNumericScId ? cleanBrowseId : cleanName)
+    : (cleanBrowseId.startsWith('UC') ? cleanBrowseId : (cleanName || cleanBrowseId));
+  const cacheKey = `artist:${effectiveSource}:${targetForKey.toLowerCase()}:${cleanName.toLowerCase()}`;
   const cached = getIpcCache(cacheKey);
   if (cached) return cached;
 
-  if (isDirectScUrl && !cleanName) {
-    const res = await scResolver.getArtistDetails(cleanBrowseId);
-    if (res) setIpcCache(cacheKey, res);
-    return res;
+  if (preferSoundCloud) {
+    const scTarget = isDirectScUrl || isNumericScId ? cleanBrowseId : (cleanName || cleanBrowseId);
+    try {
+      const scDetails = await scResolver.getArtistDetails(scTarget);
+      if (scDetails && (scDetails.topTracks.length > 0 || scDetails.albums.length > 0 || (scDetails.singles?.length || 0) > 0)) {
+        const normalized = { ...scDetails, source: 'SC' as const };
+        setIpcCache(cacheKey, normalized);
+        return normalized;
+      }
+    } catch (err) {
+      console.warn('[main] soundcloud getArtistDetails failed, falling back to youtube:', err);
+    }
+
+    // Fallback to YouTube only if SoundCloud returned nothing
+    if (cleanName) {
+      try {
+        const ytFallback = await innertubeService.getArtist(cleanName, cleanName);
+        if (ytFallback && (ytFallback.topTracks.length > 0 || ytFallback.albums.length > 0 || ytFallback.singles.length > 0)) {
+          if (!ytFallback.avatarUrl && ytFallback.topTracks.length > 0) {
+            ytFallback.avatarUrl = ytFallback.topTracks[0].artworkUrl;
+          }
+          return { ...ytFallback, source: 'YT' as const };
+        }
+      } catch {}
+    }
+    return null;
   }
 
   try {
+    const ytTarget = cleanBrowseId.startsWith('UC') ? cleanBrowseId : (cleanName || cleanBrowseId);
     const ytDetails = await innertubeService.getArtist(ytTarget, cleanName || undefined);
     if (ytDetails && (ytDetails.topTracks.length > 0 || ytDetails.albums.length > 0 || ytDetails.singles.length > 0)) {
       if (!ytDetails.avatarUrl && ytDetails.topTracks.length > 0) {
         ytDetails.avatarUrl = ytDetails.topTracks[0].artworkUrl;
       }
-      setIpcCache(cacheKey, ytDetails);
-      return ytDetails;
+      const normalized = { ...ytDetails, source: 'YT' as const };
+      setIpcCache(cacheKey, normalized);
+      return normalized;
     }
   } catch (err) {
     console.warn('[main] innertube getArtist failed, falling back to soundcloud:', err);
   }
 
+  // Do NOT cache SC fallback under the YT cache key so YouTube recovers automatically once accessible again
   const scTarget = isDirectScUrl ? cleanBrowseId : (cleanName || cleanBrowseId);
   const fallback = await scResolver.getArtistDetails(scTarget);
-  if (fallback) setIpcCache(cacheKey, fallback);
-  return fallback;
+  return fallback ? { ...fallback, source: 'SC' as const } : fallback;
 });
 
 ipcMain.handle('music:get-album', async (_event, { browseId, source }: { browseId: string; source?: 'YT' | 'SC' }) => {
@@ -1063,7 +1093,12 @@ ipcMain.handle('music:get-album', async (_event, { browseId, source }: { browseI
   return fallback;
 });
 
-ipcMain.handle('music:get-artist-full-tracks', async (_event, { channelId, artistName }: { channelId: string; artistName?: string }) => {
+ipcMain.handle('music:get-artist-full-tracks', async (_event, { channelId, artistName, source }: { channelId: string; artistName?: string; source?: 'YT' | 'SC' }) => {
+  // SoundCloud artist tracks are already paginated (up to 1000) in scResolver.getArtistDetails;
+  // never send a numeric SoundCloud userId into YouTube Music's getArtistFullTracks.
+  if (source === 'SC' || /^\d+$/.test((channelId || '').trim())) {
+    return [];
+  }
   try {
     return await innertubeService.getArtistFullTracks(channelId, artistName);
   } catch (err) {

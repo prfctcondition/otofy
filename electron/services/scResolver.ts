@@ -618,13 +618,57 @@ export async function resolveBySearch(
   return null;
 }
 
+// Classify SoundCloud releases cleanly (SoundCloud often labels 2-track singles/EPs as set_type='album')
+function classifySoundCloudRelease(item: any, trackCountOverride?: number): 'Album' | 'EP' | 'Single' {
+  const setType = String(item?.set_type || '').toLowerCase().trim();
+  if (setType === 'single') return 'Single';
+  if (setType === 'ep') return 'EP';
+
+  const title = String(item?.title || '');
+  if (/\bep\b/i.test(title)) return 'EP';
+  if (/\b(single|сингл)\b/i.test(title)) return 'Single';
+
+  const trackCount =
+    typeof trackCountOverride === 'number' && trackCountOverride >= 0
+      ? trackCountOverride
+      : typeof item?.track_count === 'number'
+      ? item.track_count
+      : Array.isArray(item?.tracks)
+      ? item.tracks.length
+      : 0;
+
+  // Apply track-count filter when SoundCloud marks a short release as generic 'album'
+  if (trackCount > 0 && trackCount <= 2) return 'Single';
+  if (trackCount >= 3 && trackCount <= 6) return 'EP';
+  if (/\b(lp|album|mixtape|альбом)\b/i.test(title)) return 'Album';
+  return 'Album';
+}
+
+function isOfficialSoundCloudRelease(item: any, fromAlbumsEndpoint: boolean): boolean {
+  if (fromAlbumsEndpoint) return true;
+  if (item?.is_album === true) return true;
+  const setType = String(item?.set_type || '').toLowerCase().trim();
+  return setType === 'album' || setType === 'ep' || setType === 'single';
+}
+
 export async function getArtistDetails(artistNameOrId: string) {
   let user: any = null;
+  const cleanTarget = (artistNameOrId || '').trim();
+
+  // Check if artistNameOrId is a direct SoundCloud profile URL
+  if (/^https?:\/\/(www\.|m\.|on\.)?soundcloud\.com\//i.test(cleanTarget)) {
+    try {
+      const resolved = await resolveUrl(cleanTarget);
+      if (resolved && resolved.id && (resolved.kind === 'user' || (resolved.username && !resolved.title))) {
+        user = resolved;
+      }
+    } catch {}
+  }
 
   // Check if artistNameOrId is numeric user ID
-  if (/^\d+$/.test(artistNameOrId)) {
+  if (!user && /^\d+$/.test(cleanTarget)) {
     try {
-      const uRes = await fetchSC(`https://api-v2.soundcloud.com/users/${artistNameOrId}`);
+      const uRes = await fetchSC(`https://api-v2.soundcloud.com/users/${cleanTarget}`);
       if (uRes.ok) user = await uRes.json();
     } catch {}
   }
@@ -918,11 +962,14 @@ export async function getArtistDetails(artistNameOrId: string) {
   }
 
   const albums: Array<{ title: string; year?: string; releaseDate?: string; artworkUrl?: string; browseId?: string; type?: string; source?: 'SC'; externalUrl?: string }> = [];
+  const singles: Array<{ title: string; year?: string; releaseDate?: string; artworkUrl?: string; browseId?: string; type?: string; source?: 'SC'; externalUrl?: string }> = [];
   const seenAlbumIds = new Set<string>();
 
-  const processAlbumItems = (collection: any[]) => {
+  const processAlbumItems = (collection: any[], fromAlbumsEndpoint: boolean) => {
     for (const item of collection || []) {
       if (!item || !item.id) continue;
+      // Do not mix ordinary user-created SoundCloud playlists into official releases
+      if (!isOfficialSoundCloudRelease(item, fromAlbumsEndpoint)) continue;
       const idStr = String(item.id);
       if (seenAlbumIds.has(idStr)) continue;
       seenAlbumIds.add(idStr);
@@ -935,31 +982,38 @@ export async function getArtistDetails(artistNameOrId: string) {
         ? new Date(item.created_at).getFullYear().toString()
         : '';
 
-      albums.push({
-        title: item.title || 'Album',
+      const releaseType = classifySoundCloudRelease(item);
+      const entry = {
+        title: item.title || releaseType,
         year: relYear,
         releaseDate: relDate,
         artworkUrl: rawArt ? rawArt.replace('-large.', '-t500x500.') : (avatarUrl || topTracks[0]?.artworkUrl),
         browseId: idStr,
-        type: item.set_type === 'ep' ? 'EP' : item.set_type === 'single' ? 'Single' : 'Album',
-        source: 'SC',
+        type: releaseType,
+        source: 'SC' as const,
         externalUrl: item.permalink_url || undefined,
-      });
+      };
+
+      if (releaseType === 'Album') {
+        albums.push(entry);
+      } else {
+        singles.push(entry);
+      }
     }
   };
 
   if (albumsRes.status === 'fulfilled' && albumsRes.value.ok) {
     const aData: any = await albumsRes.value.json();
-    processAlbumItems(aData.collection || []);
+    processAlbumItems(aData.collection || [], true);
   }
 
   if (playlistsRes.status === 'fulfilled' && playlistsRes.value.ok) {
     const pData: any = await playlistsRes.value.json();
-    processAlbumItems(pData.collection || []);
+    processAlbumItems(pData.collection || [], false);
   }
 
-  // Fallback: If no albums from user/albums, check topTracks
-  if (albums.length === 0 && topTracks.length > 0) {
+  // Fallback: If no releases from user/albums or official playlists, check track metadata
+  if (albums.length === 0 && singles.length === 0 && topTracks.length > 0) {
     const seenAlbums = new Set<string>();
     for (const t of topTracks) {
       if (t.album && !t.album.includes('Top Track') && !seenAlbums.has(t.album.toLowerCase())) {
@@ -991,7 +1045,7 @@ export async function getArtistDetails(artistNameOrId: string) {
     subscribers,
     topTracks,
     albums,
-    singles: [],
+    singles,
     source: 'SC' as const,
   };
 }
@@ -1125,6 +1179,9 @@ export async function getAlbum(playlistId: string) {
     artist,
     year: albumRelYear,
     releaseDate: albumRelDate,
+    releaseType: isOfficialSoundCloudRelease(data, false)
+      ? classifySoundCloudRelease(data, tracks.length || data.track_count)
+      : undefined,
     artworkUrl,
     browseId: playlistId,
     externalUrl: data.permalink_url || undefined,

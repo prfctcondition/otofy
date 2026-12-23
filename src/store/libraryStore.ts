@@ -180,24 +180,87 @@ export interface NavigationSnapshot {
   viewingPlaylist: Playlist | null;
   currentPlaylistTracks: Track[];
   currentArtistDetails: ArtistDetails | null;
+  scrollTop?: number;
+  cachedAt?: number;
 }
 
 const MAX_HISTORY_ENTRIES = 15;
-const MAX_CACHED_TRACK_SNAPSHOTS = 2;
+// Smart LRU memory cache: keep up to 6 recent screens instant in RAM (zero DB/network reload on Back),
+// capped at 6000 track refs and 10 min TTL so huge playlists never sit around as dead memory.
+const MAX_CACHED_TRACK_SNAPSHOTS = 6;
+const MAX_CACHED_TRACK_BUDGET = 6000;
+const HISTORY_CACHE_TTL_MS = 10 * 60 * 1000;
 let selectPlaylistRequestSeq = 0;
+let restoreScrollSeq = 0;
+let activeScrollGetter: (() => number) | null = null;
 
-const trimHistorySnapshots = (entries: NavigationSnapshot[]): NavigationSnapshot[] => {
+export function registerScrollGetter(getter: (() => number) | null): void {
+  activeScrollGetter = getter;
+}
+
+const readLiveScrollTop = (): number => {
+  try {
+    const val = activeScrollGetter?.() ?? 0;
+    return Number.isFinite(val) && val > 0 ? Math.round(val) : 0;
+  } catch {
+    return 0;
+  }
+};
+
+const stampLeavingScroll = (entries: NavigationSnapshot[], activeIdx: number): NavigationSnapshot[] => {
+  if (activeIdx < 0 || activeIdx >= entries.length) return entries;
+  const scrollTop = readLiveScrollTop();
+  const next = [...entries];
+  next[activeIdx] = {
+    ...next[activeIdx],
+    scrollTop,
+    cachedAt: next[activeIdx].cachedAt ?? Date.now(),
+  };
+  return next;
+};
+
+const trimHistorySnapshots = (entries: NavigationSnapshot[], activeIndex?: number): NavigationSnapshot[] => {
   const sliced =
     entries.length > MAX_HISTORY_ENTRIES
       ? entries.slice(entries.length - MAX_HISTORY_ENTRIES)
       : [...entries];
-  const cutoff = sliced.length - MAX_CACHED_TRACK_SNAPSHOTS;
-  for (let i = 0; i < cutoff; i++) {
-    if (sliced[i].currentPlaylistTracks.length > 0 || sliced[i].currentArtistDetails) {
-      sliced[i] = {
-        ...sliced[i],
+  const shift = entries.length - sliced.length;
+  const keepIdx =
+    typeof activeIndex === 'number'
+      ? Math.max(0, Math.min(sliced.length - 1, activeIndex - shift))
+      : sliced.length - 1;
+
+  const now = Date.now();
+  // Sort non-active entries with cached data from newest (most recently visited) to oldest
+  const cachedCandidates = sliced
+    .map((entry, idx) => ({ entry, idx }))
+    .filter(
+      ({ entry, idx }) =>
+        idx !== keepIdx && (entry.currentPlaylistTracks.length > 0 || Boolean(entry.currentArtistDetails))
+    )
+    .sort((a, b) => (b.entry.cachedAt ?? 0) - (a.entry.cachedAt ?? 0));
+
+  let keptCount = 0;
+  let keptTracks = sliced[keepIdx]?.currentPlaylistTracks.length ?? 0;
+
+  for (const { entry, idx } of cachedCandidates) {
+    const ageMs = now - (entry.cachedAt ?? now);
+    const trackCount = entry.currentPlaylistTracks.length;
+    const withinLimits =
+      keptCount < MAX_CACHED_TRACK_SNAPSHOTS &&
+      keptTracks + trackCount <= MAX_CACHED_TRACK_BUDGET &&
+      ageMs <= HISTORY_CACHE_TTL_MS;
+
+    if (withinLimits) {
+      keptCount++;
+      keptTracks += trackCount;
+    } else {
+      // Evict heavy track arrays while preserving metadata & scrollTop for seamless Back reload
+      sliced[idx] = {
+        ...entry,
         currentPlaylistTracks: [],
         currentArtistDetails: null,
+        cachedAt: undefined,
       };
     }
   }
@@ -208,19 +271,30 @@ const pushHistoryEntry = (
   state: LibraryState,
   newSnapshot: NavigationSnapshot
 ): { history: NavigationSnapshot[]; historyIndex: number } => {
+  const stampedSnapshot: NavigationSnapshot = {
+    ...newSnapshot,
+    scrollTop: 0,
+    cachedAt: Date.now(),
+  };
   const current = state.history[state.historyIndex];
-  if (
+  const isSameEntry =
     current &&
-    (current.selectedPlaylistId === newSnapshot.selectedPlaylistId ||
-      (current.viewingPlaylist?.id && current.viewingPlaylist.id === newSnapshot.viewingPlaylist?.id) ||
-      (current.currentView === newSnapshot.currentView &&
-        current.viewingPlaylist?.title &&
-        newSnapshot.viewingPlaylist?.title &&
-        current.viewingPlaylist.title.toLowerCase() === newSnapshot.viewingPlaylist.title.toLowerCase()))
-  ) {
+    current.currentView === stampedSnapshot.currentView &&
+    ((current.currentView !== 'playlist' && stampedSnapshot.currentView !== 'playlist') ||
+      current.selectedPlaylistId === stampedSnapshot.selectedPlaylistId ||
+      (current.viewingPlaylist?.id && current.viewingPlaylist.id === stampedSnapshot.viewingPlaylist?.id) ||
+      (current.viewingPlaylist?.title &&
+        stampedSnapshot.viewingPlaylist?.title &&
+        current.viewingPlaylist.title.toLowerCase() === stampedSnapshot.viewingPlaylist.title.toLowerCase()));
+
+  if (isSameEntry) {
     const updated = [...state.history];
-    updated[state.historyIndex] = newSnapshot;
-    const trimmed = trimHistorySnapshots(updated);
+    updated[state.historyIndex] = {
+      ...stampedSnapshot,
+      // Keep current scrollTop when enriching the same view in place (e.g. optimistic -> loaded artist tracks)
+      scrollTop: current.scrollTop ?? readLiveScrollTop(),
+    };
+    const trimmed = trimHistorySnapshots(updated, state.historyIndex);
     const shift = updated.length - trimmed.length;
     return {
       history: trimmed,
@@ -228,10 +302,10 @@ const pushHistoryEntry = (
     };
   }
 
-  const nextHistory = trimHistorySnapshots([
-    ...state.history.slice(0, state.historyIndex + 1),
-    newSnapshot,
-  ]);
+  // Save the scroll position of the screen we are leaving right before pushing the new entry
+  const withLeavingScroll = stampLeavingScroll(state.history, state.historyIndex);
+  const combined = [...withLeavingScroll.slice(0, state.historyIndex + 1), stampedSnapshot];
+  const nextHistory = trimHistorySnapshots(combined, combined.length - 1);
   return {
     history: nextHistory,
     historyIndex: nextHistory.length - 1,
@@ -270,6 +344,7 @@ interface LibraryState {
   // Navigation History
   history: NavigationSnapshot[];
   historyIndex: number;
+  pendingRestoreScroll: { scrollTop: number; seq: number } | null;
 
   // Modal states
   isEqModalOpen: boolean;
@@ -302,6 +377,7 @@ interface LibraryActions {
   openSettings: () => void;
   navigateBack: () => void;
   navigateForward: () => void;
+  clearPendingRestoreScroll: () => void;
   setViewportMode: (mode: 'desktop' | 'mobile') => void;
   toggleSidebar: () => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
@@ -413,9 +489,13 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
       viewingPlaylist: null,
       currentPlaylistTracks: [],
       currentArtistDetails: null,
+      scrollTop: 0,
+      cachedAt: Date.now(),
     },
   ],
   historyIndex: 0,
+  pendingRestoreScroll: null,
+  clearPendingRestoreScroll: () => set({ pendingRestoreScroll: null }),
 
   isEqModalOpen: false,
   isShareModalOpen: false,
@@ -791,13 +871,21 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
       title,
       type: options?.type || 'Playlist',
       creator: options?.creator || 'Otofy Mix',
-      songCount: tracks.length,
+      songCount: options?.songCount ?? tracks.length,
       duration: options?.duration || `${tracks.length} tracks`,
       iconName: options?.iconName || 'music',
       gradientFrom: options?.gradientFrom || '#3B82F6',
       gradientTo: options?.gradientTo || '#8B5CF6',
       artworkUrl: options?.artworkUrl,
       description: options?.description,
+      // Preserve external profile/release links, source, releaseType, and sync metadata
+      externalUrl: options?.externalUrl,
+      playlistId: options?.playlistId,
+      source: options?.source,
+      releaseType: options?.releaseType,
+      isSynced: options?.isSynced,
+      syncSource: options?.syncSource,
+      isPinned: options?.isPinned,
     };
 
     const state = get();
@@ -1931,14 +2019,21 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
     const { history, historyIndex } = get();
     if (historyIndex > 0) {
       const nextIdx = historyIndex - 1;
-      const target = history[nextIdx];
+      const stamped = stampLeavingScroll(history, historyIndex);
+      const target = stamped[nextIdx];
+      const nextHistory = trimHistorySnapshots(
+        stamped.map((entry, idx) => (idx === nextIdx ? { ...entry, cachedAt: Date.now() } : entry)),
+        nextIdx
+      );
       const { sortBy: nextSortBy, sortOrder: nextSortOrder } = resolveSortForPlaylist(
         target.viewingPlaylist,
         target.selectedPlaylistId
       );
+      const restoreSeq = ++restoreScrollSeq;
 
       startTransition(() => {
         set({
+          history: nextHistory,
           historyIndex: nextIdx,
           currentView: target.currentView,
           selectedPlaylistId: target.selectedPlaylistId,
@@ -1947,6 +2042,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
           currentArtistDetails: target.currentArtistDetails,
           tracklistSortBy: nextSortBy,
           tracklistSortOrder: nextSortOrder,
+          pendingRestoreScroll: { scrollTop: target.scrollTop ?? 0, seq: restoreSeq },
         });
       });
 
@@ -1969,14 +2065,21 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
     const { history, historyIndex } = get();
     if (historyIndex < history.length - 1) {
       const nextIdx = historyIndex + 1;
-      const target = history[nextIdx];
+      const stamped = stampLeavingScroll(history, historyIndex);
+      const target = stamped[nextIdx];
+      const nextHistory = trimHistorySnapshots(
+        stamped.map((entry, idx) => (idx === nextIdx ? { ...entry, cachedAt: Date.now() } : entry)),
+        nextIdx
+      );
       const { sortBy: nextSortBy, sortOrder: nextSortOrder } = resolveSortForPlaylist(
         target.viewingPlaylist,
         target.selectedPlaylistId
       );
+      const restoreSeq = ++restoreScrollSeq;
 
       startTransition(() => {
         set({
+          history: nextHistory,
           historyIndex: nextIdx,
           currentView: target.currentView,
           selectedPlaylistId: target.selectedPlaylistId,
@@ -1985,6 +2088,7 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
           currentArtistDetails: target.currentArtistDetails,
           tracklistSortBy: nextSortBy,
           tracklistSortOrder: nextSortOrder,
+          pendingRestoreScroll: { scrollTop: target.scrollTop ?? 0, seq: restoreSeq },
         });
       });
 

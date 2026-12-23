@@ -927,8 +927,13 @@ async function searchAll(
   if (artistCard) {
     const artistSubs = parseSubscriberCount(artistCard.subtitle);
     const isObscureArtist = artistSubs < 25_000;
+    const cardNorm = (artistCard.name || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     if (isObscureArtist) {
       const viralTrack = workingResults.find(({ track: t }) => {
+        const tArtistNorm = (t.artist || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+        if (cardNorm && tArtistNorm && (tArtistNorm === cardNorm || tArtistNorm.includes(cardNorm))) {
+          return false;
+        }
         const tTitle = (t.title || '').toLowerCase().trim();
         const tViews = t.views || t.playbackCount || 0;
         const matches = tTitle === cleanQ || tTitle.startsWith(cleanQ);
@@ -957,6 +962,11 @@ async function searchAll(
   );
 
   // Weighted scoring for each track in search results
+  const maxViewsAcrossWorking = Math.max(
+    ...workingResults.map(({ track }) => track.views || track.playbackCount || 0),
+    0
+  );
+
   const scoredResults = workingResults.map(({ track, rel }, originalIndex) => {
     let score = 0;
     const tTitle = (track.title || '').toLowerCase().trim();
@@ -1090,6 +1100,10 @@ async function searchAll(
     // 5. Bounded popularity scaling gated by tokenCoverage so views never override relevance
     if (views > 0) {
       score += Math.round(Math.log10(views + 1) * 6_000_000 * rel.tokenCoverage);
+      // Guard against tiny-view (e.g. 29-200 views) accidental exact-title noise outranking viral artist tracks
+      if (!isCardArtistMatch && !isQueryArtistMatch && views < 1_000 && maxViewsAcrossWorking >= 100_000) {
+        score -= 450_000_000;
+      }
     }
 
     // 6. Source weighting: slight tie-breaker to YT when scores are close
@@ -1104,10 +1118,23 @@ async function searchAll(
   });
 
   scoredResults.sort((a, b) => b.score - a.score);
-  const finalResults: SearchResult[] = scoredResults.map(({ track }) => {
+  // Deduplicate identical uploads returned under different video IDs (same source + title + artist + ~same duration)
+  const seenSignature = new Set<string>();
+  const finalResults: SearchResult[] = [];
+  for (const { track } of scoredResults) {
+    const normTitle = normalizeForTokenize(track.title || '').replace(/[^\p{L}\p{N}]/gu, '');
+    const normArtist = normalizeForTokenize(track.artist || '').replace(/[^\p{L}\p{N}]/gu, '');
+    const durBucket = Math.round((track.durationSec || 0) / 3);
+    const sig = `${track.source}|${normTitle}|${normArtist}|${durBucket}`;
+    if (normTitle && normArtist && seenSignature.has(sig)) {
+      continue;
+    }
+    if (normTitle && normArtist) {
+      seenSignature.add(sig);
+    }
     const { rawTitle: _rawTitle, ytContentType: _ytContentType, ...publicTrack } = track;
-    return publicTrack;
-  });
+    finalResults.push(publicTrack);
+  }
 
   const finalResponse: UnifiedSearchResponse = {
     artistCard,
