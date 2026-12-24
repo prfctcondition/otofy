@@ -547,7 +547,116 @@ export default {
       }
     }
 
-    // 5. Stateless Track Preview Metadata Helper (for docs/share.html — zero database usage)
+    // 5. Short Share Links via Cloudflare Durable Object SQLite (zero Supabase changes)
+    if (path === '/v1/share/playlist' && request.method === 'POST') {
+      const contentLen = parseInt(request.headers.get('content-length') || '0', 10);
+      if (contentLen > 384 * 1024) {
+        return jsonResponse({ error: 'Playlist payload too large' }, 413);
+      }
+
+      let body: any;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: 'Invalid JSON body' }, 400);
+      }
+
+      const title = typeof body?.title === 'string' ? body.title.trim().slice(0, 200) : '';
+      const creator = typeof body?.creator === 'string' && body.creator.trim() ? body.creator.trim().slice(0, 120) : 'Otofy';
+      const artworkUrl =
+        typeof body?.artworkUrl === 'string' && body.artworkUrl.trim()
+          ? body.artworkUrl.trim().slice(0, 500)
+          : undefined;
+      const rawTracks = Array.isArray(body?.tracks) ? body.tracks.slice(0, 1200) : [];
+
+      if (!title || rawTracks.length === 0) {
+        return jsonResponse({ error: 'Playlist must have a title and at least one track' }, 400);
+      }
+
+      const compactTracks = rawTracks
+        .map((t: any) => {
+          const src = t?.source === 'SC' ? 'SC' : 'YT';
+          const sid = typeof t?.sourceId === 'string' && t.sourceId.trim() ? t.sourceId.trim().slice(0, 64) : (typeof t?.id === 'string' ? t.id.trim().slice(0, 64) : '');
+          const tTitle = typeof t?.title === 'string' ? t.title.trim().slice(0, 180) : '';
+          const tArtist = typeof t?.artist === 'string' ? t.artist.trim().slice(0, 140) : 'Unknown Artist';
+          if (!sid || !tTitle) return null;
+          const durSec = typeof t?.durationSec === 'number' && Number.isFinite(t.durationSec) && t.durationSec > 0 ? Math.round(t.durationSec) : 0;
+          const art =
+            typeof t?.artworkUrl === 'string' && t.artworkUrl.trim()
+              ? t.artworkUrl.trim().slice(0, 500)
+              : undefined;
+          return {
+            source: src,
+            sourceId: sid,
+            title: tTitle,
+            artist: tArtist,
+            durationSec: durSec,
+            ...(art ? { artworkUrl: art } : {}),
+          };
+        })
+        .filter(Boolean);
+
+      if (compactTracks.length === 0) {
+        return jsonResponse({ error: 'No valid tracks in playlist' }, 400);
+      }
+
+      const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+      const rand = new Uint8Array(8);
+      crypto.getRandomValues(rand);
+      let shortId = '';
+      for (let i = 0; i < rand.length; i++) {
+        shortId += alphabet[rand[i] % alphabet.length];
+      }
+
+      const storedPayload = JSON.stringify({
+        version: 2,
+        id: shortId,
+        title,
+        creator,
+        ...(artworkUrl ? { artworkUrl } : {}),
+        tracks: compactTracks,
+        createdAt: Date.now(),
+      });
+
+      const shareStub = env.USER_SYNC.getByName(`share:${shortId}`);
+      await shareStub.saveSharedPlaylist(storedPayload);
+
+      const shareBase = (env.JOIN_BASE_URL || 'https://prfctcondition.github.io/otofy/join.html').replace(/join\.html$/i, 'share.html');
+      return jsonResponse({
+        ok: true,
+        id: shortId,
+        shareUrl: `${shareBase}?p=${shortId}`,
+        deepLink: `otofy://playlist/${shortId}`,
+      });
+    }
+
+    const sharePlaylistMatch = path.match(/^\/v1\/share\/playlist\/([a-zA-Z0-9_-]{6,16})$/);
+    if (sharePlaylistMatch && request.method === 'GET') {
+      const shortId = sharePlaylistMatch[1];
+      const cache = (caches as unknown as { default: Cache }).default;
+      const cacheKey = new Request(url.toString(), { method: 'GET' });
+      const cached = await cache.match(cacheKey);
+      if (cached) return cached;
+
+      const shareStub = env.USER_SYNC.getByName(`share:${shortId}`);
+      const storedJson = await shareStub.getSharedPlaylist();
+      if (!storedJson) {
+        return jsonResponse({ error: 'Playlist not found' }, 404);
+      }
+
+      const response = new Response(storedJson, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'public, max-age=86400',
+          ...CORS_HEADERS,
+        },
+      });
+      await cache.put(cacheKey, response.clone()).catch(() => {});
+      return response;
+    }
+
+    // Stateless Track Preview Metadata Helper (for docs/share.html — zero database usage)
     if (path === '/v1/share/track' && request.method === 'GET') {
       const src = (url.searchParams.get('source') || 'YT').toUpperCase() === 'SC' ? 'SC' : 'YT';
       const trackId = (url.searchParams.get('id') || '').trim();

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link2, X, Copy, Check } from 'lucide-react';
-import { generatePlaylistShareLink } from '../services/shareCodeService';
+import { createShortPlaylistShareLink } from '../services/shareCodeService';
 import { useTranslation } from '../i18n';
 import { Track } from '../types';
 
@@ -27,11 +27,17 @@ export const SharePlaylistModal: React.FC<SharePlaylistModalProps> = ({
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
     if (isOpen) {
-      const link = generatePlaylistShareLink(playlistTitle, playlistCreator, tracks, playlistArtworkUrl);
-      setShareUrl(link);
+      setShareUrl(isRu ? 'Генерация короткой ссылки...' : 'Generating short link...');
+      void createShortPlaylistShareLink(playlistTitle, playlistCreator, tracks, playlistArtworkUrl).then((link) => {
+        if (!cancelled) setShareUrl(link);
+      });
     }
-  }, [isOpen, playlistTitle, playlistCreator, playlistArtworkUrl, tracks]);
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, playlistTitle, playlistCreator, playlistArtworkUrl, tracks, isRu]);
 
   if (!isOpen) return null;
 

@@ -4,6 +4,8 @@ import type { ShareCodeData, Track } from '../types';
 const SHARE_PREFIX = 'OTO';
 const CODE_VERSION = 1;
 const SHARE_PAGE_BASE = 'https://prfctcondition.github.io/otofy/share.html';
+const WORKER_SHARE_BASE = 'https://otofy-cloud.otofy.workers.dev';
+const shortLinkCache = new Map<string, string>();
 
 function uint8ToBase64(bytes: Uint8Array): string {
   let binary = '';
@@ -258,9 +260,94 @@ export function generatePlaylistShareLink(
   return `${SHARE_PAGE_BASE}#p=${encoded}`;
 }
 
+/**
+ * Creates a short 59-char playlist link via Otofy Cloud Durable Object (no Supabase):
+ * https://prfctcondition.github.io/otofy/share.html?p=k9Xm2pQa
+ * Falls back to local compressed #p=... link only if offline and playlist is small enough.
+ */
+export async function createShortPlaylistShareLink(
+  title: string,
+  creator: string,
+  tracks: Track[],
+  playlistArtworkUrl?: string
+): Promise<string> {
+  const validTracks = tracks
+    .filter((t) => t && (t.sourceId || t.id) && t.title)
+    .slice(0, 1200)
+    .map((t) => {
+      const src: 'YT' | 'SC' = t.source === 'SC' ? 'SC' : 'YT';
+      const art = expandArtworkToken(compactArtworkUrl(t.artworkUrl || t.thumbnail, src), src, t.sourceId || t.id);
+      return {
+        source: src,
+        sourceId: t.sourceId || t.id,
+        title: t.title,
+        artist: t.artist || 'Unknown Artist',
+        durationSec: Math.max(0, Math.round(t.durationSec || 0)),
+        ...(art ? { artworkUrl: art } : {}),
+      };
+    });
+
+  const cleanPlArt = expandArtworkToken(compactArtworkUrl(playlistArtworkUrl));
+  const cacheSig = `${title}|${creator}|${cleanPlArt || ''}|${validTracks.length}|${validTracks.map((t) => t.sourceId).join(',')}`;
+  const cached = shortLinkCache.get(cacheSig);
+  if (cached) return cached;
+
+  try {
+    const res = await fetch(`${WORKER_SHARE_BASE}/v1/share/playlist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: (title || 'Playlist').trim(),
+        creator: (creator || 'Otofy').trim(),
+        ...(cleanPlArt ? { artworkUrl: cleanPlArt } : {}),
+        tracks: validTracks,
+      }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.shareUrl && typeof data.shareUrl === 'string') {
+        shortLinkCache.set(cacheSig, data.shareUrl);
+        return data.shareUrl;
+      }
+    }
+  } catch (err) {
+    console.warn('[ShareCode] Short link creation failed, falling back to inline link:', err);
+  }
+
+  return generatePlaylistShareLink(title, creator, tracks, playlistArtworkUrl);
+}
+
+export async function fetchShortSharedPlaylist(shortId: string): Promise<ShareCodeData | null> {
+  const cleanId = (shortId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{6,16}$/.test(cleanId)) return null;
+  try {
+    const res = await fetch(`${WORKER_SHARE_BASE}/v1/share/playlist/${encodeURIComponent(cleanId)}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data || typeof data.title !== 'string' || !Array.isArray(data.tracks)) return null;
+    return {
+      version: data.version || 2,
+      title: data.title,
+      creator: data.creator || 'Otofy',
+      ...(typeof data.artworkUrl === 'string' ? { artworkUrl: data.artworkUrl } : {}),
+      tracks: data.tracks.map((t: any) => ({
+        source: t.source === 'SC' ? ('SC' as const) : ('YT' as const),
+        sourceId: String(t.sourceId || ''),
+        title: String(t.title || 'Untitled'),
+        artist: String(t.artist || 'Unknown Artist'),
+        durationSec: typeof t.durationSec === 'number' ? t.durationSec : 0,
+        ...(typeof t.artworkUrl === 'string' ? { artworkUrl: t.artworkUrl } : {}),
+      })),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export type ParsedOtofyShareLink =
   | { kind: 'track'; source: 'YT' | 'SC'; sourceId: string }
-  | { kind: 'playlist'; data: ShareCodeData };
+  | { kind: 'playlist'; data: ShareCodeData }
+  | { kind: 'playlist_id'; id: string };
 
 /**
  * Parses any Otofy share link:
@@ -305,7 +392,7 @@ export function parseOtofyShareLink(input: string): ParsedOtofyShareLink | null 
       }
     }
 
-    // 3. Playlist via #p=<payload> or ?p=<payload> or otofy://playlist/<payload>
+    // 3. Playlist via ?p=<shortId>, #p=<payload>, or otofy://playlist/<shortId|payload>
     const plPayload =
       hashParams.get('p') ||
       searchParams.get('p') ||
@@ -313,6 +400,9 @@ export function parseOtofyShareLink(input: string): ParsedOtofyShareLink | null 
         ? parsed.pathname.replace(/^\/+|\/+$/g, '').trim()
         : '');
     if (plPayload) {
+      if (/^[a-zA-Z0-9_-]{6,16}$/.test(plPayload)) {
+        return { kind: 'playlist_id', id: plPayload };
+      }
       const decoded = decodeCompactPlaylistPayload(plPayload);
       if (decoded && decoded.tracks.length > 0) {
         return { kind: 'playlist', data: decoded };

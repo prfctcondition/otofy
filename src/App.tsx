@@ -37,7 +37,8 @@ import { TrackContextMenu } from './components/TrackContextMenu';
 import { PlaylistContextMenu } from './components/PlaylistContextMenu';
 import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
 import {
-  generatePlaylistShareLink,
+  createShortPlaylistShareLink,
+  fetchShortSharedPlaylist,
   parseOtofyShareLink,
   type ParsedOtofyShareLink,
 } from './services/shareCodeService';
@@ -272,6 +273,16 @@ export default function App() {
     }, 6000);
 
     const openSharedLinkTarget = async (parsed: ParsedOtofyShareLink) => {
+      if (parsed.kind === 'playlist_id') {
+        const fetched = await fetchShortSharedPlaylist(parsed.id);
+        if (!fetched || fetched.tracks.length === 0) {
+          useToastStore.getState().error('Shared Playlist', 'Could not load this shared playlist link.');
+          return;
+        }
+        await openSharedLinkTarget({ kind: 'playlist', data: fetched });
+        return;
+      }
+
       if (parsed.kind === 'playlist') {
         const data = parsed.data;
         const tracks: Track[] = data.tracks.map((t, idx) => {
@@ -2204,7 +2215,7 @@ export default function App() {
           onShare={async (pl) => {
             try {
               const trks = await repo.getPlaylistTracks(pl.id);
-              const link = generatePlaylistShareLink(pl.title, pl.creator, trks, pl.artworkUrl);
+              const link = await createShortPlaylistShareLink(pl.title, pl.creator, trks, pl.artworkUrl);
               await navigator.clipboard.writeText(link);
               useToastStore.getState().success('Share Link Copied', `Link for "${pl.title}" copied to clipboard.`);
             } catch {

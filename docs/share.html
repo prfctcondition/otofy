@@ -367,10 +367,19 @@
         }, 150);
 
         try {
-          var bytes = base64UrlToUint8(playlistParam);
-          var jsonText = await inflateBytes(bytes);
-          if (jsonText) {
-            var parsed = JSON.parse(jsonText);
+          var parsed = null;
+          if (/^[a-zA-Z0-9_-]{6,16}$/.test(playlistParam)) {
+            var pRes = await fetch(WORKER_URL + '/v1/share/playlist/' + encodeURIComponent(playlistParam));
+            if (pRes.ok) {
+              parsed = await pRes.json();
+            }
+          } else {
+            var bytes = base64UrlToUint8(playlistParam);
+            var jsonText = await inflateBytes(bytes);
+            if (jsonText) parsed = JSON.parse(jsonText);
+          }
+
+          if (parsed) {
             var title = Array.isArray(parsed) ? parsed[1] : parsed.title;
             var creator = Array.isArray(parsed) ? parsed[2] : parsed.creator;
             var rows = Array.isArray(parsed) ? parsed[3] : parsed.tracks;
@@ -397,7 +406,7 @@
 
             var coverUrl = Array.isArray(parsed) && typeof parsed[4] === 'string'
               ? expandArt(parsed[4], -1, '')
-              : '';
+              : (typeof parsed.artworkUrl === 'string' ? parsed.artworkUrl : '');
 
             if (Array.isArray(rows) && rows.length > 0) {
               if (!coverUrl) {

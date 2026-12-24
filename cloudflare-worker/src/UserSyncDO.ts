@@ -48,6 +48,15 @@ export class UserSyncDO extends DurableObject {
     await this.ctx.storage.delete('avatar_webp');
   }
 
+  async saveSharedPlaylist(payload: string): Promise<void> {
+    await this.ctx.storage.put('shared_playlist_json', payload);
+  }
+
+  async getSharedPlaylist(): Promise<string | null> {
+    const stored = await this.ctx.storage.get<string>('shared_playlist_json');
+    return typeof stored === 'string' && stored.length > 0 ? stored : null;
+  }
+
   async notifyRevision(rev: number, senderDeviceId?: string): Promise<void> {
     const payload = JSON.stringify({
       type: 'sync:updated',
