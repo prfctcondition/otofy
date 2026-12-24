@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Otofy - Shared Music</title>
+  <link rel="icon" type="image/png" href="./assets/otofy-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: #E2E8F0;
+      color: #142347;
+      font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      -webkit-font-smoothing: antialiased;
+      position: relative;
+      overflow-x: hidden;
+    }
+    .ambient {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+      z-index: 0;
+    }
+    .orb-1 {
+      position: absolute;
+      top: -140px;
+      left: -100px;
+      width: 520px;
+      height: 520px;
+      border-radius: 9999px;
+      background: radial-gradient(circle, rgba(99, 102, 241, 0.28) 0%, rgba(56, 189, 248, 0.10) 50%, transparent 70%);
+    }
+    .orb-2 {
+      position: absolute;
+      top: 25%;
+      left: 35%;
+      width: 500px;
+      height: 500px;
+      border-radius: 9999px;
+      background: radial-gradient(circle, rgba(56, 189, 248, 0.22) 0%, rgba(129, 140, 248, 0.08) 50%, transparent 70%);
+    }
+    .orb-3 {
+      position: absolute;
+      bottom: -120px;
+      right: -80px;
+      width: 540px;
+      height: 540px;
+      border-radius: 9999px;
+      background: radial-gradient(circle, rgba(232, 121, 249, 0.25) 0%, rgba(192, 132, 252, 0.08) 50%, transparent 70%);
+    }
+    .card {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      max-width: 430px;
+      padding: 30px 28px 26px;
+      border-radius: 24px;
+      background: rgba(255, 255, 255, 0.90);
+      border: 1.2px solid #ffffff;
+      box-shadow:
+        0 14px 36px -6px rgba(15, 23, 42, 0.12),
+        0 2px 8px rgba(15, 23, 42, 0.04),
+        inset 0 1.5px 1.5px #ffffff;
+      text-align: center;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      text-decoration: none;
+      color: #142347;
+      font-size: 14px;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+      margin-bottom: 18px;
+    }
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      object-fit: cover;
+      display: block;
+      box-shadow: 0 4px 12px rgba(20, 35, 71, 0.18);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      background: rgba(20, 35, 71, 0.06);
+      border: 1px solid rgba(20, 35, 71, 0.10);
+      color: #142347;
+      margin-bottom: 16px;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: #10b981;
+      box-shadow: 0 0 8px rgba(16, 185, 129, 0.55);
+    }
+    .dot.offline {
+      background: #94a3b8;
+      box-shadow: none;
+    }
+    .art {
+      width: 96px;
+      height: 96px;
+      border-radius: 16px;
+      object-fit: cover;
+      margin: 0 auto 14px;
+      border: 1.5px solid #ffffff;
+      box-shadow: 0 10px 24px -4px rgba(20, 35, 71, 0.20);
+      display: none;
+    }
+    h1 {
+      font-size: 22px;
+      font-weight: 800;
+      line-height: 1.22;
+      margin-bottom: 6px;
+      letter-spacing: -0.025em;
+      color: #142347;
+      word-break: break-word;
+    }
+    .sub {
+      font-size: 13.5px;
+      color: #475569;
+      margin-bottom: 20px;
+      line-height: 1.5;
+      font-weight: 500;
+    }
+    .preview-list {
+      text-align: left;
+      margin-bottom: 18px;
+      border-radius: 14px;
+      background: rgba(20, 35, 71, 0.04);
+      border: 1px solid rgba(20, 35, 71, 0.08);
+      padding: 6px 10px;
+      max-height: 168px;
+      overflow-y: auto;
+      display: none;
+    }
+    .preview-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 5px 4px;
+      border-bottom: 1px solid rgba(20, 35, 71, 0.06);
+      font-size: 12px;
+    }
+    .preview-row:last-child { border-bottom: none; }
+    .preview-title {
+      font-weight: 700;
+      color: #142347;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .preview-artist {
+      font-size: 11px;
+      color: #64748B;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .preview-dur {
+      font-size: 11px;
+      color: #64748B;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+    .actions {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      height: 44px;
+      border-radius: 13px;
+      font-size: 14px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+      border: none;
+      transition: transform 0.12s ease, opacity 0.15s ease, background 0.15s ease;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary {
+      background: #142347;
+      color: #ffffff;
+      box-shadow: 0 6px 18px rgba(20, 35, 71, 0.25);
+    }
+    .btn-primary:hover { opacity: 0.94; }
+    .btn-secondary {
+      background: rgba(255, 255, 255, 0.90);
+      color: #142347;
+      border: 1.2px solid rgba(20, 35, 71, 0.12);
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05), inset 0 1px 1px #ffffff;
+    }
+    .btn-secondary:hover { background: #ffffff; }
+    .hint {
+      margin-top: 16px;
+      font-size: 11.5px;
+      color: #64748B;
+      font-weight: 500;
+      line-height: 1.45;
+    }
+  </style>
+</head>
+<body>
+  <div class="ambient" aria-hidden="true">
+    <div class="orb-1"></div>
+    <div class="orb-2"></div>
+    <div class="orb-3"></div>
+  </div>
+
+  <main class="card">
+    <a href="./" class="brand">
+      <img src="./assets/otofy-icon.png" alt="Otofy" class="brand-mark" />
+      <span>Otofy</span>
+    </a>
+
+    <div>
+      <span class="badge"><span class="dot" id="status-dot"></span><span id="status-text">Shared Music</span></span>
+    </div>
+
+    <img id="cover-art" class="art" alt="Cover" />
+    <h1 id="headline">Opening Otofy...</h1>
+    <p class="sub" id="subtitle">Preparing your shared music in Otofy.</p>
+
+    <div class="preview-list" id="preview-list"></div>
+
+    <div class="actions">
+      <a id="open-app-btn" class="btn btn-primary" href="#">Open Playlist</a>
+      <button id="copy-link-btn" class="btn btn-secondary" type="button" style="display:none">Copy Link for Otofy Search</button>
+      <a id="download-btn" class="btn btn-secondary" href="./">About &amp; Download Otofy</a>
+    </div>
+
+    <p class="hint" id="hint-text">If Otofy didn't open automatically, click the button above or paste this link into Otofy search.</p>
+  </main>
+
+  <script>
+    (async function () {
+      var WORKER_URL = 'https://otofy-cloud.otofy.workers.dev';
+      var isRu = (navigator.language || '').toLowerCase().startsWith('ru');
+
+      var dotEl = document.getElementById('status-dot');
+      var statusText = document.getElementById('status-text');
+      var artEl = document.getElementById('cover-art');
+      var headline = document.getElementById('headline');
+      var subtitle = document.getElementById('subtitle');
+      var listEl = document.getElementById('preview-list');
+      var openBtn = document.getElementById('open-app-btn');
+      var copyBtn = document.getElementById('copy-link-btn');
+      var downloadBtn = document.getElementById('download-btn');
+      var hintText = document.getElementById('hint-text');
+
+      if (isRu) {
+        downloadBtn.textContent = 'О приложении и скачать Otofy';
+        hintText.textContent = 'Если Otofy не открылся автоматически, нажмите кнопку выше или вставьте эту ссылку в поиск Otofy.';
+      }
+
+      var hashRaw = (window.location.hash || '').replace(/^#/, '');
+      var hashParams = new URLSearchParams(hashRaw);
+      var searchParams = new URLSearchParams(window.location.search || '');
+
+      var trackParam = (hashParams.get('t') || searchParams.get('t') || '').trim();
+      var playlistParam = (hashParams.get('p') || searchParams.get('p') || '').trim();
+
+      function fmtDur(sec) {
+        if (!sec || !Number.isFinite(sec)) return '';
+        var m = Math.floor(sec / 60);
+        var s = Math.floor(sec % 60);
+        return m + ':' + String(s).padStart(2, '0');
+      }
+
+      function base64UrlToUint8(b64url) {
+        var s = b64url.trim().replace(/-/g, '+').replace(/_/g, '/');
+        while (s.length % 4) s += '=';
+        var bin = atob(s);
+        var out = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return out;
+      }
+
+      async function inflateBytes(bytes) {
+        if (typeof DecompressionStream === 'undefined') return null;
+        var ds = new DecompressionStream('deflate');
+        var stream = new Blob([bytes]).stream().pipeThrough(ds);
+        return await new Response(stream).text();
+      }
+
+      copyBtn.addEventListener('click', function () {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(window.location.href).then(function () {
+            copyBtn.textContent = isRu ? 'Ссылка скопирована! Вставьте в поиск Otofy' : 'Link copied! Paste in Otofy search';
+          }).catch(function () {});
+        }
+      });
+
+      if (trackParam) {
+        var idx = trackParam.indexOf(':');
+        var src = idx > 0 && trackParam.slice(0, idx).toUpperCase() === 'SC' ? 'SC' : 'YT';
+        var sid = decodeURIComponent(idx > 0 ? trackParam.slice(idx + 1) : trackParam).trim();
+        var deepLink = 'otofy://track/' + src + '/' + encodeURIComponent(sid);
+
+        statusText.textContent = src === 'SC' ? 'SoundCloud Track' : 'YouTube Music Track';
+        openBtn.textContent = isRu ? 'Открыть трек в Otofy' : 'Open Track in Otofy';
+        openBtn.href = deepLink;
+
+        setTimeout(function () {
+          window.location.href = deepLink;
+        }, 150);
+
+        try {
+          var res = await fetch(WORKER_URL + '/v1/share/track?source=' + encodeURIComponent(src) + '&id=' + encodeURIComponent(sid));
+          if (res.ok) {
+            var data = await res.json();
+            headline.textContent = data.title || (isRu ? 'Трек из Otofy' : 'Shared Track');
+            subtitle.textContent = data.artist || (src === 'SC' ? 'SoundCloud' : 'YouTube Music');
+            document.title = (data.title || 'Shared Track') + ' — Otofy';
+            if (data.artworkUrl) {
+              artEl.src = data.artworkUrl;
+              artEl.style.display = 'block';
+            }
+          }
+        } catch {
+          headline.textContent = isRu ? 'Трек из Otofy' : 'Shared Track';
+          subtitle.textContent = isRu ? 'Нажмите кнопку ниже, чтобы включить трек в Otofy.' : 'Click below to open this track in Otofy.';
+        }
+        return;
+      }
+
+      if (playlistParam) {
+        var deepLink = 'otofy://playlist/' + playlistParam;
+        statusText.textContent = isRu ? 'Плейлист Otofy' : 'Otofy Playlist';
+        openBtn.textContent = isRu ? 'Открыть плейлист' : 'Open Playlist';
+        openBtn.href = deepLink;
+
+        // If playlist is very large (> 1800 chars), show a convenient copy button for direct search-bar paste
+        if (playlistParam.length > 1800) {
+          copyBtn.style.display = 'inline-flex';
+          copyBtn.textContent = isRu ? 'Скопировать ссылку для поиска Otofy' : 'Copy Link for Otofy Search';
+        }
+
+        setTimeout(function () {
+          window.location.href = deepLink;
+        }, 150);
+
+        try {
+          var bytes = base64UrlToUint8(playlistParam);
+          var jsonText = await inflateBytes(bytes);
+          if (jsonText) {
+            var parsed = JSON.parse(jsonText);
+            var title = Array.isArray(parsed) ? parsed[1] : parsed.title;
+            var creator = Array.isArray(parsed) ? parsed[2] : parsed.creator;
+            var rows = Array.isArray(parsed) ? parsed[3] : parsed.tracks;
+            if (title) {
+              headline.textContent = title;
+              document.title = title + ' — Otofy';
+            }
+            var count = Array.isArray(rows) ? rows.length : 0;
+            subtitle.textContent = isRu
+              ? (creator ? 'от ' + creator + ' · ' : '') + count + ' треков'
+              : (creator ? 'by ' + creator + ' · ' : '') + count + ' tracks';
+
+            if (Array.isArray(rows) && rows.length > 0) {
+              var firstYt = rows.find(function (r) {
+                return Array.isArray(r) ? r[0] === 0 && r[1] : r.source === 'YT' && r.sourceId;
+              });
+              if (firstYt) {
+                var vid = Array.isArray(firstYt) ? firstYt[1] : firstYt.sourceId;
+                if (/^[a-zA-Z0-9_-]{11}$/.test(vid)) {
+                  artEl.src = 'https://i.ytimg.com/vi/' + vid + '/hqdefault.jpg';
+                  artEl.style.display = 'block';
+                }
+              }
+              listEl.style.display = 'block';
+              rows.slice(0, 6).forEach(function (r) {
+                var tTitle = Array.isArray(r) ? r[2] : r.title;
+                var tArtist = Array.isArray(r) ? r[3] : r.artist;
+                var tDur = Array.isArray(r) ? r[4] : r.durationSec;
+                var rowEl = document.createElement('div');
+                rowEl.className = 'preview-row';
+                rowEl.innerHTML =
+                  '<div style="min-width:0;flex:1">' +
+                    '<div class="preview-title"></div>' +
+                    '<div class="preview-artist"></div>' +
+                  '</div>' +
+                  '<div class="preview-dur"></div>';
+                rowEl.querySelector('.preview-title').textContent = tTitle || 'Untitled';
+                rowEl.querySelector('.preview-artist').textContent = tArtist || '';
+                rowEl.querySelector('.preview-dur').textContent = fmtDur(tDur);
+                listEl.appendChild(rowEl);
+              });
+              if (rows.length > 6) {
+                var moreEl = document.createElement('div');
+                moreEl.className = 'preview-row';
+                moreEl.style.justifyContent = 'center';
+                moreEl.style.color = '#64748B';
+                moreEl.textContent = isRu
+                  ? 'и ещё ' + (rows.length - 6) + ' треков в Otofy'
+                  : '+' + (rows.length - 6) + ' more tracks in Otofy';
+                listEl.appendChild(moreEl);
+              }
+            }
+          }
+        } catch {
+          headline.textContent = isRu ? 'Плейлист Otofy' : 'Shared Otofy Playlist';
+          subtitle.textContent = isRu ? 'Нажмите «Открыть плейлист», чтобы посмотреть и сохранить его в Otofy.' : 'Click "Open Playlist" to view or save it in Otofy.';
+        }
+        return;
+      }
+
+      document.title = isRu ? 'Otofy - Неверная ссылка' : 'Otofy - Invalid Share Link';
+      dotEl.classList.add('offline');
+      statusText.textContent = isRu ? 'Неверная ссылка' : 'Invalid Link';
+      headline.textContent = isRu ? 'Ссылка повреждена или пустая' : 'Share link is invalid';
+      subtitle.textContent = isRu ? 'Попросите друга скопировать ссылку на трек или плейлист ещё раз.' : 'Ask your friend to copy the share link from Otofy again.';
+      openBtn.style.display = 'none';
+    })();
+  </script>
+</body>
+</html>
