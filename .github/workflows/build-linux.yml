@@ -56,7 +56,7 @@ jobs:
         run: |
           npx tsc -p tsconfig.electron.json
           npx tsc --noEmit
-          npm run dist:linux
+          npm run dist:linux -- --publish never
 
       - name: Verify built Linux artifacts
         run: |
