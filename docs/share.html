@@ -383,16 +383,38 @@
               ? (creator ? 'от ' + creator + ' · ' : '') + count + ' треков'
               : (creator ? 'by ' + creator + ' · ' : '') + count + ' tracks';
 
+            var expandArt = function (tok, src, sid) {
+              if (typeof tok === 'string' && tok.trim()) {
+                var t = tok.trim();
+                if (t.indexOf('sc:') === 0) return 'https://i1.sndcdn.com/artworks-' + t.slice(3) + '-t500x500.jpg';
+                if (/^https?:\/\//i.test(t)) return t;
+              }
+              if (src === 0 && sid && /^[a-zA-Z0-9_-]{11}$/.test(sid)) {
+                return 'https://i.ytimg.com/vi/' + sid + '/hqdefault.jpg';
+              }
+              return '';
+            };
+
+            var coverUrl = Array.isArray(parsed) && typeof parsed[4] === 'string'
+              ? expandArt(parsed[4], -1, '')
+              : '';
+
             if (Array.isArray(rows) && rows.length > 0) {
-              var firstYt = rows.find(function (r) {
-                return Array.isArray(r) ? r[0] === 0 && r[1] : r.source === 'YT' && r.sourceId;
-              });
-              if (firstYt) {
-                var vid = Array.isArray(firstYt) ? firstYt[1] : firstYt.sourceId;
-                if (/^[a-zA-Z0-9_-]{11}$/.test(vid)) {
-                  artEl.src = 'https://i.ytimg.com/vi/' + vid + '/hqdefault.jpg';
-                  artEl.style.display = 'block';
+              if (!coverUrl) {
+                for (var ci = 0; ci < rows.length; ci++) {
+                  var cr = rows[ci];
+                  var cand = Array.isArray(cr)
+                    ? expandArt(cr[5], cr[0], cr[1])
+                    : (cr.artworkUrl || (cr.source === 'YT' && /^[a-zA-Z0-9_-]{11}$/.test(cr.sourceId || '') ? 'https://i.ytimg.com/vi/' + cr.sourceId + '/hqdefault.jpg' : ''));
+                  if (cand) {
+                    coverUrl = cand;
+                    break;
+                  }
                 }
+              }
+              if (coverUrl) {
+                artEl.src = coverUrl;
+                artEl.style.display = 'block';
               }
               listEl.style.display = 'block';
               rows.slice(0, 6).forEach(function (r) {
