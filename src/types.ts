@@ -357,12 +357,14 @@ export interface ShareCodeData {
   version: number;
   title: string;
   creator: string;
+  artworkUrl?: string;
   tracks: Array<{
     title: string;
     artist: string;
     durationSec: number;
     source: 'YT' | 'SC';
     sourceId: string;
+    artworkUrl?: string;
   }>;
 }
 

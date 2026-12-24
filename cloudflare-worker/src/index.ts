@@ -547,6 +547,56 @@ export default {
       }
     }
 
+    // 5. Stateless Track Preview Metadata Helper (for docs/share.html — zero database usage)
+    if (path === '/v1/share/track' && request.method === 'GET') {
+      const src = (url.searchParams.get('source') || 'YT').toUpperCase() === 'SC' ? 'SC' : 'YT';
+      const trackId = (url.searchParams.get('id') || '').trim();
+      if (!trackId || trackId.length > 64) {
+        return jsonResponse({ error: 'Invalid track id' }, 400);
+      }
+
+      const cache = (caches as unknown as { default: Cache }).default;
+      const cacheKey = new Request(url.toString(), { method: 'GET' });
+      const cached = await cache.match(cacheKey);
+      if (cached) return cached;
+
+      if (src === 'YT' && /^[a-zA-Z0-9_-]{11}$/.test(trackId)) {
+        try {
+          const oRes = await fetch(
+            `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${trackId}`)}&format=json`
+          );
+          if (oRes.ok) {
+            const o: any = await oRes.json();
+            const title = String(o?.title || 'YouTube Track');
+            const artist = String(o?.author_name || 'YouTube Music').replace(/\s*-\s*Topic$/i, '').trim();
+            const artworkUrl = `https://i.ytimg.com/vi/${trackId}/hqdefault.jpg`;
+            const response = new Response(
+              JSON.stringify({ ok: true, source: 'YT', sourceId: trackId, title, artist, artworkUrl }),
+              {
+                status: 200,
+                headers: {
+                  'Content-Type': 'application/json; charset=utf-8',
+                  'Cache-Control': 'public, max-age=3600',
+                  ...CORS_HEADERS,
+                },
+              }
+            );
+            await cache.put(cacheKey, response.clone()).catch(() => {});
+            return response;
+          }
+        } catch {}
+      }
+
+      return jsonResponse({
+        ok: true,
+        source: src,
+        sourceId: trackId,
+        title: src === 'SC' ? 'SoundCloud Track' : 'YouTube Track',
+        artist: src === 'SC' ? 'SoundCloud' : 'YouTube Music',
+        artworkUrl: src === 'YT' && /^[a-zA-Z0-9_-]{11}$/.test(trackId) ? `https://i.ytimg.com/vi/${trackId}/hqdefault.jpg` : undefined,
+      });
+    }
+
     return jsonResponse({ error: 'Not Found' }, 404);
   },
 };

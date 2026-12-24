@@ -383,6 +383,7 @@ const syncDiscordPresence = (
         title: track.title,
         artist: track.artist,
         source: track.source,
+        sourceId: track.sourceId || cleanTrackId(track.id) || undefined,
         durationSec: dur,
         currentSec,
         isPlaying: true,

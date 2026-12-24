@@ -36,7 +36,11 @@ import { useToastStore } from './store/toastStore';
 import { TrackContextMenu } from './components/TrackContextMenu';
 import { PlaylistContextMenu } from './components/PlaylistContextMenu';
 import { ConfirmDeleteModal } from './components/ConfirmDeleteModal';
-import { generateShareCode } from './services/shareCodeService';
+import {
+  generatePlaylistShareLink,
+  parseOtofyShareLink,
+  type ParsedOtofyShareLink,
+} from './services/shareCodeService';
 import { EqualizerModal } from './components/EqualizerModal';
 import { QueueModal } from './components/QueueModal';
 import { SharePlaylistModal } from './components/SharePlaylistModal';
@@ -267,9 +271,128 @@ export default function App() {
         .catch(() => {});
     }, 6000);
 
+    const openSharedLinkTarget = async (parsed: ParsedOtofyShareLink) => {
+      if (parsed.kind === 'playlist') {
+        const data = parsed.data;
+        const tracks: Track[] = data.tracks.map((t, idx) => {
+          const mins = Math.floor((t.durationSec || 0) / 60);
+          const secs = Math.floor((t.durationSec || 0) % 60);
+          return {
+            id: `shared-${t.source.toLowerCase()}-${t.sourceId}-${idx}`,
+            number: idx + 1,
+            title: t.title,
+            artist: t.artist,
+            album: data.title,
+            dateAdded: 'Shared',
+            duration: t.durationSec > 0 ? `${mins}:${String(secs).padStart(2, '0')}` : '0:00',
+            durationSec: t.durationSec || 0,
+            source: t.source,
+            sourceLabel: t.source === 'SC' ? 'SoundCloud' : 'YouTube Music',
+            sourceId: t.sourceId,
+            artworkUrl:
+              t.artworkUrl ||
+              (t.source === 'YT' && /^[a-zA-Z0-9_-]{11}$/.test(t.sourceId)
+                ? `https://i.ytimg.com/vi/${t.sourceId}/hqdefault.jpg`
+                : undefined),
+            externalUrl:
+              t.source === 'YT' && /^[a-zA-Z0-9_-]{11}$/.test(t.sourceId)
+                ? `https://music.youtube.com/watch?v=${t.sourceId}`
+                : undefined,
+            isLiked: false,
+            iconName: 'music',
+            gradientFrom: '#3B82F6',
+            gradientTo: '#8B5CF6',
+          };
+        });
+        useLibraryStore.getState().setCustomPlaylistView(data.title, tracks, {
+          id: `shared-pl-${Date.now()}`,
+          type: 'Playlist',
+          creator: data.creator || 'Otofy',
+          songCount: tracks.length,
+          artworkUrl: data.artworkUrl || tracks.find((tr) => tr.artworkUrl)?.artworkUrl,
+        });
+        useToastStore.getState().success('Shared Playlist', `Opened "${data.title}" (${tracks.length} tracks).`);
+        return;
+      }
+
+      if (parsed.kind === 'track') {
+        const queryUrl =
+          parsed.source === 'YT'
+            ? `https://music.youtube.com/watch?v=${parsed.sourceId}`
+            : parsed.sourceId;
+        try {
+          if (window.electronAPI?.searchMusic) {
+            const res = await window.electronAPI.searchMusic(queryUrl, parsed.source, 'raw');
+            const list = Array.isArray(res) ? res : res?.results || [];
+            const found = list[0];
+            if (found) {
+              const trackObj: Track = {
+                id: found.id || parsed.sourceId,
+                number: 1,
+                title: found.title || 'Shared Track',
+                artist: found.artist || (parsed.source === 'SC' ? 'SoundCloud' : 'YouTube Music'),
+                artists: found.artists,
+                album: found.album || '',
+                dateAdded: 'Shared',
+                duration: found.duration || '0:00',
+                durationSec: found.durationSec || 0,
+                source: found.source || parsed.source,
+                sourceLabel: found.sourceLabel || (parsed.source === 'SC' ? 'SoundCloud' : 'YouTube Music'),
+                sourceId: found.sourceId || parsed.sourceId,
+                artworkUrl: found.artworkUrl,
+                artistBrowseId: found.artistBrowseId,
+                artistBrowseIds: found.artistBrowseIds,
+                artistUrl: found.artistUrl,
+                albumBrowseId: found.albumBrowseId,
+                externalUrl: found.externalUrl,
+                isLiked: false,
+                iconName: 'music',
+                gradientFrom: '#3B82F6',
+                gradientTo: '#8B5CF6',
+              };
+              usePlayerStore.getState().setActiveQueueContextId(null);
+              void usePlayerStore.getState().playTrack(trackObj, [trackObj], 'single');
+              return;
+            }
+          }
+          // Fallback playable stub when search returned nothing (e.g. SoundCloud numeric ID)
+          const fallbackTrack: Track = {
+            id: `${parsed.source.toLowerCase()}-${parsed.sourceId}`,
+            number: 1,
+            title: 'Shared Track',
+            artist: parsed.source === 'SC' ? 'SoundCloud' : 'YouTube Music',
+            album: '',
+            dateAdded: 'Shared',
+            duration: '0:00',
+            durationSec: 0,
+            source: parsed.source,
+            sourceLabel: parsed.source === 'SC' ? 'SoundCloud' : 'YouTube Music',
+            sourceId: parsed.sourceId,
+            artworkUrl:
+              parsed.source === 'YT' && /^[a-zA-Z0-9_-]{11}$/.test(parsed.sourceId)
+                ? `https://i.ytimg.com/vi/${parsed.sourceId}/hqdefault.jpg`
+                : undefined,
+            isLiked: false,
+            iconName: 'music',
+            gradientFrom: '#3B82F6',
+            gradientTo: '#8B5CF6',
+          };
+          usePlayerStore.getState().setActiveQueueContextId(null);
+          void usePlayerStore.getState().playTrack(fallbackTrack, [fallbackTrack], 'single');
+        } catch (err) {
+          console.warn('[DeepLink] Failed to open shared track:', err);
+        }
+      }
+    };
+
     const handleDeepLinkUrl = (rawUrl: string) => {
       if (!rawUrl || !rawUrl.startsWith('otofy://')) return;
       try {
+        const shareParsed = parseOtofyShareLink(rawUrl);
+        if (shareParsed) {
+          void openSharedLinkTarget(shareParsed);
+          return;
+        }
         const parsed = new URL(rawUrl);
         if (parsed.hostname === 'join') {
           const token = parsed.pathname.replace(/^\/+/, '').trim() || parsed.searchParams.get('token') || '';
@@ -288,6 +411,12 @@ export default function App() {
       }
     };
 
+    const onCustomShareOpen = (ev: Event) => {
+      const detail = (ev as CustomEvent<ParsedOtofyShareLink>).detail;
+      if (detail) void openSharedLinkTarget(detail);
+    };
+    window.addEventListener('otofy:open-share-link', onCustomShareOpen);
+
     if (window.electronAPI?.consumePendingDeepLink) {
       void window.electronAPI.consumePendingDeepLink().then((pending) => {
         if (pending) handleDeepLinkUrl(pending);
@@ -296,6 +425,7 @@ export default function App() {
 
     const unsub = window.electronAPI?.onDeepLink?.(handleDeepLinkUrl);
     return () => {
+      window.removeEventListener('otofy:open-share-link', onCustomShareOpen);
       unsub?.();
       unsubConnect();
     };
@@ -1960,6 +2090,7 @@ export default function App() {
           onClose={libraryStore.toggleShareModal}
           playlistTitle={currentPlaylist?.title || 'Playlist'}
           playlistCreator={currentPlaylist?.creator || 'You'}
+          playlistArtworkUrl={currentPlaylist?.artworkUrl}
           tracks={filteredTracks}
         />
       )}
@@ -2073,11 +2204,11 @@ export default function App() {
           onShare={async (pl) => {
             try {
               const trks = await repo.getPlaylistTracks(pl.id);
-              const code = generateShareCode(pl.title, pl.creator, trks);
-              await navigator.clipboard.writeText(code);
-              useToastStore.getState().success('Share Code Copied', `Code for "${pl.title}" copied to clipboard.`);
+              const link = generatePlaylistShareLink(pl.title, pl.creator, trks, pl.artworkUrl);
+              await navigator.clipboard.writeText(link);
+              useToastStore.getState().success('Share Link Copied', `Link for "${pl.title}" copied to clipboard.`);
             } catch {
-              useToastStore.getState().error('Share Failed', 'Could not generate share code.');
+              useToastStore.getState().error('Share Failed', 'Could not generate share link.');
             }
           }}
           onDelete={(pl) => {

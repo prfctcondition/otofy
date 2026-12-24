@@ -3,6 +3,7 @@ import type { ShareCodeData, Track } from '../types';
 
 const SHARE_PREFIX = 'OTO';
 const CODE_VERSION = 1;
+const SHARE_PAGE_BASE = 'https://prfctcondition.github.io/otofy/share.html';
 
 function uint8ToBase64(bytes: Uint8Array): string {
   let binary = '';
@@ -23,7 +24,19 @@ function base64ToUint8(base64: string): Uint8Array {
   return bytes;
 }
 
-// Format into hyphenated groups: OTO-xxxx-xxxx-xxxx
+function uint8ToBase64Url(bytes: Uint8Array): string {
+  return uint8ToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlToUint8(b64url: string): Uint8Array {
+  let restored = b64url.trim().replace(/-/g, '+').replace(/_/g, '/');
+  while (restored.length % 4) {
+    restored += '=';
+  }
+  return base64ToUint8(restored);
+}
+
+// Format into hyphenated groups: OTO-xxxx-xxxx-xxxx (legacy compatibility)
 function formatCode(payload: string): string {
   const chunks: string[] = [];
   for (let i = 0; i < payload.length; i += 4) {
@@ -61,6 +74,12 @@ export function generateShareCode(
 export function parseShareCode(code: string): ShareCodeData | null {
   try {
     const raw = code.trim();
+    // Support pasting a full Otofy share link directly into legacy code importers
+    const parsedLink = parseOtofyShareLink(raw);
+    if (parsedLink?.kind === 'playlist') {
+      return parsedLink.data;
+    }
+
     // Remove OTO- or ZEN- prefix and all chunk-separator hyphens
     const clean = raw.replace(/^(OTO|ZEN)-/i, '').replace(/-/g, '');
     let restoredB64 = clean.replace(/\./g, '+').replace(/_/g, '/');
@@ -80,4 +99,228 @@ export function parseShareCode(code: string): ShareCodeData | null {
     console.error('[ShareCode] Failed to parse share code:', err);
     return null;
   }
+}
+
+/**
+ * Compresses common CDN artwork URLs into compact tokens:
+ * - https://i1.sndcdn.com/artworks-XXXX-t500x500.jpg -> "sc:XXXX"
+ * - https://i.ytimg.com/vi/<id>/hqdefault.jpg -> omitted (derived from sourceId)
+ * - other https:// URLs -> kept as-is
+ */
+function compactArtworkUrl(url?: string, source?: 'YT' | 'SC'): string | undefined {
+  if (!url || typeof url !== 'string') return undefined;
+  let clean = url.trim();
+  if (!clean) return undefined;
+  // Unwrap otofy-art:// proxy URLs if present
+  if (clean.startsWith('otofy-art://')) {
+    try {
+      const inner = new URL(clean).searchParams.get('url');
+      if (inner) clean = inner.trim();
+    } catch {}
+  }
+  if (!/^https?:\/\//i.test(clean)) return undefined;
+  if (source === 'YT' && /i\.ytimg\.com\/vi\//i.test(clean)) {
+    return undefined; // Derivable directly from YT sourceId
+  }
+  const scMatch = clean.match(/^https?:\/\/i1\.sndcdn\.com\/artworks-([a-zA-Z0-9_-]+)-(?:t500x500|large|t300x300|crop|original)\.(?:jpg|jpeg|png)$/i);
+  if (scMatch) {
+    return `sc:${scMatch[1]}`;
+  }
+  return clean;
+}
+
+function expandArtworkToken(token?: string, source?: 'YT' | 'SC', sourceId?: string): string | undefined {
+  if (token && typeof token === 'string') {
+    const t = token.trim();
+    if (t.startsWith('sc:')) {
+      return `https://i1.sndcdn.com/artworks-${t.slice(3)}-t500x500.jpg`;
+    }
+    if (/^https?:\/\//i.test(t)) {
+      return t;
+    }
+  }
+  if (source === 'YT' && sourceId && /^[a-zA-Z0-9_-]{11}$/.test(sourceId)) {
+    return `https://i.ytimg.com/vi/${sourceId}/hqdefault.jpg`;
+  }
+  return undefined;
+}
+
+/**
+ * Compact v2 tuple encoding for local zero-DB playlist links:
+ * [2, title, creator, [[0|1, sourceId, title, artist, durationSec, artToken?], ...], playlistArtToken?]
+ * Deflated at max compression level 9 into URL-safe base64url inside #p=...
+ * (fragment hash is never sent to HTTP servers -> zero HTTP 414 limits, zero data loss).
+ */
+export function encodeCompactPlaylistPayload(
+  title: string,
+  creator: string,
+  tracks: Track[],
+  playlistArtworkUrl?: string
+): string {
+  const packedTracks = tracks
+    .filter((t) => t && (t.sourceId || t.id) && t.title)
+    .map((t) => {
+      const src: 'YT' | 'SC' = t.source === 'SC' ? 'SC' : 'YT';
+      const artTok = compactArtworkUrl(t.artworkUrl || t.thumbnail, src);
+      const row: any[] = [
+        src === 'SC' ? 1 : 0,
+        t.sourceId || t.id,
+        t.title,
+        t.artist || 'Unknown Artist',
+        Math.max(0, Math.round(t.durationSec || 0)),
+      ];
+      if (artTok) row.push(artTok);
+      return row;
+    });
+
+  const plArtTok = compactArtworkUrl(playlistArtworkUrl);
+  const tuplePayload: any[] = [
+    2,
+    (title || 'Playlist').trim(),
+    (creator || 'Otofy').trim(),
+    packedTracks,
+  ];
+  if (plArtTok) tuplePayload.push(plArtTok);
+
+  const jsonBytes = new TextEncoder().encode(JSON.stringify(tuplePayload));
+  const compressed = pako.deflate(jsonBytes, { level: 9 });
+  return uint8ToBase64Url(compressed);
+}
+
+export function decodeCompactPlaylistPayload(encoded: string): ShareCodeData | null {
+  try {
+    const compressed = base64UrlToUint8(encoded);
+    const json = new TextDecoder().decode(pako.inflate(compressed));
+    const parsed = JSON.parse(json);
+
+    // Compact v2 tuple format
+    if (Array.isArray(parsed) && parsed[0] === 2 && typeof parsed[1] === 'string' && Array.isArray(parsed[3])) {
+      const playlistArt = typeof parsed[4] === 'string' ? expandArtworkToken(parsed[4]) : undefined;
+      return {
+        version: 2,
+        title: parsed[1],
+        creator: typeof parsed[2] === 'string' ? parsed[2] : 'Otofy',
+        ...(playlistArt ? { artworkUrl: playlistArt } : {}),
+        tracks: parsed[3]
+          .filter((row: any) => Array.isArray(row) && row.length >= 3)
+          .map((row: any) => {
+            const src: 'YT' | 'SC' = row[0] === 1 ? 'SC' : 'YT';
+            const sid = String(row[1] || '');
+            const art = expandArtworkToken(typeof row[5] === 'string' ? row[5] : undefined, src, sid);
+            return {
+              source: src,
+              sourceId: sid,
+              title: String(row[2] || 'Untitled'),
+              artist: String(row[3] || 'Unknown Artist'),
+              durationSec: typeof row[4] === 'number' && Number.isFinite(row[4]) ? row[4] : 0,
+              ...(art ? { artworkUrl: art } : {}),
+            };
+          })
+          .filter((t: any) => Boolean(t.sourceId)),
+      };
+    }
+
+    // Legacy JSON object fallback
+    if (parsed && typeof parsed === 'object' && typeof parsed.title === 'string' && Array.isArray(parsed.tracks)) {
+      return parsed as ShareCodeData;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Generates a clean, short, local link for a single track (zero database required):
+ * https://prfctcondition.github.io/otofy/share.html#t=YT:<videoId>
+ */
+export function generateTrackShareLink(track: Track): string {
+  const src: 'YT' | 'SC' = track.source === 'SC' ? 'SC' : 'YT';
+  const rawId = (track.sourceId || track.id || '').trim();
+  const cleanId =
+    src === 'SC'
+      ? rawId.replace(/^sc-/i, '')
+      : rawId.replace(/^(?:yt-|dm-yt-\d+-)/i, '');
+  return `${SHARE_PAGE_BASE}#t=${src}:${encodeURIComponent(cleanId)}`;
+}
+
+/**
+ * Generates a clean, local, zero-DB share link for a playlist:
+ * https://prfctcondition.github.io/otofy/share.html#p=<deflated-base64url>
+ */
+export function generatePlaylistShareLink(
+  title: string,
+  creator: string,
+  tracks: Track[],
+  playlistArtworkUrl?: string
+): string {
+  const encoded = encodeCompactPlaylistPayload(title, creator, tracks, playlistArtworkUrl);
+  return `${SHARE_PAGE_BASE}#p=${encoded}`;
+}
+
+export type ParsedOtofyShareLink =
+  | { kind: 'track'; source: 'YT' | 'SC'; sourceId: string }
+  | { kind: 'playlist'; data: ShareCodeData };
+
+/**
+ * Parses any Otofy share link:
+ * - https://prfctcondition.github.io/otofy/share.html#t=YT:<id>
+ * - https://prfctcondition.github.io/otofy/share.html#p=<payload>
+ * - otofy://share#t=YT:<id>  or  otofy://share#p=<payload>
+ * - otofy://track/YT/<id>    or  otofy://track?source=YT&id=<id>
+ * - otofy://playlist/<payload>
+ */
+export function parseOtofyShareLink(input: string): ParsedOtofyShareLink | null {
+  const raw = (input || '').trim();
+  if (!raw) return null;
+
+  const isShareHttp = /^https?:\/\/[^/\s]+\/otofy\/share\.html(?:[?#]|$)/i.test(raw);
+  const isOtofyProto = /^otofy:\/\/(?:share|track|playlist)(?:[/?#]|$)/i.test(raw);
+  if (!isShareHttp && !isOtofyProto) return null;
+
+  try {
+    const parsed = new URL(raw);
+    const hashRaw = parsed.hash ? parsed.hash.replace(/^#/, '') : '';
+    const hashParams = new URLSearchParams(hashRaw);
+    const searchParams = parsed.searchParams;
+
+    // 1. Track via #t=YT:<id> or ?t=YT:<id>
+    const trackToken = hashParams.get('t') || searchParams.get('t');
+    if (trackToken) {
+      const colonIdx = trackToken.indexOf(':');
+      if (colonIdx > 0) {
+        const src = trackToken.slice(0, colonIdx).toUpperCase() === 'SC' ? 'SC' : 'YT';
+        const sid = decodeURIComponent(trackToken.slice(colonIdx + 1)).trim();
+        if (sid) return { kind: 'track', source: src, sourceId: sid };
+      }
+    }
+
+    // 2. Track via otofy://track/YT/<id> or otofy://track?source=YT&id=<id>
+    if (parsed.protocol === 'otofy:' && parsed.hostname === 'track') {
+      const parts = parsed.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+      const srcRaw = (parts[0] || searchParams.get('source') || 'YT').toUpperCase();
+      const sid = decodeURIComponent(parts[1] || searchParams.get('id') || '').trim();
+      if (sid) {
+        return { kind: 'track', source: srcRaw === 'SC' ? 'SC' : 'YT', sourceId: sid };
+      }
+    }
+
+    // 3. Playlist via #p=<payload> or ?p=<payload> or otofy://playlist/<payload>
+    const plPayload =
+      hashParams.get('p') ||
+      searchParams.get('p') ||
+      (parsed.protocol === 'otofy:' && parsed.hostname === 'playlist'
+        ? parsed.pathname.replace(/^\/+|\/+$/g, '').trim()
+        : '');
+    if (plPayload) {
+      const decoded = decodeCompactPlaylistPayload(plPayload);
+      if (decoded && decoded.tracks.length > 0) {
+        return { kind: 'playlist', data: decoded };
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
 }

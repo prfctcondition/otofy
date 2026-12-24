@@ -141,6 +141,7 @@ class ListenTogetherService {
   private bestPingRttMs: number | null = null;
   private smoothedRttMs = 80;
   private reconnectAttempt = 0;
+  private lastMemberResyncAt = 0;
 
   // Authoritative guest playback anchor for zero-request local interpolation
   private guestAnchor: GuestPlaybackAnchor | null = null;
@@ -1043,6 +1044,15 @@ class ListenTogetherService {
     if (msg.type === 'room:verify') {
       if (this.role !== 'guest') return;
       const incomingCanonical = typeof msg.canonicalId === 'string' ? msg.canonicalId : '';
+
+      // Self-heal member list if we are actively receiving host sync while no host is visible in members
+      const hasVisibleHost = this.members.some((m) => m.role === 'host');
+      if (!hasVisibleHost && Date.now() - this.lastMemberResyncAt > 4000) {
+        this.lastMemberResyncAt = Date.now();
+        try {
+          this.ws?.send(JSON.stringify({ type: 'room:resync' }));
+        } catch {}
+      }
 
       // If we missed a track switch or don't have an anchor yet, ask server for full snapshot
       if (!this.guestAnchor || (incomingCanonical && incomingCanonical !== this.guestAnchor.canonicalId)) {

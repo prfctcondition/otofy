@@ -25,6 +25,7 @@ export interface RoomMemberAttachment {
   joinedAtMs: number;
   lastSeenMs?: number;
   approved: boolean;
+  replaced?: boolean;
 }
 
 export interface PersistedRoomState {
@@ -55,11 +56,12 @@ const DEFAULT_STATE: PersistedRoomState = {
 };
 
 const MAX_QUEUE_SIZE = 100;
-const HOST_GRACE_MS = 4_000;
+const HOST_GRACE_MS = 12_000;
 const STALE_SOCKET_MS = 65_000; // Clients ping every 25s; >65s silence = dead/ghost socket
 
 export class ListenRoomDO extends DurableObject {
   private stateCache: PersistedRoomState | null = null;
+  private approvedGuestIds: Set<string> = new Set();
 
   private async getState(): Promise<PersistedRoomState> {
     if (this.stateCache) return this.stateCache;
@@ -92,7 +94,7 @@ export class ListenRoomDO extends DurableObject {
     return pruned;
   }
 
-  private getMembers(): Array<{
+  private getMembers(excludeWs?: WebSocket): Array<{
     clientId: string;
     role: 'host' | 'guest';
     name: string;
@@ -101,7 +103,7 @@ export class ListenRoomDO extends DurableObject {
     badge?: 'creator' | 'crimson';
     device: 'desktop' | 'mobile';
   }> {
-    this.pruneGhostSockets();
+    this.pruneGhostSockets(excludeWs);
     const sockets = this.ctx.getWebSockets();
     const seen = new Set<string>();
     const list: Array<{
@@ -114,9 +116,10 @@ export class ListenRoomDO extends DurableObject {
       device: 'desktop' | 'mobile';
     }> = [];
     for (const ws of sockets) {
+      if (excludeWs && ws === excludeWs) continue;
       if (typeof (ws as any).readyState === 'number' && (ws as any).readyState !== 1) continue;
       const att = ws.deserializeAttachment() as RoomMemberAttachment | null;
-      if (att && att.approved !== false && !seen.has(att.clientId)) {
+      if (att && !att.replaced && att.approved !== false && !seen.has(att.clientId)) {
         seen.add(att.clientId);
         list.push({
           clientId: att.clientId,
@@ -206,6 +209,7 @@ export class ListenRoomDO extends DurableObject {
     }
     await this.ctx.storage.delete('room_state');
     this.stateCache = null;
+    this.approvedGuestIds.clear();
     return { closed: true };
   }
 
@@ -234,6 +238,7 @@ export class ListenRoomDO extends DurableObject {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
+    const isReturningApprovedGuest = roleParam === 'guest' && this.approvedGuestIds.has(clientId);
     const now = Date.now();
     const attachment: RoomMemberAttachment = {
       clientId,
@@ -245,18 +250,23 @@ export class ListenRoomDO extends DurableObject {
       device,
       joinedAtMs: now,
       lastSeenMs: now,
-      approved: roleParam === 'host',
+      approved: roleParam === 'host' || isReturningApprovedGuest,
     };
 
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment(attachment);
 
-    // Prune any dead/ghost sockets and close duplicate sockets for this same clientId
+    // Prune any dead/ghost sockets and mark+close duplicate sockets for this same clientId
+    // Marking replaced=true BEFORE close() ensures async webSocketClose(oldWs) never strips the live reconnected member!
     this.pruneGhostSockets(server);
     for (const ws of this.ctx.getWebSockets()) {
       if (ws === server) continue;
       const prevAtt = ws.deserializeAttachment() as RoomMemberAttachment | null;
       if (prevAtt && prevAtt.clientId === clientId) {
+        prevAtt.replaced = true;
+        try {
+          ws.serializeAttachment(prevAtt);
+        } catch {}
         try {
           ws.close(1000, 'Replaced by newer connection');
         } catch {}
@@ -265,11 +275,15 @@ export class ListenRoomDO extends DurableObject {
 
     const state = await this.getState();
     if (roleParam === 'host') {
-      // Close any previous stale host socket
+      // Mark and close any previous stale host socket
       for (const ws of this.ctx.getWebSockets()) {
         if (ws === server) continue;
         const att = ws.deserializeAttachment() as RoomMemberAttachment | null;
         if (att?.role === 'host') {
+          att.replaced = true;
+          try {
+            ws.serializeAttachment(att);
+          } catch {}
           try {
             ws.close(1000, 'Host reconnected');
           } catch {}
@@ -300,20 +314,38 @@ export class ListenRoomDO extends DurableObject {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    // Guest connection: require explicit host approval before joining
+    // Guest connection: allow seamless reconnect if already approved in this session, otherwise require host approval
     const hostSockets: WebSocket[] = [];
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as RoomMemberAttachment | null;
-      if (att?.role === 'host') {
+      if (att && !att.replaced && att.role === 'host') {
         hostSockets.push(ws);
       }
     }
 
-    if (hostSockets.length === 0) {
+    const hostInGrace =
+      state.active &&
+      state.hostDisconnectedAtMs !== null &&
+      Date.now() - state.hostDisconnectedAtMs < HOST_GRACE_MS;
+
+    if (hostSockets.length === 0 && !(isReturningApprovedGuest && hostInGrace)) {
       try {
         server.send(JSON.stringify({ type: 'room:closed', reason: 'host_offline' }));
         server.close(4004, 'Host offline');
       } catch {}
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    if (isReturningApprovedGuest) {
+      try {
+        server.send(JSON.stringify(this.buildSnapshot(state)));
+      } catch {}
+      this.broadcast({
+        type: 'room:members',
+        members: this.getMembers(),
+        hostName: state.hostName,
+        active: state.active,
+      });
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -383,6 +415,7 @@ export class ListenRoomDO extends DurableObject {
         const gAtt = guestWs.deserializeAttachment() as RoomMemberAttachment | null;
         if (gAtt && gAtt.role === 'guest' && gAtt.clientId === targetId) {
           gAtt.approved = true;
+          this.approvedGuestIds.add(targetId);
           guestWs.serializeAttachment(gAtt);
           try {
             guestWs.send(JSON.stringify(this.buildSnapshot(state)));
@@ -418,6 +451,7 @@ export class ListenRoomDO extends DurableObject {
     if (msg.type === 'room:kick_member' && att.role === 'host') {
       const targetId = typeof msg.clientId === 'string' ? msg.clientId : '';
       if (!targetId) return;
+      this.approvedGuestIds.delete(targetId);
       for (const guestWs of this.ctx.getWebSockets()) {
         const gAtt = guestWs.deserializeAttachment() as RoomMemberAttachment | null;
         if (gAtt && gAtt.role === 'guest' && gAtt.clientId === targetId) {
@@ -585,7 +619,9 @@ export class ListenRoomDO extends DurableObject {
 
     if (msg.type === 'room:playback_update' && att.role === 'host') {
       const now = Date.now();
+      const wasHostMarkedOffline = state.hostDisconnectedAtMs !== null;
       state.active = true;
+      state.hostDisconnectedAtMs = null;
       state.isPlaying = Boolean(msg.isPlaying);
       if (msg.currentTrack !== undefined) {
         state.currentTrack = msg.currentTrack || null;
@@ -597,7 +633,19 @@ export class ListenRoomDO extends DurableObject {
         state.queue = msg.queue.slice(0, MAX_QUEUE_SIZE);
       }
       state.updatedAtServerMs = now;
+      if (wasHostMarkedOffline) {
+        await this.ctx.storage.deleteAlarm();
+      }
       await this.saveState(state);
+
+      if (wasHostMarkedOffline) {
+        this.broadcast({
+          type: 'room:members',
+          members: this.getMembers(),
+          hostName: state.hostName,
+          active: state.active,
+        });
+      }
 
       this.broadcast(
         {
@@ -693,8 +741,16 @@ export class ListenRoomDO extends DurableObject {
       ws.close();
     } catch {}
 
+    // If this socket was superseded by a newer connection for the same client (e.g. VPN reconnect),
+    // do NOT remove the live member or broadcast a spurious disconnect.
+    if (att?.replaced) {
+      return;
+    }
+
     const state = await this.getState();
-    const remainingMembers = this.getMembers().filter((m) => m.clientId !== att?.clientId);
+    // Exclude ONLY this closing socket instance — never filter by clientId, because a newer
+    // live socket for the same clientId may already be connected.
+    const remainingMembers = this.getMembers(ws);
 
     if (att?.role === 'guest' && att.approved === false) {
       const cancelMsg = JSON.stringify({
@@ -703,7 +759,7 @@ export class ListenRoomDO extends DurableObject {
       });
       for (const hws of this.ctx.getWebSockets()) {
         const hAtt = hws.deserializeAttachment() as RoomMemberAttachment | null;
-        if (hAtt?.role === 'host') {
+        if (hAtt && !hAtt.replaced && hAtt.role === 'host') {
           try {
             hws.send(cancelMsg);
           } catch {}
@@ -749,5 +805,6 @@ export class ListenRoomDO extends DurableObject {
     }
     await this.ctx.storage.delete('room_state');
     this.stateCache = null;
+    this.approvedGuestIds.clear();
   }
 }

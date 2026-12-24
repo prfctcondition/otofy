@@ -107,6 +107,12 @@ export class AudioEngine {
   private ctx: AudioContext | null = null;
 
   private masterGainNode: GainNode | null = null;
+  private normGainNode: GainNode | null = null;
+  private normAnalyserNode: AnalyserNode | null = null;
+  private normFloatBuffer: Float32Array<ArrayBuffer> | null = null;
+  private normTimer: ReturnType<typeof setInterval> | null = null;
+  private normalizeEnabled = false;
+  private currentNormGainDb = 0;
   private analyserNode: AnalyserNode | null = null;
   private visualizerFreqData: Uint8Array<ArrayBuffer> | null = null;
   private energyFreqData: Uint8Array<ArrayBuffer> | null = null;
@@ -500,13 +506,35 @@ export class AudioEngine {
     this.analyserNode.maxDecibels = -15;
     this.visualizerFreqData = new Uint8Array(this.analyserNode.frequencyBinCount);
 
-    // 3. Initialize Limiter / DynamicsCompressor
+    // 3. Initialize Normalization AGC Gain & RMS Analyser + Brickwall Peak Limiter
+    if (!this.normalizeEnabled) {
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          const rawSettings = localStorage.getItem('otofy-settings');
+          if (rawSettings) {
+            const parsed = JSON.parse(rawSettings);
+            if (typeof parsed?.state?.normalizeVolume === 'boolean') {
+              this.normalizeEnabled = parsed.state.normalizeVolume;
+            }
+          }
+        }
+      } catch {}
+    }
+
+    this.normAnalyserNode = ctx.createAnalyser();
+    this.normAnalyserNode.fftSize = 2048;
+    this.normAnalyserNode.smoothingTimeConstant = 0.0;
+    this.normFloatBuffer = new Float32Array(new ArrayBuffer(this.normAnalyserNode.fftSize * 4));
+
+    this.normGainNode = ctx.createGain();
+    this.normGainNode.gain.value = 1.0;
+
     this.limiterNode = ctx.createDynamicsCompressor();
-    this.limiterNode.threshold.value = -0.5;
-    this.limiterNode.knee.value = 6;
-    this.limiterNode.ratio.value = 12;
-    this.limiterNode.attack.value = 0.003;
-    this.limiterNode.release.value = 0.25;
+    this.limiterNode.threshold.value = -1.0;
+    this.limiterNode.knee.value = 3;
+    this.limiterNode.ratio.value = 20;
+    this.limiterNode.attack.value = 0.002;
+    this.limiterNode.release.value = 0.15;
 
     // 4. Initialize 10-band EQ filters with persisted storage
     let savedEqBands: number[] | null = null;
@@ -574,14 +602,19 @@ export class AudioEngine {
       currentNode = this.eqFilters[i];
     }
 
-    // EQ -> Master Gain -> Limiter -> Destination
-    // Tap unattenuated audio signal into Analyser directly for beat visualizer
-    currentNode.connect(this.masterGainNode);
-    currentNode.connect(this.analyserNode);
+    // EQ -> normAnalyser (tap) & EQ -> normGain (AGC) -> Master Gain -> Limiter -> Destination
+    // Tap leveled signal into Analyser for lively, consistent beat visualization
+    currentNode.connect(this.normAnalyserNode);
+    currentNode.connect(this.normGainNode);
+    this.normGainNode.connect(this.masterGainNode);
+    this.normGainNode.connect(this.analyserNode);
     this.masterGainNode.connect(this.limiterNode);
     this.limiterNode.connect(ctx.destination);
 
     this.isInitialized = true;
+    if (this.normalizeEnabled) {
+      this.startNormalizationLoop();
+    }
   }
 
   async loadTrack(url: string, trackKey?: string): Promise<void> {
@@ -616,6 +649,7 @@ export class AudioEngine {
       } catch {}
 
       // Attach to active deck (whether HLS SoundCloud or direct YouTube/local)
+      this.resetNormalizationGain();
       this.attachTrackToDeck(active, url, trackKey);
     } finally {
       if (loadToken === this.activeLoadToken) {
@@ -1032,6 +1066,7 @@ export class AudioEngine {
 
       // 4. Switch active deck ID and sync duration if already available
       this.activeDeckId = isCurrentA ? 'B' : 'A';
+      this.resetNormalizationGain();
       this.isCrossfadePreparing = false;
       if (this.duration > 0) {
         this.updateMediaSessionPosition(this.currentTime, this.duration, !this.paused);
@@ -1081,23 +1116,90 @@ export class AudioEngine {
     }
   }
 
+  private resetNormalizationGain(): void {
+    this.currentNormGainDb = 0;
+    if (this.normGainNode && this.ctx) {
+      const now = this.ctx.currentTime;
+      this.normGainNode.gain.cancelScheduledValues(now);
+      this.normGainNode.gain.setTargetAtTime(1.0, now, 0.08);
+    }
+  }
+
+  private startNormalizationLoop(): void {
+    if (this.normTimer) return;
+    const TARGET_RMS_DB = -15.0; // Perceived loudness target (comparable to Spotify Normal / -14 LUFS)
+    const NOISE_GATE_DB = -46.0; // Freeze gain during silence / quiet fade-ins to avoid pumping noise
+    const MIN_GAIN_DB = -10.0;   // Tame ultra-loud tracks and heavy drops
+    const MAX_GAIN_DB = 14.0;    // Lift quiet uploads and soft verses
+    const TICK_SEC = 0.05;       // 50 ms update cadence
+
+    this.normTimer = setInterval(() => {
+      if (!this.normalizeEnabled || !this.normAnalyserNode || !this.normGainNode || !this.ctx || !this.normFloatBuffer) {
+        return;
+      }
+      if (this.ctx.state !== 'running') return;
+      const el = this.activeAudioElement;
+      if (!el || el.paused || el.ended) return;
+
+      this.normAnalyserNode.getFloatTimeDomainData(this.normFloatBuffer);
+      let sumSq = 0;
+      const len = this.normFloatBuffer.length;
+      for (let i = 0; i < len; i++) {
+        const s = this.normFloatBuffer[i];
+        sumSq += s * s;
+      }
+      const rms = Math.sqrt(sumSq / len);
+      if (rms < 1e-6) return;
+
+      const rmsDb = 20 * Math.log10(rms);
+      if (!Number.isFinite(rmsDb) || rmsDb < NOISE_GATE_DB) {
+        return;
+      }
+
+      const desiredGainDb = Math.max(MIN_GAIN_DB, Math.min(MAX_GAIN_DB, TARGET_RMS_DB - rmsDb));
+      // Asymmetric ballistics: duck quickly when a loud drop hits, lift smoothly on quiet parts
+      const tau = desiredGainDb < this.currentNormGainDb ? 0.12 : 0.65;
+      const alpha = 1 - Math.exp(-TICK_SEC / tau);
+      this.currentNormGainDb += (desiredGainDb - this.currentNormGainDb) * alpha;
+
+      const linearGain = Math.pow(10, this.currentNormGainDb / 20);
+      this.normGainNode.gain.setTargetAtTime(linearGain, this.ctx.currentTime, 0.04);
+    }, 50);
+  }
+
+  private stopNormalizationLoop(): void {
+    if (this.normTimer) {
+      clearInterval(this.normTimer);
+      this.normTimer = null;
+    }
+  }
+
   setNormalizeVolume(enabled: boolean): void {
-    if (!this.limiterNode || !this.ctx) return;
+    this.normalizeEnabled = Boolean(enabled);
+    if (!this.ctx || !this.normGainNode || !this.limiterNode) {
+      // Will be applied automatically once AudioContext initializes
+      return;
+    }
     const now = this.ctx.currentTime;
-    if (enabled) {
-      // Dynamic range compressor for loudness equalization
-      this.limiterNode.threshold.setTargetAtTime(-14, now, 0.05);
-      this.limiterNode.knee.setTargetAtTime(12, now, 0.05);
-      this.limiterNode.ratio.setTargetAtTime(4, now, 0.05);
-      this.limiterNode.attack.setTargetAtTime(0.005, now, 0.05);
-      this.limiterNode.release.setTargetAtTime(0.25, now, 0.05);
-    } else {
-      // Transparent brickwall peak limiter
-      this.limiterNode.threshold.setTargetAtTime(-0.5, now, 0.05);
+    if (this.normalizeEnabled) {
+      // Gentle pre-ceiling safety + brickwall limiter so AGC boosts never clip
+      this.limiterNode.threshold.setTargetAtTime(-1.5, now, 0.05);
       this.limiterNode.knee.setTargetAtTime(6, now, 0.05);
-      this.limiterNode.ratio.setTargetAtTime(12, now, 0.05);
-      this.limiterNode.attack.setTargetAtTime(0.003, now, 0.05);
-      this.limiterNode.release.setTargetAtTime(0.25, now, 0.05);
+      this.limiterNode.ratio.setTargetAtTime(16, now, 0.05);
+      this.limiterNode.attack.setTargetAtTime(0.002, now, 0.05);
+      this.limiterNode.release.setTargetAtTime(0.18, now, 0.05);
+      this.startNormalizationLoop();
+    } else {
+      this.stopNormalizationLoop();
+      this.currentNormGainDb = 0;
+      this.normGainNode.gain.cancelScheduledValues(now);
+      this.normGainNode.gain.setTargetAtTime(1.0, now, 0.12);
+      // Transparent brickwall peak limiter
+      this.limiterNode.threshold.setTargetAtTime(-1.0, now, 0.05);
+      this.limiterNode.knee.setTargetAtTime(3, now, 0.05);
+      this.limiterNode.ratio.setTargetAtTime(20, now, 0.05);
+      this.limiterNode.attack.setTargetAtTime(0.002, now, 0.05);
+      this.limiterNode.release.setTargetAtTime(0.15, now, 0.05);
     }
   }
 

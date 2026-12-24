@@ -24,6 +24,7 @@ import { Track, Playlist } from '../types';
 import db from '../db/database';
 import repo from '../db/repository';
 import { enqueueSyncOp, toCanonicalCloudTrack } from '../services/otofyCloudService';
+import { generateTrackShareLink } from '../services/shareCodeService';
 import { useDownloadStore, IDLE_DOWNLOAD } from '../store/downloadStore';
 import { usePlayerStore, cleanTrackId } from '../store/playerStore';
 import { useLibraryStore } from '../store/libraryStore';
@@ -405,12 +406,17 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
   };
 
   const handleCopyShare = () => {
-    const shareText = `🎵 ${track.title} - ${track.artist}\nOtofy Stream: ${track.sourceId}`;
-    navigator.clipboard.writeText(shareText);
+    const shareUrl = generateTrackShareLink(track);
+    navigator.clipboard.writeText(shareUrl).catch(() => {});
     setCopied(true);
+    useToastStore.getState().success(
+      language === 'ru' ? 'Ссылка на трек скопирована' : 'Track share link copied',
+      shareUrl,
+      2600
+    );
     setTimeout(() => {
       onClose();
-    }, 800);
+    }, 550);
   };
 
   const handleCopyLink = async () => {
@@ -997,7 +1003,7 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
         </button>
       )}
 
-      {/* Copy Share Code (Single track only) */}
+      {/* Share Otofy Link (Single track only) */}
       {!isMulti && (
         <button
           onClick={handleCopyShare}
@@ -1011,7 +1017,7 @@ export const TrackContextMenu: React.FC<TrackContextMenuProps> = ({
           ) : (
             <>
               <Share2 size={15} className="text-[#64748B] dark:text-white/70" />
-              <span>{t.menu.copyDetails}</span>
+              <span>{language === 'ru' ? 'Поделиться ссылкой (Otofy)' : 'Share link (Otofy)'}</span>
             </>
           )}
         </button>

@@ -912,6 +912,51 @@ export const useLibraryStore = create<LibraryState & LibraryActions>()((set, get
       tracklistSortOrder: nextSortOrder,
       ...historyUpdate,
     });
+
+    // Silently backfill any tracks with missing 0:00 duration on artist/album/custom views
+    const missingDurationTracks = tracks.filter(
+      (t) =>
+        (!t.durationSec || t.durationSec <= 0 || t.duration === '0:00') &&
+        t.source === 'YT' &&
+        !durationBackfillAttempted.has(t.id)
+    );
+    if (missingDurationTracks.length > 0 && window.electronAPI?.resolveTracksDuration) {
+      missingDurationTracks.forEach((t) => durationBackfillAttempted.add(t.id));
+      const payload = missingDurationTracks.slice(0, 40).map((t) => ({
+        id: t.id,
+        sourceId: t.sourceId,
+        source: t.source as 'YT' | 'SC',
+      }));
+      void window.electronAPI
+        .resolveTracksDuration(payload)
+        .then((durMap) => {
+          if (!durMap || Object.keys(durMap).length === 0) return;
+          if (get().selectedPlaylistId !== customId) return;
+          const cur = get().currentPlaylistTracks;
+          let changed = false;
+          const next = cur.map((t) => {
+            const vid = t.sourceId || t.id;
+            const resolvedSec = durMap[t.id] || (vid ? durMap[vid] : 0);
+            if (
+              typeof resolvedSec === 'number' &&
+              resolvedSec > 0 &&
+              (!t.durationSec || t.durationSec <= 0 || t.duration === '0:00')
+            ) {
+              changed = true;
+              return {
+                ...t,
+                durationSec: Math.round(resolvedSec),
+                duration: formatDurationSec(resolvedSec),
+              };
+            }
+            return t;
+          });
+          if (changed) {
+            set({ currentPlaylistTracks: next });
+          }
+        })
+        .catch(() => {});
+    }
   },
 
   setCurrentArtistDetails: (details) => set({ currentArtistDetails: details }),

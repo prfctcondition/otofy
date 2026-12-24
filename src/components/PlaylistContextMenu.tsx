@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { isSystemPlaylist, type Playlist } from '../types';
 import { useContextMenuStore } from '../store/contextMenuStore';
+import { useTranslation } from '../i18n';
 
 interface PlaylistContextMenuProps {
   playlist: Playlist;
@@ -55,6 +56,8 @@ export const PlaylistContextMenu: React.FC<PlaylistContextMenuProps> = ({
   onShare,
   onDelete,
 }) => {
+  const { language } = useTranslation();
+  const isRu = language === 'ru';
   const menuRef = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState(false);
   const [coords, setCoords] = useState(() => getInitialCoords(x, y, 224, 220));
@@ -175,7 +178,7 @@ export const PlaylistContextMenu: React.FC<PlaylistContextMenuProps> = ({
         )}
       </button>
 
-      {/* Share / Copy code */}
+      {/* Share Link */}
       <button
         onClick={handleShareClick}
         className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-black/[0.05] dark:hover:bg-white/10 transition-colors text-left cursor-pointer"
@@ -183,12 +186,12 @@ export const PlaylistContextMenu: React.FC<PlaylistContextMenuProps> = ({
         {copied ? (
           <>
             <Check size={15} className="text-[#142347] dark:text-white" />
-            <span className="text-[#142347] dark:text-white font-bold">Code copied!</span>
+            <span className="text-[#142347] dark:text-white font-bold">{isRu ? 'Ссылка скопирована!' : 'Link copied!'}</span>
           </>
         ) : (
           <>
             <Share2 size={15} className="text-[#64748B] dark:text-white/70" />
-            <span>Share (Copy code)</span>
+            <span>{isRu ? 'Поделиться ссылкой' : 'Share link'}</span>
           </>
         )}
       </button>

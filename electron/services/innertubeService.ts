@@ -2022,9 +2022,27 @@ export async function getArtist(artistNameOrId: string, fallbackArtistName?: str
 
     for (const item of expandedSongs.items) {
       const mapped = mapMusicItemToTrack(item, artistName, channelId, `${artistName} - Top Tracks`, avatarUrl);
-      if (mapped && !seenTrackIds.has(mapped.id)) {
+      if (!mapped) continue;
+      if (!seenTrackIds.has(mapped.id)) {
         seenTrackIds.add(mapped.id);
         topTracks.push(mapped);
+      } else {
+        // Inline Top Songs shelf on YT Music artist pages omits track durations;
+        // backfill duration & missing metadata from the expanded Top Songs playlist.
+        const existing = topTracks.find((t) => t.id === mapped.id);
+        if (existing) {
+          if ((!existing.durationSec || existing.durationSec <= 0 || existing.duration === '0:00') && mapped.durationSec > 0) {
+            existing.durationSec = mapped.durationSec;
+            existing.duration = mapped.duration;
+          }
+          if ((!existing.views || existing.views <= 0) && mapped.views && mapped.views > 0) {
+            existing.views = mapped.views;
+          }
+          if ((!existing.album || existing.album.endsWith('- Top Tracks')) && mapped.album && !mapped.album.endsWith('- Top Tracks')) {
+            existing.album = mapped.album;
+            if (mapped.albumBrowseId) existing.albumBrowseId = mapped.albumBrowseId;
+          }
+        }
       }
     }
 

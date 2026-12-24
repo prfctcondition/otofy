@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { SearchResult, SearchPlaylistResult, SearchSourceFilter } from '../types';
 import { cleanArtistAndTitle } from '../utils/trackUtils';
+import { parseOtofyShareLink } from '../services/shareCodeService';
 
 export type SearchFilterMode = 'clean' | 'raw';
 export type SearchResolvedType = 'track' | 'playlist' | 'artist' | 'search';
@@ -79,6 +80,23 @@ export const useSearchStore = create<SearchState & SearchActions>()((set, get) =
         isSearching: false,
         hasSearched: false,
       });
+      return;
+    }
+
+    // Intercept pasted Otofy share links (https://.../share.html#p=... or #t=... or otofy://...)
+    const parsedShare = parseOtofyShareLink(query);
+    if (parsedShare && typeof window !== 'undefined') {
+      set({
+        query: '',
+        results: [],
+        playlistResults: [],
+        artistCard: undefined,
+        playlistCard: undefined,
+        resolvedType: undefined,
+        isSearching: false,
+        hasSearched: false,
+      });
+      window.dispatchEvent(new CustomEvent('otofy:open-share-link', { detail: parsedShare }));
       return;
     }
 
