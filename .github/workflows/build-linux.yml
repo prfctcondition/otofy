@@ -54,6 +54,7 @@ jobs:
 
       - name: Type-check & build Linux packages (AppImage, deb, rpm, pacman, tar.gz)
         run: |
+          npx tsc -p tsconfig.electron.json
           npx tsc --noEmit
           npm run dist:linux
 
