@@ -27,6 +27,10 @@
       <strong>Download for Windows (.exe)</strong>
     </a>
     &nbsp;·&nbsp;
+    <a href="#linux">
+      <strong>Download for Linux (.AppImage / .deb / .rpm / .pacman)</strong>
+    </a>
+    &nbsp;·&nbsp;
     <a href="#building-from-source">Build from source</a>
     &nbsp;·&nbsp;
     <a href="https://github.com/prfctcondition/otofy/releases">Changelog</a>
@@ -92,6 +96,28 @@ Otofy combines streaming from **YouTube Music** and **SoundCloud** with a fast l
 1. Download `Otofy-Windows-installer.exe` from the [latest release](https://github.com/prfctcondition/otofy/releases/latest).
 2. Run the installer and launch Otofy from your Desktop or Start Menu.
 
+### Linux
+Native `x64` packages are built automatically on every release (Wayland + X11, MPRIS2 media keys, XDG autostart, Flatpak/Snap Discord RPC):
+
+- **Kali / Ubuntu / Debian / Linux Mint / Pop!_OS (`.deb`):**
+  ```bash
+  sudo apt install ./Otofy-Linux-x64.deb
+  ```
+- **Fedora / openSUSE / RHEL (`.rpm`):**
+  ```bash
+  sudo dnf install ./Otofy-Linux-x64.rpm
+  ```
+- **Arch Linux / Manjaro / EndeavourOS / CachyOS (`.pacman`):**
+  ```bash
+  sudo pacman -U ./Otofy-Linux-x64.pacman
+  ```
+- **Universal (any distro, SteamOS — `.AppImage` with built-in 1-click auto-update):**
+  ```bash
+  chmod +x Otofy-Linux-x64.AppImage
+  ./Otofy-Linux-x64.AppImage
+  # On Ubuntu 24.04+ with AppArmor restrictions, add --no-sandbox if needed
+  ```
+
 ### Building from Source
 Requires **Node.js 18+** and **Git**.
 
@@ -103,8 +129,11 @@ npm install
 # Run in development
 npm run electron:dev
 
-# Build production installer -> release/Otofy-Windows-installer.exe
+# Build Windows installer -> release/Otofy-Windows-installer.exe
 npm run dist
+
+# Build Linux packages (.AppImage, .deb, .rpm, .pacman, .tar.gz)
+npm run dist:linux
 ```
 
 ---

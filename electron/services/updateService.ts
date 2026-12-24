@@ -345,6 +345,70 @@ function waitForFile(filePath: string, timeoutMs: number): Promise<boolean> {
   });
 }
 
+type LinuxPackageFlavor = 'appimage' | 'deb' | 'rpm' | 'pacman';
+
+function detectLinuxPackageFlavor(): LinuxPackageFlavor {
+  if (process.env.APPIMAGE) return 'appimage';
+  try {
+    if (fs.existsSync('/etc/os-release')) {
+      const content = fs.readFileSync('/etc/os-release', 'utf8').toLowerCase();
+      if (/\b(debian|ubuntu|kali|mint|pop|zorin|elementary|mx)\b/.test(content)) return 'deb';
+      if (/\b(fedora|rhel|centos|rocky|alma|opensuse|suse|nobara|bazzite)\b/.test(content)) return 'rpm';
+      if (/\b(arch|manjaro|endeavouros|cachyos|garuda|steamos)\b/.test(content)) return 'pacman';
+    }
+  } catch {}
+  return 'appimage';
+}
+
+function selectAssetForPlatform(
+  rawAssets: any[]
+): { asset: any | null; canAutoInstall: boolean; fallbackFileName: string } {
+  if (process.platform === 'linux') {
+    const flavor = detectLinuxPackageFlavor();
+    const byExt = (ext: string) =>
+      rawAssets.find((a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith(ext));
+
+    if (flavor === 'appimage') {
+      const appImage = byExt('.appimage');
+      return {
+        asset: appImage || null,
+        canAutoInstall: Boolean(process.env.APPIMAGE && appImage?.browser_download_url),
+        fallbackFileName: 'Otofy-Linux-x64.AppImage',
+      };
+    }
+    if (flavor === 'deb') {
+      const deb = byExt('.deb') || byExt('.appimage');
+      return { asset: deb || null, canAutoInstall: false, fallbackFileName: 'Otofy-Linux-x64.deb' };
+    }
+    if (flavor === 'rpm') {
+      const rpm = byExt('.rpm') || byExt('.appimage');
+      return { asset: rpm || null, canAutoInstall: false, fallbackFileName: 'Otofy-Linux-x64.rpm' };
+    }
+    if (flavor === 'pacman') {
+      const pac = byExt('.pacman') || byExt('.tar.gz') || byExt('.appimage');
+      return { asset: pac || null, canAutoInstall: false, fallbackFileName: 'Otofy-Linux-x64.pacman' };
+    }
+  }
+
+  // Windows (default)
+  const exeAssets = rawAssets.filter(
+    (a) => a?.name && typeof a.name === 'string' && a.name.toLowerCase().endsWith('.exe')
+  );
+  const bestExeAsset =
+    exeAssets.find(
+      (a) =>
+        a.name.toLowerCase().includes('windows-installer') ||
+        a.name.toLowerCase().includes('installer') ||
+        a.name.toLowerCase().includes('setup')
+    ) || exeAssets[0];
+
+  return {
+    asset: bestExeAsset || null,
+    canAutoInstall: Boolean(process.platform === 'win32' && bestExeAsset?.browser_download_url),
+    fallbackFileName: 'Otofy-Windows-installer.exe',
+  };
+}
+
 class UpdateService {
   private activeDownloadController: AbortController | null = null;
   private cachedCheckResult: UpdateCheckResult | null = null;
@@ -359,27 +423,17 @@ class UpdateService {
     const hasUpdate = isNewerVersion(currentVersion, cleanLatest);
 
     const rawAssets: any[] = Array.isArray(data?.assets) ? data.assets : [];
-    const exeAssets = rawAssets.filter(
-      (a) => a?.name && typeof a.name === 'string' && a.name.toLowerCase().endsWith('.exe')
-    );
-
-    const bestExeAsset =
-      exeAssets.find(
-        (a) =>
-          a.name.toLowerCase().includes('windows-installer') ||
-          a.name.toLowerCase().includes('installer') ||
-          a.name.toLowerCase().includes('setup')
-      ) || exeAssets[0];
+    const { asset, canAutoInstall } = selectAssetForPlatform(rawAssets);
 
     return {
       hasUpdate,
-      canAutoInstall: Boolean(hasUpdate && bestExeAsset && bestExeAsset.browser_download_url),
+      canAutoInstall: Boolean(hasUpdate && canAutoInstall),
       currentVersion,
       latestVersion: tagName || currentVersion,
       releaseUrl: data?.html_url || `https://github.com/${repo}/releases`,
-      downloadUrl: bestExeAsset?.browser_download_url,
-      fileName: bestExeAsset?.name,
-      fileSize: bestExeAsset?.size,
+      downloadUrl: asset?.browser_download_url,
+      fileName: asset?.name,
+      fileSize: asset?.size,
       releaseNotes: data?.body || 'No release notes provided.',
     };
   }
@@ -443,15 +497,19 @@ class UpdateService {
         const tagName = decodeURIComponent(tagMatch[1]);
         const cleanLatest = tagName.replace(/^v/i, '');
         const hasUpdate = isNewerVersion(currentVersion, cleanLatest);
-        const installerUrl = `https://github.com/${repo}/releases/download/${encodeURIComponent(tagName)}/Otofy-Windows-installer.exe`;
+        const { fallbackFileName } = selectAssetForPlatform([]);
+        const canAuto =
+          process.platform === 'win32' ||
+          (process.platform === 'linux' && Boolean(process.env.APPIMAGE));
+        const installerUrl = `https://github.com/${repo}/releases/download/${encodeURIComponent(tagName)}/${fallbackFileName}`;
         const checkResult: UpdateCheckResult = {
           hasUpdate,
-          canAutoInstall: hasUpdate,
+          canAutoInstall: hasUpdate && canAuto,
           currentVersion,
           latestVersion: tagName,
           releaseUrl: `https://github.com/${repo}/releases/tag/${encodeURIComponent(tagName)}`,
           downloadUrl: installerUrl,
-          fileName: 'Otofy-Windows-installer.exe',
+          fileName: fallbackFileName,
           releaseNotes: `Version ${tagName} is available on GitHub.`,
         };
         this.cachedCheckResult = checkResult;
@@ -484,14 +542,27 @@ class UpdateService {
       return {
         success: false,
         error: check.canAutoInstall === false
-          ? 'No standalone Windows .exe installer attached to this release.'
+          ? 'Automatic installation is not available for this package format. Please download the update from the release page.'
           : 'Could not resolve download URL for the update.',
       };
     }
 
+    // On Linux, only AppImage supports rootless atomic in-place self-update.
+    // System packages (.deb / .rpm / .pacman) require sudo/package manager, so direct users to the download.
+    if (process.platform === 'linux' && !process.env.APPIMAGE) {
+      return {
+        success: false,
+        error: 'System Linux packages (.deb/.rpm/.pacman) must be updated via your package manager. Please download the new package from GitHub Releases.',
+      };
+    }
+
     const tempDir = os.tmpdir();
-    const installerName = check.fileName || 'Otofy-Update.exe';
-    const destinationPath = path.join(tempDir, installerName);
+    const isLinuxAppImage = process.platform === 'linux' && Boolean(process.env.APPIMAGE);
+    const appImagePath = isLinuxAppImage ? path.resolve(process.env.APPIMAGE!) : '';
+    const installerName = check.fileName || (isLinuxAppImage ? 'Otofy-Linux-x64.AppImage' : 'Otofy-Update.exe');
+    const destinationPath = isLinuxAppImage
+      ? `${appImagePath}.update-${Date.now()}`
+      : path.join(tempDir, installerName);
 
     this.activeDownloadController = new AbortController();
 
@@ -594,12 +665,19 @@ class UpdateService {
               });
               fallback.unref();
             }
-          } else {
-            const child = spawn(destinationPath, ['/S', '--updated', `/D=${installDir}`], {
+          } else if (isLinuxAppImage && appImagePath) {
+            // Native Linux AppImage atomic in-place self-update (no PowerShell, no sudo)
+            fs.chmodSync(destinationPath, 0o755);
+            fs.renameSync(destinationPath, appImagePath);
+            const relaunched = spawn(appImagePath, ['--updated'], {
               detached: true,
               stdio: 'ignore',
+              env: { ...process.env, APPIMAGE: appImagePath },
             });
-            child.unref();
+            relaunched.unref();
+          } else {
+            // macOS or other non-Windows fallback
+            return;
           }
           app.quit();
         } catch (spawnErr) {

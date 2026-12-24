@@ -1,0 +1,80 @@
+name: Build Linux Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and attach Linux packages to (e.g. v1.2.41). Leave empty to build without uploading.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Determine checkout ref
+        id: ref
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            echo "tag=${{ github.event.release.tag_name }}" >> "$GITHUB_OUTPUT"
+            echo "ref=${{ github.event.release.tag_name }}" >> "$GITHUB_OUTPUT"
+          elif [ -n "${{ github.event.inputs.tag }}" ]; then
+            echo "tag=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
+            echo "ref=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            echo "ref=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.ref.outputs.ref }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Linux packaging tools (rpm, bsdtar for pacman)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm libarchive-tools
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check & build Linux packages (AppImage, deb, rpm, pacman, tar.gz)
+        run: |
+          npx tsc --noEmit
+          npm run dist:linux
+
+      - name: Verify built Linux artifacts
+        run: |
+          ls -lh release/
+          dpkg-deb -I release/Otofy-Linux-x64.deb
+          dpkg-deb -c release/Otofy-Linux-x64.deb | grep -E 'otofy\.desktop|otofy$' || true
+
+      - name: Upload Linux packages to GitHub Release
+        if: steps.ref.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          shopt -s nullglob
+          ASSETS=(
+            release/Otofy-Linux-*.AppImage
+            release/Otofy-Linux-*.deb
+            release/Otofy-Linux-*.rpm
+            release/Otofy-Linux-*.pacman
+            release/Otofy-Linux-*.tar.gz
+          )
+          echo "Uploading ${#ASSETS[@]} assets to release ${{ steps.ref.outputs.tag }}..."
+          gh release upload "${{ steps.ref.outputs.tag }}" "${ASSETS[@]}" --clobber

@@ -8,10 +8,23 @@ import ytResolver from './ytResolver.js';
 import scResolver from './scResolver.js';
 import { getCachedCover } from './coverCacheService.js';
 
-// Configure ffmpeg path safely for dev and packaged environments
+// Configure ffmpeg path safely for dev and packaged environments (Windows & Linux)
 let ffmpegPath = installer.path;
 if (app && app.isPackaged) {
   ffmpegPath = ffmpegPath.replace('app.asar', 'app.asar.unpacked');
+}
+if (process.platform === 'linux') {
+  try {
+    if (ffmpegPath && fs.existsSync(ffmpegPath)) {
+      fs.chmodSync(ffmpegPath, 0o755);
+    } else if (fs.existsSync('/usr/bin/ffmpeg')) {
+      ffmpegPath = '/usr/bin/ffmpeg';
+    } else {
+      ffmpegPath = 'ffmpeg';
+    }
+  } catch {
+    // Non-fatal: system ffmpeg in PATH will still work if bundled chmod fails
+  }
 }
 ffmpeg.setFfmpegPath(ffmpegPath);
 

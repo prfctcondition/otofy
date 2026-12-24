@@ -1,7 +1,10 @@
 {
   "name": "otofy",
   "private": true,
-  "version": "1.2.40",
+  "version": "1.2.41",
+  "description": "Lossless-feel YouTube Music & SoundCloud desktop player",
+  "homepage": "https://github.com/prfctcondition/otofy",
+  "desktopName": "otofy.desktop",
   "type": "module",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -14,7 +17,8 @@
     "electron:build": "vite build && tsc -p tsconfig.electron.json && npm run build:preload",
     "cap:sync": "npx cap sync",
     "cap:android": "npx cap open android",
-    "dist": "npm run build && tsc -p tsconfig.electron.json && npm run build:preload && electron-builder --win"
+    "dist": "npm run build && tsc -p tsconfig.electron.json && npm run build:preload && electron-builder --win",
+    "dist:linux": "npm run build && tsc -p tsconfig.electron.json && npm run build:preload && electron-builder --linux"
   },
   "build": {
     "appId": "com.otofy.desktop",
@@ -60,6 +64,69 @@
       "shortcutName": "Otofy",
       "deleteAppDataOnUninstall": false,
       "include": "build/installer.nsh"
+    },
+    "linux": {
+      "icon": "public/icon.png",
+      "category": "AudioVideo;Audio;Music;Player;",
+      "maintainer": "Otofy Maintainers <otofy@users.noreply.github.com>",
+      "executableName": "otofy",
+      "syncDesktopName": true,
+      "desktop": {
+        "entry": {
+          "Name": "Otofy",
+          "Comment": "Lossless-feel YouTube Music & SoundCloud desktop player",
+          "Categories": "AudioVideo;Audio;Music;Player;",
+          "MimeType": "x-scheme-handler/otofy;",
+          "StartupWMClass": "Otofy"
+        }
+      },
+      "artifactName": "Otofy-Linux-x64.${ext}",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "rpm",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "pacman",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "deb": {
+      "depends": [
+        "libgtk-3-0 | libgtk-3-0t64",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0 | libatspi2.0-0t64",
+        "libasound2 | libasound2t64",
+        "libuuid1",
+        "libsecret-1-0"
+      ]
     }
   },
   "dependencies": {

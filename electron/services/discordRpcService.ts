@@ -64,31 +64,49 @@ class DiscordRpcService {
     this.connect();
   }
 
-  private getPipePath(index = 0): string {
+  private getCandidatePipePaths(): string[] {
     if (process.platform === 'win32') {
-      return `\\\\.\\pipe\\discord-ipc-${index}`;
+      return Array.from({ length: 10 }, (_, i) => `\\\\.\\pipe\\discord-ipc-${i}`);
     }
     const env = process.env;
-    const prefix = env.XDG_RUNTIME_DIR || env.TMPDIR || env.TMP || env.TEMP || '/tmp';
-    return `${prefix.replace(/\/$/, '')}/discord-ipc-${index}`;
+    const baseDirs = new Set<string>();
+    const runtimeDir = (env.XDG_RUNTIME_DIR || '').replace(/\/$/, '');
+    if (runtimeDir) {
+      baseDirs.add(runtimeDir);
+      baseDirs.add(`${runtimeDir}/app/com.discordapp.Discord`); // Flatpak Discord
+      baseDirs.add(`${runtimeDir}/app/dev.vencord.Vesktop`);     // Flatpak Vesktop
+      baseDirs.add(`${runtimeDir}/snap.discord`);                // Snap Discord
+    }
+    const tmpDir = (env.TMPDIR || env.TMP || env.TEMP || '/tmp').replace(/\/$/, '');
+    if (tmpDir) baseDirs.add(tmpDir);
+    baseDirs.add('/tmp');
+
+    const paths: string[] = [];
+    for (const dir of baseDirs) {
+      for (let i = 0; i < 4; i++) {
+        paths.push(`${dir}/discord-ipc-${i}`);
+      }
+    }
+    return paths;
   }
 
   private connect(pipeIndex = 0): void {
     if (this.isConnected || this.isConnecting) return;
-    if (pipeIndex >= 10) {
+    const candidates = this.getCandidatePipePaths();
+    if (pipeIndex >= candidates.length) {
       this.scheduleReconnect(3000);
       return;
     }
 
     this.isConnecting = true;
-    const pipePath = this.getPipePath(pipeIndex);
+    const pipePath = candidates[pipeIndex];
 
     let socket: net.Socket;
     try {
       socket = net.connect(pipePath);
     } catch {
       this.isConnecting = false;
-      if (pipeIndex < 9) {
+      if (pipeIndex + 1 < candidates.length) {
         this.connect(pipeIndex + 1);
       } else {
         this.scheduleReconnect(3000);
@@ -122,8 +140,8 @@ class DiscordRpcService {
     });
 
     socket.on('error', (err: any) => {
-      // If we failed initial pipe probing, try next pipe index
-      if (!this.isConnected && pipeIndex < 9) {
+      // If we failed initial pipe probing, try next candidate path
+      if (!this.isConnected && pipeIndex + 1 < candidates.length) {
         try {
           socket.removeAllListeners();
           socket.destroy();

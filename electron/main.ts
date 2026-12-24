@@ -431,17 +431,30 @@ if (initialConfig.hardwareAcceleration === false) {
   app.disableHardwareAcceleration();
 }
 
-// Protect background audio pipelines & timers under Exclusive Fullscreen games while keeping visual sleep strict
+// Protect background audio pipelines & timers while keeping visual sleep strict
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
-app.commandLine.appendSwitch(
-  'disable-features',
-  'CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,UseEcoQoSForBackgroundProcess'
-);
 
-// Enable native Windows System Media Transport Controls (SMTC) & hardware media keys
-app.commandLine.appendSwitch('enable-features', 'HardwareMediaKeyHandling,MediaSessionService');
+if (process.platform === 'win32') {
+  app.commandLine.appendSwitch(
+    'disable-features',
+    'CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,UseEcoQoSForBackgroundProcess'
+  );
+  // Enable native Windows System Media Transport Controls (SMTC) & hardware media keys
+  app.commandLine.appendSwitch('enable-features', 'HardwareMediaKeyHandling,MediaSessionService');
+} else if (process.platform === 'linux') {
+  // Native Wayland support with automatic X11 fallback + native MPRIS2 D-Bus media keys
+  app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
+  app.commandLine.appendSwitch('disable-features', 'IntensiveWakeUpThrottling');
+  app.commandLine.appendSwitch(
+    'enable-features',
+    'WaylandWindowDecorations,HardwareMediaKeyHandling,MediaSessionService'
+  );
+} else {
+  app.commandLine.appendSwitch('disable-features', 'IntensiveWakeUpThrottling');
+  app.commandLine.appendSwitch('enable-features', 'HardwareMediaKeyHandling,MediaSessionService');
+}
 
 app.on('child-process-gone', (_event, details) => {
   appendPlaybackLog(
@@ -539,7 +552,8 @@ function createTray() {
     if (icon.isEmpty()) {
       icon = nativeImage.createFromPath(path.join(process.cwd(), 'public/icon.png'));
     }
-    tray = new Tray(icon.resize({ width: 16, height: 16 }));
+    const traySize = process.platform === 'linux' ? 32 : 16;
+    tray = new Tray(icon.resize({ width: traySize, height: traySize }));
     tray.setToolTip('Otofy Music');
 
     const contextMenu = Menu.buildFromTemplate([
@@ -582,6 +596,18 @@ function createTray() {
     ]);
 
     tray.setContextMenu(contextMenu);
+    if (process.platform === 'linux') {
+      tray.on('click', () => {
+        if (mainWindow) {
+          if (mainWindow.isVisible() && mainWindow.isFocused()) {
+            mainWindow.hide();
+          } else {
+            mainWindow.show();
+            mainWindow.focus();
+          }
+        }
+      });
+    }
     tray.on('double-click', () => {
       if (mainWindow) {
         mainWindow.show();
@@ -2010,10 +2036,46 @@ ipcMain.handle('app:get-config', () => {
   return loadAppConfig();
 });
 
-ipcMain.handle('app:set-autolaunch', (_event, mode: 'no' | 'yes' | 'minimized') => {
-  saveAppConfig({ autoLaunch: mode });
+function applyAutoLaunchSetting(mode: 'no' | 'yes' | 'minimized'): void {
   const openAtLogin = mode !== 'no';
   const openAsHidden = mode === 'minimized';
+
+  if (process.platform === 'linux') {
+    try {
+      const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+      const autostartDir = path.join(xdgConfig, 'autostart');
+      const desktopPath = path.join(autostartDir, 'otofy.desktop');
+      if (!openAtLogin) {
+        if (fs.existsSync(desktopPath)) {
+          fs.unlinkSync(desktopPath);
+        }
+        return;
+      }
+      fs.mkdirSync(autostartDir, { recursive: true });
+      // For AppImage, always point to the real .AppImage file rather than the ephemeral /tmp/.mount_* binary
+      const execTarget = process.env.APPIMAGE || process.execPath;
+      const escapedExec = execTarget.includes(' ') ? `"${execTarget}"` : execTarget;
+      const args = openAsHidden ? '--autostart --hidden --minimized' : '--autostart';
+      const desktopEntry = [
+        '[Desktop Entry]',
+        'Type=Application',
+        'Version=1.0',
+        'Name=Otofy',
+        'Comment=Otofy Music Player',
+        `Exec=${escapedExec} ${args}`,
+        'Icon=otofy',
+        'Terminal=false',
+        'Categories=AudioVideo;Audio;Music;Player;',
+        'X-GNOME-Autostart-enabled=true',
+        '',
+      ].join('\n');
+      fs.writeFileSync(desktopPath, desktopEntry, 'utf8');
+    } catch (err) {
+      console.warn('Failed to write Linux XDG autostart entry:', err);
+    }
+    return;
+  }
+
   try {
     app.setLoginItemSettings({
       openAtLogin,
@@ -2024,6 +2086,11 @@ ipcMain.handle('app:set-autolaunch', (_event, mode: 'no' | 'yes' | 'minimized') 
   } catch (err) {
     console.warn('Failed to set login item settings:', err);
   }
+}
+
+ipcMain.handle('app:set-autolaunch', (_event, mode: 'no' | 'yes' | 'minimized') => {
+  saveAppConfig({ autoLaunch: mode });
+  applyAutoLaunchSetting(mode);
   return true;
 });
 
@@ -2749,19 +2816,17 @@ app.whenReady().then(() => {
   }
 
   if (app.isPackaged && initialConfig.autoLaunch !== 'no') {
-    try {
-      const loginSettings = app.getLoginItemSettings();
-      if (!loginSettings.openAtLogin) {
-        const openAsHidden = initialConfig.autoLaunch === 'minimized';
-        app.setLoginItemSettings({
-          openAtLogin: true,
-          openAsHidden,
-          path: process.execPath,
-          args: openAsHidden ? ['--autostart', '--hidden', '--minimized'] : ['--autostart'],
-        });
+    if (process.platform === 'linux') {
+      applyAutoLaunchSetting(initialConfig.autoLaunch || 'yes');
+    } else {
+      try {
+        const loginSettings = app.getLoginItemSettings();
+        if (!loginSettings.openAtLogin) {
+          applyAutoLaunchSetting(initialConfig.autoLaunch || 'yes');
+        }
+      } catch (err) {
+        console.warn('Failed to ensure initial login item settings:', err);
       }
-    } catch (err) {
-      console.warn('Failed to ensure initial login item settings:', err);
     }
   }
 

@@ -699,7 +699,11 @@ interface CandidateAudioFormat {
 }
 
 function rankAudioFormatCandidates(candidates: CandidateAudioFormat[]): CandidateAudioFormat[] {
-  const priorityItags = [251, 140, 250, 249, 139];
+  // On Linux, open-source Electron builds decode Opus/WebM (251/250/249) natively without proprietary AAC (140/139)
+  const priorityItags =
+    process.platform === 'linux'
+      ? [251, 250, 249, 140, 139]
+      : [251, 140, 250, 249, 139];
   const seenUrls = new Set<string>();
   const unique: CandidateAudioFormat[] = [];
   for (const c of candidates) {
