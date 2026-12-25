@@ -347,7 +347,7 @@
               var tSid = String(tParsed[2] || '').trim();
               var tTitle = String(tParsed[3] || (isRu ? 'Трек из Otofy' : 'Shared Track'));
               var tArtist = String(tParsed[4] || (tSrc === 'SC' ? 'SoundCloud' : 'YouTube Music'));
-              var tDur = typeof tParsed[5] === 'number' ? formatDur(tParsed[5]) : '';
+              var tDur = typeof tParsed[5] === 'number' ? fmtDur(tParsed[5]) : '';
               var tArt = expandArt(tParsed[6], tParsed[1], tSid);
 
               statusText.textContent = tSrc === 'SC' ? 'SoundCloud Track' : 'YouTube Music Track';
