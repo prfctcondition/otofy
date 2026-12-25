@@ -233,17 +233,64 @@ export function decodeCompactPlaylistPayload(encoded: string): ShareCodeData | n
 }
 
 /**
- * Generates a clean, short, local link for a single track (zero database required):
- * https://prfctcondition.github.io/otofy/share.html#t=YT:<videoId>
+ * Compact v1 tuple encoding for a single track (100% local, zero DB):
+ * [1, src(0=YT|1=SC), sourceId, title, artist, durationSec, artToken?]
  */
-export function generateTrackShareLink(track: Track): string {
+export function encodeCompactTrackPayload(track: Track): string {
   const src: 'YT' | 'SC' = track.source === 'SC' ? 'SC' : 'YT';
   const rawId = (track.sourceId || track.id || '').trim();
   const cleanId =
     src === 'SC'
       ? rawId.replace(/^sc-/i, '')
       : rawId.replace(/^(?:yt-|dm-yt-\d+-)/i, '');
-  return `${SHARE_PAGE_BASE}#t=${src}:${encodeURIComponent(cleanId)}`;
+  const artTok = compactArtworkUrl(track.artworkUrl || track.thumbnail, src);
+  const tuplePayload: any[] = [
+    1,
+    src === 'SC' ? 1 : 0,
+    cleanId,
+    (track.title || 'Untitled').trim(),
+    (track.artist || (src === 'SC' ? 'SoundCloud' : 'YouTube Music')).trim(),
+    Math.max(0, Math.round(track.durationSec || 0)),
+  ];
+  if (artTok) tuplePayload.push(artTok);
+
+  const jsonBytes = new TextEncoder().encode(JSON.stringify(tuplePayload));
+  const compressed = pako.deflate(jsonBytes, { level: 9 });
+  return uint8ToBase64Url(compressed);
+}
+
+export function decodeCompactTrackPayload(encoded: string): ShareCodeTrack | null {
+  try {
+    const compressed = base64UrlToUint8(encoded);
+    const json = new TextDecoder().decode(pako.inflate(compressed));
+    const parsed = JSON.parse(json);
+    if (Array.isArray(parsed) && parsed[0] === 1 && typeof parsed[2] === 'string') {
+      const src: 'YT' | 'SC' = parsed[1] === 1 ? 'SC' : 'YT';
+      const sid = String(parsed[2] || '').trim();
+      if (!sid) return null;
+      const art = expandArtworkToken(typeof parsed[6] === 'string' ? parsed[6] : undefined, src, sid);
+      return {
+        source: src,
+        sourceId: sid,
+        title: String(parsed[3] || 'Untitled'),
+        artist: String(parsed[4] || (src === 'SC' ? 'SoundCloud' : 'YouTube Music')),
+        durationSec: typeof parsed[5] === 'number' && Number.isFinite(parsed[5]) ? parsed[5] : 0,
+        ...(art ? { artworkUrl: art } : {}),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Generates a clean, short, local link for a single track (zero database required, includes metadata + artwork):
+ * https://prfctcondition.github.io/otofy/share.html#t=<deflated-base64url>
+ */
+export function generateTrackShareLink(track: Track): string {
+  const encoded = encodeCompactTrackPayload(track);
+  return `${SHARE_PAGE_BASE}#t=${encoded}`;
 }
 
 /**
@@ -345,16 +392,16 @@ export async function fetchShortSharedPlaylist(shortId: string): Promise<ShareCo
 }
 
 export type ParsedOtofyShareLink =
-  | { kind: 'track'; source: 'YT' | 'SC'; sourceId: string }
+  | { kind: 'track'; source: 'YT' | 'SC'; sourceId: string; track?: ShareCodeTrack }
   | { kind: 'playlist'; data: ShareCodeData }
   | { kind: 'playlist_id'; id: string };
 
 /**
  * Parses any Otofy share link:
- * - https://prfctcondition.github.io/otofy/share.html#t=YT:<id>
+ * - https://prfctcondition.github.io/otofy/share.html#t=<payload> or #t=YT:<id>
  * - https://prfctcondition.github.io/otofy/share.html#p=<payload>
- * - otofy://share#t=YT:<id>  or  otofy://share#p=<payload>
- * - otofy://track/YT/<id>    or  otofy://track?source=YT&id=<id>
+ * - otofy://share#t=<payload>  or  otofy://share#p=<payload>
+ * - otofy://track/<payload>    or  otofy://track/YT/<id>    or  otofy://track?source=YT&id=<id>
  * - otofy://playlist/<payload>
  */
 export function parseOtofyShareLink(input: string): ParsedOtofyShareLink | null {
@@ -371,20 +418,42 @@ export function parseOtofyShareLink(input: string): ParsedOtofyShareLink | null 
     const hashParams = new URLSearchParams(hashRaw);
     const searchParams = parsed.searchParams;
 
-    // 1. Track via #t=YT:<id> or ?t=YT:<id>
+    // 1. Track via #t=<payload> or #t=YT:<id> or ?t=...
     const trackToken = hashParams.get('t') || searchParams.get('t');
     if (trackToken) {
       const colonIdx = trackToken.indexOf(':');
-      if (colonIdx > 0) {
-        const src = trackToken.slice(0, colonIdx).toUpperCase() === 'SC' ? 'SC' : 'YT';
-        const sid = decodeURIComponent(trackToken.slice(colonIdx + 1)).trim();
-        if (sid) return { kind: 'track', source: src, sourceId: sid };
+      if (colonIdx > 0 && colonIdx <= 3) {
+        const prefix = trackToken.slice(0, colonIdx).toUpperCase();
+        if (prefix === 'YT' || prefix === 'SC') {
+          const sid = decodeURIComponent(trackToken.slice(colonIdx + 1)).trim();
+          if (sid) return { kind: 'track', source: prefix, sourceId: sid };
+        }
+      }
+      const decodedTrack = decodeCompactTrackPayload(trackToken);
+      if (decodedTrack) {
+        return {
+          kind: 'track',
+          source: decodedTrack.source,
+          sourceId: decodedTrack.sourceId,
+          track: decodedTrack,
+        };
       }
     }
 
-    // 2. Track via otofy://track/YT/<id> or otofy://track?source=YT&id=<id>
+    // 2. Track via otofy://track/<payload> or otofy://track/YT/<id> or otofy://track?source=YT&id=<id>
     if (parsed.protocol === 'otofy:' && parsed.hostname === 'track') {
       const parts = parsed.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+      if (parts.length === 1 && !searchParams.get('id')) {
+        const decodedTrack = decodeCompactTrackPayload(decodeURIComponent(parts[0]));
+        if (decodedTrack) {
+          return {
+            kind: 'track',
+            source: decodedTrack.source,
+            sourceId: decodedTrack.sourceId,
+            track: decodedTrack,
+          };
+        }
+      }
       const srcRaw = (parts[0] || searchParams.get('source') || 'YT').toUpperCase();
       const sid = decodeURIComponent(parts[1] || searchParams.get('id') || '').trim();
       if (sid) {

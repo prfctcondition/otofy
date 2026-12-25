@@ -317,8 +317,55 @@
         }
       });
 
+      function expandArt(tok, src, sid) {
+        if (typeof tok === 'string' && tok.trim()) {
+          var t = tok.trim();
+          if (t.indexOf('sc:') === 0) return 'https://i1.sndcdn.com/artworks-' + t.slice(3) + '-t500x500.jpg';
+          if (/^https?:\/\//i.test(t)) return t;
+        }
+        if ((src === 0 || src === 'YT') && sid && /^[a-zA-Z0-9_-]{11}$/.test(sid)) {
+          return 'https://i.ytimg.com/vi/' + sid + '/hqdefault.jpg';
+        }
+        return '';
+      }
+
       if (trackParam) {
         var idx = trackParam.indexOf(':');
+        var isLegacyToken = idx > 0 && idx <= 3 && (trackParam.slice(0, idx).toUpperCase() === 'YT' || trackParam.slice(0, idx).toUpperCase() === 'SC');
+
+        if (!isLegacyToken) {
+          var compactDeepLink = 'otofy://track/' + encodeURIComponent(trackParam);
+          openBtn.textContent = isRu ? 'Открыть трек в Otofy' : 'Open Track in Otofy';
+          openBtn.href = compactDeepLink;
+
+          try {
+            var tBytes = base64UrlToUint8(trackParam);
+            var tJson = await inflateBytes(tBytes);
+            var tParsed = tJson ? JSON.parse(tJson) : null;
+            if (Array.isArray(tParsed) && tParsed[0] === 1 && typeof tParsed[2] === 'string') {
+              var tSrc = tParsed[1] === 1 ? 'SC' : 'YT';
+              var tSid = String(tParsed[2] || '').trim();
+              var tTitle = String(tParsed[3] || (isRu ? 'Трек из Otofy' : 'Shared Track'));
+              var tArtist = String(tParsed[4] || (tSrc === 'SC' ? 'SoundCloud' : 'YouTube Music'));
+              var tDur = typeof tParsed[5] === 'number' ? formatDur(tParsed[5]) : '';
+              var tArt = expandArt(tParsed[6], tParsed[1], tSid);
+
+              statusText.textContent = tSrc === 'SC' ? 'SoundCloud Track' : 'YouTube Music Track';
+              headline.textContent = tTitle;
+              subtitle.textContent = tDur ? (tArtist + ' · ' + tDur) : tArtist;
+              document.title = tTitle + ' — Otofy';
+              if (tArt) {
+                artEl.src = tArt;
+                artEl.style.display = 'block';
+              }
+              setTimeout(function () {
+                window.location.href = compactDeepLink;
+              }, 150);
+              return;
+            }
+          } catch {}
+        }
+
         var src = idx > 0 && trackParam.slice(0, idx).toUpperCase() === 'SC' ? 'SC' : 'YT';
         var sid = decodeURIComponent(idx > 0 ? trackParam.slice(idx + 1) : trackParam).trim();
         var deepLink = 'otofy://track/' + src + '/' + encodeURIComponent(sid);
@@ -345,7 +392,7 @@
           }
         } catch {
           headline.textContent = isRu ? 'Трек из Otofy' : 'Shared Track';
-          subtitle.textContent = isRu ? 'Нажмите кнопку ниже, чтобы включить трек в Otofy.' : 'Click below to open this track in Otofy.';
+          subtitle.textContent = isRu ? 'Нажмите кнопку ниже, чтобы открыть трек в Otofy.' : 'Click below to open this track in Otofy.';
         }
         return;
       }

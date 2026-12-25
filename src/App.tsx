@@ -327,6 +327,74 @@ export default function App() {
       }
 
       if (parsed.kind === 'track') {
+        const openEphemeralTrackView = (trackObj: Track) => {
+          useLibraryStore.getState().setCustomPlaylistView(trackObj.title, [trackObj], {
+            id: `shared-track-view-${Date.now()}`,
+            type: 'Single',
+            creator: trackObj.artist,
+            songCount: 1,
+            duration: trackObj.duration !== '0:00' ? trackObj.duration : '1 track',
+            artworkUrl: trackObj.artworkUrl,
+            source: trackObj.source,
+          });
+          useToastStore.getState().success('Shared Track', `Opened "${trackObj.title}".`);
+        };
+
+        // 1. Fast path: new compact track link already embeds full metadata + artwork
+        if (parsed.track) {
+          const t = parsed.track;
+          const mins = Math.floor((t.durationSec || 0) / 60);
+          const secs = Math.floor((t.durationSec || 0) % 60);
+          const trackObj: Track = {
+            id: `shared-track-${t.source.toLowerCase()}-${t.sourceId}`,
+            number: 1,
+            title: t.title,
+            artist: t.artist,
+            album: t.title,
+            dateAdded: 'Shared',
+            duration: t.durationSec > 0 ? `${mins}:${String(secs).padStart(2, '0')}` : '0:00',
+            durationSec: t.durationSec || 0,
+            source: t.source,
+            sourceLabel: t.source === 'SC' ? 'SoundCloud' : 'YouTube Music',
+            sourceId: t.sourceId,
+            artworkUrl:
+              t.artworkUrl ||
+              (t.source === 'YT' && /^[a-zA-Z0-9_-]{11}$/.test(t.sourceId)
+                ? `https://i.ytimg.com/vi/${t.sourceId}/hqdefault.jpg`
+                : undefined),
+            externalUrl:
+              t.source === 'YT' && /^[a-zA-Z0-9_-]{11}$/.test(t.sourceId)
+                ? `https://music.youtube.com/watch?v=${t.sourceId}`
+                : undefined,
+            isLiked: false,
+            iconName: 'music',
+            gradientFrom: '#3B82F6',
+            gradientTo: '#8B5CF6',
+          };
+          openEphemeralTrackView(trackObj);
+          return;
+        }
+
+        // 2. Legacy link fallback (#t=YT:<id> / #t=SC:<id>): check local library first, then search
+        const libState = useLibraryStore.getState();
+        const existingLocal =
+          libState.currentPlaylistTracks.find(
+            (tr) => tr.source === parsed.source && tr.sourceId === parsed.sourceId
+          ) ||
+          usePlayerStore.getState().queue.find(
+            (tr) => tr.source === parsed.source && tr.sourceId === parsed.sourceId
+          );
+
+        if (existingLocal) {
+          openEphemeralTrackView({
+            ...existingLocal,
+            id: `shared-track-${parsed.source.toLowerCase()}-${parsed.sourceId}`,
+            number: 1,
+            dateAdded: 'Shared',
+          });
+          return;
+        }
+
         const queryUrl =
           parsed.source === 'YT'
             ? `https://music.youtube.com/watch?v=${parsed.sourceId}`
@@ -338,12 +406,12 @@ export default function App() {
             const found = list[0];
             if (found) {
               const trackObj: Track = {
-                id: found.id || parsed.sourceId,
+                id: `shared-track-${(found.source || parsed.source).toLowerCase()}-${found.sourceId || parsed.sourceId}`,
                 number: 1,
                 title: found.title || 'Shared Track',
                 artist: found.artist || (parsed.source === 'SC' ? 'SoundCloud' : 'YouTube Music'),
                 artists: found.artists,
-                album: found.album || '',
+                album: found.album || found.title || '',
                 dateAdded: 'Shared',
                 duration: found.duration || '0:00',
                 durationSec: found.durationSec || 0,
@@ -361,14 +429,13 @@ export default function App() {
                 gradientFrom: '#3B82F6',
                 gradientTo: '#8B5CF6',
               };
-              usePlayerStore.getState().setActiveQueueContextId(null);
-              void usePlayerStore.getState().playTrack(trackObj, [trackObj], 'single');
+              openEphemeralTrackView(trackObj);
               return;
             }
           }
-          // Fallback playable stub when search returned nothing (e.g. SoundCloud numeric ID)
+          // Last-resort ephemeral stub (isolated ID, never overwrites DB, never auto-plays)
           const fallbackTrack: Track = {
-            id: `${parsed.source.toLowerCase()}-${parsed.sourceId}`,
+            id: `shared-track-${parsed.source.toLowerCase()}-${parsed.sourceId}`,
             number: 1,
             title: 'Shared Track',
             artist: parsed.source === 'SC' ? 'SoundCloud' : 'YouTube Music',
@@ -388,8 +455,7 @@ export default function App() {
             gradientFrom: '#3B82F6',
             gradientTo: '#8B5CF6',
           };
-          usePlayerStore.getState().setActiveQueueContextId(null);
-          void usePlayerStore.getState().playTrack(fallbackTrack, [fallbackTrack], 'single');
+          openEphemeralTrackView(fallbackTrack);
         } catch (err) {
           console.warn('[DeepLink] Failed to open shared track:', err);
         }
