@@ -330,12 +330,13 @@ export default function App() {
         const openEphemeralTrackView = (trackObj: Track) => {
           useLibraryStore.getState().setCustomPlaylistView(trackObj.title, [trackObj], {
             id: `shared-track-view-${Date.now()}`,
-            type: 'Single',
+            type: 'Album',
+            releaseType: 'Single',
             creator: trackObj.artist,
             songCount: 1,
             duration: trackObj.duration !== '0:00' ? trackObj.duration : '1 track',
             artworkUrl: trackObj.artworkUrl,
-            source: trackObj.source,
+            source: trackObj.source === 'SC' ? 'SC' : 'YT',
           });
           useToastStore.getState().success('Shared Track', `Opened "${trackObj.title}".`);
         };

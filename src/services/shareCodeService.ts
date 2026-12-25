@@ -259,6 +259,8 @@ export function encodeCompactTrackPayload(track: Track): string {
   return uint8ToBase64Url(compressed);
 }
 
+export type ShareCodeTrack = ShareCodeData['tracks'][number];
+
 export function decodeCompactTrackPayload(encoded: string): ShareCodeTrack | null {
   try {
     const compressed = base64UrlToUint8(encoded);

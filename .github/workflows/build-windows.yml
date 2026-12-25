@@ -48,6 +48,7 @@ jobs:
         run: npm ci
 
       - name: Type-check & build Windows installer
+        shell: bash
         run: |
           npx tsc -p tsconfig.electron.json
           npx tsc --noEmit
