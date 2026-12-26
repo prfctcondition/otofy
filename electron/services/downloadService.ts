@@ -14,16 +14,22 @@ if (app && app.isPackaged) {
   ffmpegPath = ffmpegPath.replace('app.asar', 'app.asar.unpacked');
 }
 if (process.platform === 'linux') {
-  try {
-    if (ffmpegPath && fs.existsSync(ffmpegPath)) {
-      fs.chmodSync(ffmpegPath, 0o755);
-    } else if (fs.existsSync('/usr/bin/ffmpeg')) {
-      ffmpegPath = '/usr/bin/ffmpeg';
-    } else {
-      ffmpegPath = 'ffmpeg';
+  // Prefer system ffmpeg if installed (linked against host glibc); otherwise use bundled static binary
+  // (which works reliably for local file transcoding while Electron net.fetch handles all HTTPS I/O).
+  if (fs.existsSync('/usr/bin/ffmpeg')) {
+    ffmpegPath = '/usr/bin/ffmpeg';
+  } else if (fs.existsSync('/usr/local/bin/ffmpeg')) {
+    ffmpegPath = '/usr/local/bin/ffmpeg';
+  } else {
+    try {
+      if (ffmpegPath && fs.existsSync(ffmpegPath)) {
+        fs.chmodSync(ffmpegPath, 0o755);
+      } else {
+        ffmpegPath = 'ffmpeg';
+      }
+    } catch {
+      // Non-fatal: bundled ffmpeg already has 0755 permissions in .deb/.AppImage
     }
-  } catch {
-    // Non-fatal: system ffmpeg in PATH will still work if bundled chmod fails
   }
 }
 ffmpeg.setFfmpegPath(ffmpegPath);
@@ -160,26 +166,114 @@ const activeDownloadAborts = new Map<string, AbortController>();
 const activeTempOutputs = new Map<string, string>();
 const cancelledTracks = new Set<string>();
 
-async function downloadGoogleVideoToTemp(
+async function downloadHlsToTemp(
+  trackId: string,
+  playlistUrl: string,
+  reqHeaders: Record<string, string>,
+  controller: AbortController,
+  onProgress: (percent: number) => void
+): Promise<string> {
+  const fetchText = async (u: string): Promise<string> => {
+    const res = await net.fetch(u, { method: 'GET', headers: reqHeaders, signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText || 'HLS fetch failed'}`.trim());
+    return await res.text();
+  };
+
+  let activeUrl = playlistUrl;
+  let manifest = await fetchText(activeUrl);
+
+  // If master playlist, follow the first variant stream
+  if (manifest.includes('#EXT-X-STREAM-INF')) {
+    const lines = manifest.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].startsWith('#EXT-X-STREAM-INF') && lines[i + 1] && !lines[i + 1].startsWith('#')) {
+        activeUrl = new URL(lines[i + 1], activeUrl).toString();
+        manifest = await fetchText(activeUrl);
+        break;
+      }
+    }
+  }
+
+  const segmentUrls: string[] = [];
+  for (const rawLine of manifest.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('#EXT-X-MAP:')) {
+      const m = line.match(/URI="([^"]+)"/i);
+      if (m?.[1]) {
+        segmentUrls.push(new URL(m[1], activeUrl).toString());
+      }
+      continue;
+    }
+    if (line.startsWith('#')) continue;
+    segmentUrls.push(new URL(line, activeUrl).toString());
+  }
+
+  if (segmentUrls.length === 0) {
+    throw new Error('HLS playlist contained no audio segments');
+  }
+
+  const tempRaw = path.join(
+    os.tmpdir(),
+    `otofy-hls-${Date.now()}-${Math.random().toString(36).slice(2)}.audio`
+  );
+  const writeStream = fs.createWriteStream(tempRaw);
+
+  try {
+    for (let i = 0; i < segmentUrls.length; i++) {
+      if (cancelledTracks.has(trackId)) {
+        throw new Error('DOWNLOAD_CANCELLED');
+      }
+      const segRes = await net.fetch(segmentUrls[i], {
+        method: 'GET',
+        headers: reqHeaders,
+        signal: controller.signal,
+      });
+      if (!segRes.ok) {
+        throw new Error(`HTTP ${segRes.status} while fetching HLS segment ${i + 1}/${segmentUrls.length}`);
+      }
+      const buf = Buffer.from(await segRes.arrayBuffer());
+      if (!writeStream.write(buf)) {
+        await new Promise<void>((r) => writeStream.once('drain', r));
+      }
+      const pct = Math.min(74, 8 + Math.round(((i + 1) / segmentUrls.length) * 66));
+      onProgress(pct);
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      writeStream.end(() => resolve());
+      writeStream.on('error', reject);
+    });
+    return tempRaw;
+  } catch (err) {
+    try { writeStream.destroy(); } catch {}
+    try { if (fs.existsSync(tempRaw)) fs.unlinkSync(tempRaw); } catch {}
+    throw err;
+  }
+}
+
+async function downloadStreamToTemp(
   trackId: string,
   streamUrl: string,
   onProgress: (percent: number) => void
 ): Promise<string> {
   const controller = new AbortController();
   activeDownloadAborts.set(trackId, controller);
-  const tempRaw = path.join(
-    os.tmpdir(),
-    `otofy-raw-${Date.now()}-${Math.random().toString(36).slice(2)}.audio`
-  );
-  const writeStream = fs.createWriteStream(tempRaw);
+
+  const isGoogleVideo = streamUrl.includes('googlevideo.com');
+  const reqHeaders: Record<string, string> = {};
+  if (isGoogleVideo) {
+    const gvHeaders = ytResolver.getGoogleVideoHeaders(streamUrl);
+    reqHeaders['User-Agent'] = gvHeaders['User-Agent'];
+    if (gvHeaders.Referer) reqHeaders.Referer = gvHeaders.Referer;
+  } else {
+    reqHeaders['User-Agent'] =
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
+  }
 
   try {
-    const gvHeaders = ytResolver.getGoogleVideoHeaders(streamUrl);
-    const reqHeaders: Record<string, string> = {
-      'User-Agent': gvHeaders['User-Agent'],
-    };
-    if (gvHeaders.Referer) {
-      reqHeaders.Referer = gvHeaders.Referer;
+    if (/\.m3u8(?:$|\?)/i.test(streamUrl) || streamUrl.includes('/playlist.m3u8')) {
+      return await downloadHlsToTemp(trackId, streamUrl, reqHeaders, controller, onProgress);
     }
 
     const res = await net.fetch(streamUrl, {
@@ -192,42 +286,52 @@ async function downloadGoogleVideoToTemp(
       throw new Error(`HTTP ${res.status} ${res.statusText || 'Download denied'}`.trim());
     }
 
-    const totalBytes = Number(res.headers.get('content-length')) || 0;
-    let receivedBytes = 0;
-    const reader = res.body.getReader();
-
-    while (true) {
-      if (cancelledTracks.has(trackId)) {
-        throw new Error('DOWNLOAD_CANCELLED');
-      }
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        receivedBytes += value.length;
-        if (!writeStream.write(Buffer.from(value))) {
-          await new Promise<void>((r) => writeStream.once('drain', r));
-        }
-        if (totalBytes > 0) {
-          const pct = Math.min(74, 8 + Math.round((receivedBytes / totalBytes) * 66));
-          onProgress(pct);
-        }
-      }
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('mpegurl') || contentType.includes('x-mpegurl')) {
+      try { await res.body.cancel(); } catch {}
+      return await downloadHlsToTemp(trackId, streamUrl, reqHeaders, controller, onProgress);
     }
 
-    await new Promise<void>((resolve, reject) => {
-      writeStream.end(() => resolve());
-      writeStream.on('error', reject);
-    });
+    const tempRaw = path.join(
+      os.tmpdir(),
+      `otofy-raw-${Date.now()}-${Math.random().toString(36).slice(2)}.audio`
+    );
+    const writeStream = fs.createWriteStream(tempRaw);
 
-    return tempRaw;
-  } catch (err) {
     try {
-      writeStream.destroy();
-    } catch {}
-    try {
-      if (fs.existsSync(tempRaw)) fs.unlinkSync(tempRaw);
-    } catch {}
-    throw err;
+      const totalBytes = Number(res.headers.get('content-length')) || 0;
+      let receivedBytes = 0;
+      const reader = res.body.getReader();
+
+      while (true) {
+        if (cancelledTracks.has(trackId)) {
+          throw new Error('DOWNLOAD_CANCELLED');
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          receivedBytes += value.length;
+          if (!writeStream.write(Buffer.from(value))) {
+            await new Promise<void>((r) => writeStream.once('drain', r));
+          }
+          if (totalBytes > 0) {
+            const pct = Math.min(74, 8 + Math.round((receivedBytes / totalBytes) * 66));
+            onProgress(pct);
+          }
+        }
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        writeStream.end(() => resolve());
+        writeStream.on('error', reject);
+      });
+
+      return tempRaw;
+    } catch (err) {
+      try { writeStream.destroy(); } catch {}
+      try { if (fs.existsSync(tempRaw)) fs.unlinkSync(tempRaw); } catch {}
+      throw err;
+    }
   } finally {
     activeDownloadAborts.delete(trackId);
   }
@@ -316,13 +420,15 @@ export async function downloadTrack(
     artworkTempPath = await downloadArtworkToTemp(track.artworkUrl);
   }
 
-  // For YouTube googlevideo streams: fetch through Electron's net.fetch (same proxy/VPN/IPv4 stack
-  // and client-matched User-Agent) into a local temp file, then let ffmpeg convert locally.
+  // Fetch ALL HTTP(S) audio streams (YouTube, SoundCloud progressive, SoundCloud HLS .m3u8)
+  // through Electron's net.fetch into a local temp file before handing off to ffmpeg.
+  // This avoids SIGSEGV in the bundled static Linux ffmpeg during glibc DNS/TLS lookups
+  // and ensures VPN/proxy routing matches playback on every OS.
   let rawAudioTempPath: string | null = null;
-  const isGoogleVideo = track.source !== 'SC' && streamUrl.includes('googlevideo.com');
-  if (isGoogleVideo) {
+  const isHttpStream = /^https?:\/\//i.test(streamUrl);
+  if (isHttpStream) {
     try {
-      rawAudioTempPath = await downloadGoogleVideoToTemp(trackId, streamUrl, (pct) => {
+      rawAudioTempPath = await downloadStreamToTemp(trackId, streamUrl, (pct) => {
         onProgress(pct, 'downloading');
       });
     } catch (dlErr: any) {
@@ -334,19 +440,26 @@ export async function downloadTrack(
         }
         throw new Error('DOWNLOAD_CANCELLED');
       }
-      // Retry once with fresh YT resolution (invalidates cached 403 URL)
-      ytResolver.invalidateStreamCache(cleanId);
-      const retryRes = await ytResolver.resolve(cleanId, track.title, track.artist);
-      if (!retryRes?.url) {
+      if (track.source !== 'SC') {
+        // Retry once with fresh YT resolution (invalidates cached 403 URL)
+        ytResolver.invalidateStreamCache(cleanId);
+        const retryRes = await ytResolver.resolve(cleanId, track.title, track.artist);
+        if (!retryRes?.url) {
+          if (artworkTempPath && fs.existsSync(artworkTempPath)) {
+            try { fs.unlinkSync(artworkTempPath); } catch {}
+          }
+          throw dlErr;
+        }
+        streamUrl = retryRes.url;
+        rawAudioTempPath = await downloadStreamToTemp(trackId, streamUrl, (pct) => {
+          onProgress(pct, 'downloading');
+        });
+      } else {
         if (artworkTempPath && fs.existsSync(artworkTempPath)) {
           try { fs.unlinkSync(artworkTempPath); } catch {}
         }
         throw dlErr;
       }
-      streamUrl = retryRes.url;
-      rawAudioTempPath = await downloadGoogleVideoToTemp(trackId, streamUrl, (pct) => {
-        onProgress(pct, 'downloading');
-      });
     }
     onProgress(76, 'downloading');
   }
