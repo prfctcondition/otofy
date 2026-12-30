@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { usePlayerStore, parseDurationToSeconds } from '../store/playerStore';
 import { useCloudAccountStore } from '../store/cloudAccountStore';
+import { useConnectStore } from '../store/connectStore';
 import { useTranslation } from '../i18n';
 import { audioEngine } from '../audio/AudioEngine';
 import {
@@ -25,6 +26,14 @@ export function formatPlaybackTime(secs: number): string {
 export const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = ({ variant = 'dock' }) => {
   const { t } = useTranslation();
   const isLtGuest = useCloudAccountStore((s) => s.ltRole === 'guest');
+  const connectSnapshot = useConnectStore((s) => s.snapshot);
+  const sendConnectCommand = useConnectStore((s) => s.sendCommand);
+  const remoteDevice =
+    connectSnapshot && connectSnapshot.activeDeviceId !== connectSnapshot.localDeviceId
+      ? connectSnapshot.devices.find((d) => d.deviceId === connectSnapshot.activeDeviceId) || null
+      : null;
+  const remoteState = remoteDevice?.state || null;
+  const isRemoteActive = Boolean(remoteDevice && remoteState);
   const {
     trackId,
     durationSec,
@@ -45,8 +54,9 @@ export const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = ({ varian
     }))
   );
 
-  const safeDuration =
-    Number.isFinite(duration) && duration > 0
+  const safeDuration = isRemoteActive
+    ? Math.max(0, remoteState?.durationSec || remoteState?.track?.durationSec || 0)
+    : Number.isFinite(duration) && duration > 0
       ? duration
       : durationSec || (durationStr ? parseDurationToSeconds(durationStr) : 0) || 0;
 
@@ -100,14 +110,21 @@ export const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = ({ varian
     return () => ro.disconnect();
   }, []);
 
+  // Sync remote device progress when controlling Phone from Desktop
+  useEffect(() => {
+    if (!isRemoteActive || !remoteState || isSeekingRef.current) return;
+    applyDomProgress(remoteState.positionSec || 0, safeDurationRef.current, true);
+  }, [isRemoteActive, remoteState?.positionSec, remoteState?.updatedAtMs, remoteState?.track?.id]);
+
   // Reset display immediately on track or duration change
   useEffect(() => {
+    if (isRemoteActive) return;
     lastRatioRef.current = -1;
     lastSecRef.current = -1;
     if (!isSeekingRef.current) {
       applyDomProgress(audioEngine.currentTime || 0, safeDuration, true);
     }
-  }, [trackId, safeDuration]);
+  }, [trackId, safeDuration, isRemoteActive]);
 
   // Update when paused via external seek or track reset without triggering React re-renders
   useEffect(() => {
@@ -215,7 +232,11 @@ export const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = ({ varian
     isSeekingRef.current = false;
     setIsSeeking(false);
     if (!isLtGuest && dur > 0 && Number.isFinite(targetTime)) {
-      seek(targetTime);
+      if (isRemoteActive) {
+        void sendConnectCommand({ action: 'seek', positionSec: targetTime });
+      } else {
+        seek(targetTime);
+      }
       applyDomProgress(targetTime, dur);
     }
   };

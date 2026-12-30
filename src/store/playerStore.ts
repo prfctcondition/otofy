@@ -236,8 +236,11 @@ const consumeNextShuffleQueueIndex = (queueLen: number, curIdx: number): number 
   return getNextShuffleQueueIndex(queueLen, curIdx);
 };
 
+let shuffleForwardStack: Track[] = [];
+
 const resetShuffleHistory = (startingIndex?: number) => {
   plannedNextShuffleIndex = null;
+  shuffleForwardStack = [];
   shufflePlayedIndices = typeof startingIndex === 'number' && startingIndex >= 0 ? [startingIndex] : [];
 };
 
@@ -1963,6 +1966,18 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
       return;
     }
 
+    // If user stepped back in Shuffle mode via prevTrack, step forward through the exact same tracks first
+    if (isShuffle && !wasPriorityQueued && shuffleForwardStack.length > 0) {
+      const forwardTrack = shuffleForwardStack.pop()!;
+      const fIdx = workingQueue.findIndex((t) => t.id === forwardTrack.id);
+      if (fIdx !== -1) {
+        await get().jumpToQueueIndex(fIdx);
+      } else {
+        await get().playTrack(forwardTrack, undefined, undefined, true);
+      }
+      return;
+    }
+
     const isAtEnd = isShuffle
       ? shufflePlayedIndices.length >= workingQueue.length
       : anchorIdx >= workingQueue.length - 1;
@@ -2043,6 +2058,11 @@ export const usePlayerStore = create<PlayerState & PlayerActions>()((set, get) =
 
     // In Shuffle mode (or at index 0 with history): return through playback history
     if ((isShuffle || queueIndex <= 0) && playbackHistory.length > 0) {
+      const currentActive = get().activeTrack;
+      if (isShuffle && currentActive) {
+        shuffleForwardStack.push(currentActive);
+        if (shuffleForwardStack.length > 50) shuffleForwardStack.shift();
+      }
       const nextHistory = [...playbackHistory];
       const previousTrack = nextHistory.pop()!;
       set({ playbackHistory: nextHistory });

@@ -36,6 +36,7 @@ import { useContextMenuStore } from '../store/contextMenuStore';
 import { useCloudAccountStore } from '../store/cloudAccountStore';
 import { ListenTogetherBarWidget } from './ListenTogetherBarWidget';
 import { ConnectDevicesButton } from './ConnectDevicesButton';
+import { useConnectStore } from '../store/connectStore';
 import { useTranslation } from '../i18n';
 
 interface DockPlayerBarProps {
@@ -122,6 +123,79 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
   const openDownloadedFile = useDownloadStore((s) => s.openDownloadedFile);
   const checkStatus = useDownloadStore((s) => s.checkStatus);
   const isLtGuest = useCloudAccountStore((s) => s.ltRole === 'guest');
+  const connectSnapshot = useConnectStore((s) => s.snapshot);
+  const sendConnectCommand = useConnectStore((s) => s.sendCommand);
+
+  const remoteDevice =
+    connectSnapshot && connectSnapshot.activeDeviceId !== connectSnapshot.localDeviceId
+      ? connectSnapshot.devices.find((d) => d.deviceId === connectSnapshot.activeDeviceId) || null
+      : null;
+  const remoteState = remoteDevice?.state || null;
+  const isRemoteActive = Boolean(remoteDevice);
+
+  const displayTrack = isRemoteActive && remoteState?.track
+    ? {
+        id: remoteState.track.id,
+        number: 1,
+        title: remoteState.track.title,
+        artist: remoteState.track.artist,
+        artists: remoteState.track.artists,
+        album: remoteState.track.album || '',
+        duration: '',
+        durationSec: remoteState.track.durationSec || 0,
+        dateAdded: '',
+        source: remoteState.track.source === 'SC' ? ('SC' as const) : ('YT' as const),
+        sourceLabel: remoteState.track.source === 'SC' ? 'SoundCloud' : 'YouTube Music',
+        iconName: 'music',
+        gradientFrom: '#142347',
+        gradientTo: '#020617',
+        isLiked: false,
+        artworkUrl: remoteState.track.artworkUrl,
+        sourceId: remoteState.track.sourceId,
+      }
+    : activeTrack;
+
+  const displayIsPlaying = isRemoteActive ? Boolean(remoteState?.isPlaying) : isPlaying;
+  const displayIsBuffering = isRemoteActive ? false : isBuffering;
+  const displayIsShuffle = isRemoteActive ? Boolean(remoteState?.isShuffle) : isShuffle;
+  const displayRepeatMode = isRemoteActive ? (remoteState?.repeatMode || 'off') : repeatMode;
+
+  const handleTogglePlay = () => {
+    if (isRemoteActive) {
+      void sendConnectCommand({ action: 'toggle' });
+    } else {
+      void togglePlay();
+    }
+  };
+  const handleNextTrack = () => {
+    if (isRemoteActive) {
+      void sendConnectCommand({ action: 'next' });
+    } else {
+      void nextTrack();
+    }
+  };
+  const handlePrevTrack = () => {
+    if (isRemoteActive) {
+      void sendConnectCommand({ action: 'prev' });
+    } else {
+      void prevTrack();
+    }
+  };
+  const handleToggleShuffle = () => {
+    if (isRemoteActive) {
+      void sendConnectCommand({ action: 'shuffle', enabled: !displayIsShuffle });
+    } else {
+      toggleShuffle();
+    }
+  };
+  const handleCycleRepeat = () => {
+    if (isRemoteActive) {
+      const nextMode = displayRepeatMode === 'off' ? 'all' : displayRepeatMode === 'all' ? 'one' : 'off';
+      void sendConnectCommand({ action: 'repeat', mode: nextMode });
+    } else {
+      cycleRepeat();
+    }
+  };
 
   useEffect(() => {
     if (activeTrack) {
@@ -129,7 +203,7 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
     }
   }, [activeTrack?.id, checkStatus]);
 
-  if (!activeTrack) {
+  if (!displayTrack) {
     return (
       <footer
         id="dock-player-bar"
@@ -161,7 +235,7 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
     );
   }
 
-  const isLiked = activeTrack.isLiked || false;
+  const isLiked = (!isRemoteActive && activeTrack?.isLiked) || false;
 
   const updateVolumeFromPointer = (clientX: number) => {
     if (!volumeSliderRef.current) return;
@@ -197,6 +271,7 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
     >
       <div
         onContextMenu={(e) => {
+          if (isRemoteActive || !activeTrack) return;
           e.preventDefault();
           useContextMenuStore.getState().openTrackMenu(activeTrack, e.clientX, e.clientY);
         }}
@@ -206,28 +281,28 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            if (activeTrack.artworkUrl) {
+            if (displayTrack.artworkUrl) {
               setIsCoverPreviewOpen(true);
             }
           }}
           onContextMenu={(e) => {
-            if (!activeTrack.artworkUrl) return;
+            if (!displayTrack.artworkUrl) return;
             e.preventDefault();
             e.stopPropagation();
             setCoverMenu({ open: true, x: e.clientX, y: e.clientY });
           }}
-          title={activeTrack.artworkUrl ? activeTrack.title : undefined}
+          title={displayTrack.artworkUrl ? displayTrack.title : undefined}
           className={`relative group shrink-0 rounded-lg p-0.5 bg-white/70 dark:bg-white/10 border border-white dark:border-white/10 shadow-sm transition-transform ${
-            activeTrack.artworkUrl ? 'cursor-pointer hover:scale-[1.04] active:scale-95' : 'cursor-default'
+            displayTrack.artworkUrl ? 'cursor-pointer hover:scale-[1.04] active:scale-95' : 'cursor-default'
           }`}
         >
           <PlaceholderArtwork
-            icon={activeTrack.iconName}
-            imageUrl={activeTrack.artworkUrl}
-            source={activeTrack.source}
-            sourceId={activeTrack.sourceId}
-            gradientFrom={activeTrack.gradientFrom}
-            gradientTo={activeTrack.gradientTo}
+            icon={displayTrack.iconName}
+            imageUrl={displayTrack.artworkUrl}
+            source={displayTrack.source}
+            sourceId={displayTrack.sourceId}
+            gradientFrom={displayTrack.gradientFrom}
+            gradientTo={displayTrack.gradientTo}
             size={52}
             rounded="rounded-md"
           />
@@ -237,22 +312,27 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
           <div className="flex items-center gap-1.5 min-w-0">
             <span
               className="text-sm font-semibold text-[#142347] dark:text-white truncate hover:underline cursor-pointer"
-              title={activeTrack.title}
+              title={displayTrack.title}
             >
-              {activeTrack.title}
+              {displayTrack.title}
             </span>
-            {playbackError && (
+            {isRemoteActive && remoteDevice && (
+              <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold truncate max-w-[110px]">
+                {remoteDevice.name}
+              </span>
+            )}
+            {!isRemoteActive && playbackError && (
               <span title={`Error: ${playbackError}`} className="shrink-0 text-rose-500">
                 <AlertCircle size={14} />
               </span>
             )}
           </div>
           <ArtistLinks
-            artist={activeTrack.artist}
-            artists={activeTrack.artists}
-            source={activeTrack.source === 'SC' ? 'SC' : 'YT'}
-            browseId={activeTrack.artistBrowseId}
-            artistBrowseIds={activeTrack.artistBrowseIds}
+            artist={displayTrack.artist}
+            artists={displayTrack.artists}
+            source={displayTrack.source === 'SC' ? 'SC' : 'YT'}
+            browseId={!isRemoteActive ? activeTrack?.artistBrowseId : undefined}
+            artistBrowseIds={!isRemoteActive ? activeTrack?.artistBrowseIds : undefined}
             onSelectArtist={onSelectArtist}
             className="text-xs text-[#64748B] dark:text-white/80 truncate mt-0.5 inline-block max-w-[200px] sm:max-w-[280px]"
             artistClassName="cursor-pointer hover:underline hover:text-[#142347] dark:hover:text-white transition-colors"
@@ -260,21 +340,23 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
         </div>
 
         <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
-          <button
-            id="player-like-btn"
-            onClick={() => toggleLike(activeTrack.id, activeTrack)}
-            className={`p-1.5 rounded-full transition-all active:scale-125 shrink-0 ${
-              isLiked
-                ? 'text-rose-500 hover:text-rose-600'
-                : 'text-[#64748B] dark:text-white/70 hover:text-[#142347] dark:hover:text-white'
-            }`}
-            title={isLiked ? t.player.unlike : t.player.like}
-          >
-            <Heart size={18} fill={isLiked ? 'currentColor' : 'none'} />
-          </button>
+          {!isRemoteActive && activeTrack && (
+            <button
+              id="player-like-btn"
+              onClick={() => toggleLike(activeTrack.id, activeTrack)}
+              className={`p-1.5 rounded-full transition-all active:scale-125 shrink-0 ${
+                isLiked
+                  ? 'text-rose-500 hover:text-rose-600'
+                  : 'text-[#64748B] dark:text-white/70 hover:text-[#142347] dark:hover:text-white'
+              }`}
+              title={isLiked ? t.player.unlike : t.player.like}
+            >
+              <Heart size={18} fill={isLiked ? 'currentColor' : 'none'} />
+            </button>
+          )}
 
           {/* Background download button */}
-          {dlStatus.status === 'downloading' ? (
+          {!isRemoteActive && activeTrack && (dlStatus.status === 'downloading' ? (
             <div
               className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/[0.06] dark:bg-white/[0.12] text-[11px] font-semibold text-[#142347] dark:text-white shrink-0"
               title={`Downloading... ${Math.round(dlStatus.progress)}%`}
@@ -304,7 +386,7 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
             >
               <Download size={18} />
             </button>
-          )}
+          ))}
         </div>
       </div>
 
@@ -313,27 +395,27 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
         <div className="flex items-center gap-3 sm:gap-5 shrink-0">
           <button
             id="player-shuffle-btn"
-            onClick={isLtGuest ? undefined : toggleShuffle}
+            onClick={isLtGuest ? undefined : handleToggleShuffle}
             disabled={isLtGuest}
             aria-disabled={isLtGuest}
             className={`relative flex flex-col items-center justify-center p-1 rounded-md transition-all outline-none focus:outline-none focus-visible:outline-none ${
               isLtGuest
                 ? 'text-[#94A3B8]/50 dark:text-white/25 cursor-not-allowed'
-                : isShuffle
+                : displayIsShuffle
                 ? 'text-[#142347] [filter:drop-shadow(0_1px_3px_rgba(20, 35, 71,0.3))] dark:text-white dark:[filter:drop-shadow(0_0_8px_rgba(255,255,255,0.95))_drop-shadow(0_0_14px_rgba(255,255,255,0.6))] font-bold cursor-pointer'
                 : 'text-[#94A3B8] hover:text-[#142347] dark:text-white/40 dark:hover:text-white/80 cursor-pointer'
             }`}
-            title={isLtGuest ? t.player.ltGuestLocked : isShuffle ? t.player.shuffleOn : t.player.shuffleOff}
+            title={isLtGuest ? t.player.ltGuestLocked : displayIsShuffle ? t.player.shuffleOn : t.player.shuffleOff}
           >
             <Shuffle size={16} />
-            {isShuffle && !isLtGuest && (
+            {displayIsShuffle && !isLtGuest && (
               <span className="absolute -bottom-1 w-1 h-1 rounded-full bg-[#142347] dark:bg-white dark:shadow-[0_0_8px_#ffffff]" />
             )}
           </button>
 
           <button
             id="player-prev-btn"
-            onClick={isLtGuest ? undefined : prevTrack}
+            onClick={isLtGuest ? undefined : handlePrevTrack}
             disabled={isLtGuest}
             aria-disabled={isLtGuest}
             className={`transition-all outline-none focus:outline-none focus-visible:outline-none ${
@@ -348,8 +430,8 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
 
           <button
             id="player-play-toggle-btn"
-            onClick={isLtGuest ? undefined : togglePlay}
-            disabled={isBuffering || isLtGuest}
+            onClick={isLtGuest ? undefined : handleTogglePlay}
+            disabled={displayIsBuffering || isLtGuest}
             aria-disabled={isLtGuest}
             className={`w-10 h-10 rounded-full flex items-center justify-center border-0 shadow-none transition-all outline-none focus:outline-none focus-visible:outline-none ${
               isLtGuest
@@ -359,16 +441,16 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
             title={
               isLtGuest
                 ? t.player.ltGuestLocked
-                : isBuffering
+                : displayIsBuffering
                 ? t.player.loadingAudio
-                : isPlaying
+                : displayIsPlaying
                 ? t.player.pause
                 : t.player.play
             }
           >
-            {isBuffering ? (
+            {displayIsBuffering ? (
               <Loader2 size={18} className="animate-spin text-current" />
-            ) : isPlaying ? (
+            ) : displayIsPlaying ? (
               <Pause size={18} fill="currentColor" className="text-current" />
             ) : (
               <Play size={18} fill="currentColor" className="ml-0.5 text-current" />
@@ -377,7 +459,7 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
 
           <button
             id="player-next-btn"
-            onClick={isLtGuest ? undefined : nextTrack}
+            onClick={isLtGuest ? undefined : handleNextTrack}
             disabled={isLtGuest}
             aria-disabled={isLtGuest}
             className={`transition-all outline-none focus:outline-none focus-visible:outline-none ${
@@ -392,28 +474,28 @@ export const DockPlayerBar: React.FC<DockPlayerBarProps> = ({ onSelectArtist }) 
 
           <button
             id="player-repeat-btn"
-            onClick={isLtGuest ? undefined : cycleRepeat}
+            onClick={isLtGuest ? undefined : handleCycleRepeat}
             disabled={isLtGuest}
             aria-disabled={isLtGuest}
             className={`relative flex flex-col items-center justify-center p-1 rounded-md transition-all outline-none focus:outline-none focus-visible:outline-none ${
               isLtGuest
                 ? 'text-[#94A3B8]/50 dark:text-white/25 cursor-not-allowed'
-                : repeatMode !== 'off'
+                : displayRepeatMode !== 'off'
                 ? 'text-[#142347] [filter:drop-shadow(0_1px_3px_rgba(20, 35, 71,0.3))] dark:text-white dark:[filter:drop-shadow(0_0_8px_rgba(255,255,255,0.95))_drop-shadow(0_0_14px_rgba(255,255,255,0.6))] font-bold cursor-pointer'
                 : 'text-[#94A3B8] hover:text-[#142347] dark:text-white/40 dark:hover:text-white/80 cursor-pointer'
             }`}
             title={
               isLtGuest
                 ? t.player.ltGuestLocked
-                : repeatMode === 'off'
+                : displayRepeatMode === 'off'
                 ? t.player.repeatOff
-                : repeatMode === 'all'
+                : displayRepeatMode === 'all'
                 ? t.player.repeatAll
                 : t.player.repeatOne
             }
           >
-            {repeatMode === 'one' ? <Repeat1 size={16} /> : <Repeat size={16} />}
-            {repeatMode !== 'off' && !isLtGuest && (
+            {displayRepeatMode === 'one' ? <Repeat1 size={16} /> : <Repeat size={16} />}
+            {displayRepeatMode !== 'off' && !isLtGuest && (
               <span className="absolute -bottom-1 w-1 h-1 rounded-full bg-[#142347] dark:bg-white dark:shadow-[0_0_8px_#ffffff]" />
             )}
           </button>

@@ -12,7 +12,7 @@ import { app } from 'electron';
 
 export const LAN_CONNECT_DEFAULT_PORT = 49217;
 export const LAN_CONNECT_DISCOVERY_PORT = 49218;
-const WS_MAGIC_GUID = '258EAFA5-E914-47DA-95AB-C5CA0B11DC85';
+const WS_MAGIC_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_JSON_BODY_BYTES = 256 * 1024;
 const MAX_WS_PAYLOAD_BYTES = 512 * 1024;
 
@@ -852,7 +852,8 @@ class LanConnectService {
         'Upgrade: websocket',
         'Connection: Upgrade',
         `Sec-WebSocket-Accept: ${accept}`,
-        '\r\n',
+        '',
+        '',
       ].join('\r\n')
     );
 
@@ -894,6 +895,7 @@ class LanConnectService {
     this.emitStatusAndBroadcast();
 
     socket.on('data', (chunk: Buffer) => this.handleWsData(client, chunk));
+    socket.on('end', () => this.handleWsClose(client));
     socket.on('close', () => this.handleWsClose(client));
     socket.on('error', () => this.handleWsClose(client));
   }
@@ -1005,6 +1007,24 @@ class LanConnectService {
 
     if (msg.type === 'connect:transfer' && typeof msg.toDeviceId === 'string') {
       this.transferPlayback(msg.toDeviceId);
+      return;
+    }
+
+    if (msg.type === 'connect:claim_active') {
+      if (this.activeDeviceId !== client.deviceId) {
+        if (this.activeDeviceId === this.localDeviceId) {
+          this.onLocalCommand?.({ action: 'pause' });
+        } else {
+          const prev = this.wsClients.get(this.activeDeviceId);
+          if (prev && !prev.closed && prev.socket.writable) {
+            try {
+              prev.socket.write(encodeWsTextFrame(JSON.stringify({ type: 'connect:command', action: 'pause' })));
+            } catch {}
+          }
+        }
+        this.activeDeviceId = client.deviceId;
+        this.emitStatusAndBroadcast();
+      }
     }
   }
 

@@ -31,6 +31,10 @@
       <strong>Download for Linux (.AppImage / .deb / .rpm / .pacman)</strong>
     </a>
     &nbsp;·&nbsp;
+    <a href="https://github.com/prfctcondition/otofy-mobile/releases/latest">
+      <strong>Download for Android (.apk)</strong>
+    </a>
+    &nbsp;·&nbsp;
     <a href="#building-from-source">Build from source</a>
     &nbsp;·&nbsp;
     <a href="https://github.com/prfctcondition/otofy/releases">Changelog</a>
@@ -60,7 +64,7 @@ Otofy combines streaming from **YouTube Music** and **SoundCloud** with a fast l
 - **Dual-Source Streaming**: Search YouTube Music and SoundCloud together or filter by source, with `ALL | CLEAN | RAW` search modes, right-click track context menus, inline playlist Play/Pause, and direct URL resolution.
 - **My Wave, Weekly Genre Picks & 45+ Scenes**: Personalized stream (`Remix` / `Tune`), **Weekly Picks for You** (curated mixes generated from your favorite genres that quietly refresh every 7 days across all 8 languages), **Discover Weekly**, **Trending**, and a **Moods & Genres** explorer covering 45+ subgenres.
 - **Instant Library & Playlist Import**: Import your **Spotify** playlists & Liked Songs (preserving original `Date Added` timestamps) with silent background stream matching and a compact progress widget in the top bar; connect **YouTube** via official system-browser Google OAuth 2.0 PKCE or **SoundCloud**; or paste any public playlist link.
-- **Optional Otofy Cloud & Listen Together**: Sync playlists, likes, original dates, and cropped WebP profile avatars across devices, or host real-time **Listen Together** rooms with join approval and synchronized playback.
+- **Optional Otofy Cloud, Otofy Connect & Listen Together**: Sync playlists, likes, original dates, and cropped WebP profile avatars across devices; control playback bidirectionally and hand off audio seamlessly between Desktop and [Otofy Mobile](https://github.com/prfctcondition/otofy-mobile) over local Wi-Fi (**Otofy Connect**); or host real-time **Listen Together** rooms with join approval and synchronized playback.
 
 ### Offline & Local Library
 - **Batch Downloader**: Download albums or full playlists with bundled FFmpeg transcoding, parallel worker limits, and embedded ID3 tags + `500×500` cover art.
