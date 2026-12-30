@@ -366,6 +366,7 @@ class LanConnectService {
 
   private readonly localDeviceId = 'desktop-local';
   private activeDeviceId = 'desktop-local';
+  private activeEpoch = 1;
   private desktopState: ConnectPlaybackState = { ...DEFAULT_PLAYBACK_STATE };
   private wsClients = new Map<string, WsClient>();
   private deviceStates = new Map<string, ConnectPlaybackState>();
@@ -482,6 +483,7 @@ class LanConnectService {
       const payload = JSON.stringify({
         type: 'connect:state',
         activeDeviceId: snap.activeDeviceId,
+        activeEpoch: this.activeEpoch,
         devices: snap.devices,
         serverNowMs: Date.now(),
       });
@@ -601,12 +603,38 @@ class LanConnectService {
   }
 
   public updateDesktopState(partial: Partial<ConnectPlaybackState>): void {
+    const prevTrackId = this.desktopState.track?.id || '';
+    const prevPlaying = this.desktopState.isPlaying;
     this.desktopState = {
       ...this.desktopState,
       ...partial,
       updatedAtMs: Date.now(),
     };
+    // If Desktop starts playing a track while a remote device is active, pause all remote devices and claim active on Desktop
+    const nextTrackId = this.desktopState.track?.id || '';
+    if (
+      this.activeDeviceId !== this.localDeviceId &&
+      this.desktopState.isPlaying &&
+      (!prevPlaying || nextTrackId !== prevTrackId)
+    ) {
+      this.activeEpoch++;
+      this.pauseAllRemoteClients();
+      this.activeDeviceId = this.localDeviceId;
+    }
     this.emitStatusAndBroadcast();
+  }
+
+  private pauseAllRemoteClients(exceptDeviceId?: string): void {
+    const frame = encodeWsTextFrame(
+      JSON.stringify({ type: 'connect:command', action: 'pause', epoch: this.activeEpoch })
+    );
+    for (const client of this.wsClients.values()) {
+      if (client.closed || !client.socket.writable) continue;
+      if (exceptDeviceId && client.deviceId === exceptDeviceId) continue;
+      try {
+        client.socket.write(frame);
+      } catch {}
+    }
   }
 
   public dispatchCommand(cmd: ConnectCommandPayload): boolean {
@@ -650,17 +678,13 @@ class LanConnectService {
       return false;
     }
 
-    // Pause the previous active device
-    if (fromId === this.localDeviceId) {
+    this.activeEpoch++;
+
+    // Pause the previous active device AND every non-target device so two devices can NEVER play simultaneously
+    if (toDeviceId !== this.localDeviceId) {
       this.onLocalCommand?.({ action: 'pause' });
-    } else {
-      const fromClient = this.wsClients.get(fromId);
-      if (fromClient && !fromClient.closed && fromClient.socket.writable) {
-        try {
-          fromClient.socket.write(encodeWsTextFrame(JSON.stringify({ type: 'connect:command', action: 'pause' })));
-        } catch {}
-      }
     }
+    this.pauseAllRemoteClients(targetIsLocal ? undefined : toDeviceId);
 
     this.activeDeviceId = toDeviceId;
 
@@ -1012,16 +1036,9 @@ class LanConnectService {
 
     if (msg.type === 'connect:claim_active') {
       if (this.activeDeviceId !== client.deviceId) {
-        if (this.activeDeviceId === this.localDeviceId) {
-          this.onLocalCommand?.({ action: 'pause' });
-        } else {
-          const prev = this.wsClients.get(this.activeDeviceId);
-          if (prev && !prev.closed && prev.socket.writable) {
-            try {
-              prev.socket.write(encodeWsTextFrame(JSON.stringify({ type: 'connect:command', action: 'pause' })));
-            } catch {}
-          }
-        }
+        this.activeEpoch++;
+        this.onLocalCommand?.({ action: 'pause' });
+        this.pauseAllRemoteClients(client.deviceId);
         this.activeDeviceId = client.deviceId;
         this.emitStatusAndBroadcast();
       }

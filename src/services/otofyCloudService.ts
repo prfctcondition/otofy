@@ -545,11 +545,32 @@ export async function pullAndApplySyncDelta(
       await repo.putTracks(Array.from(trackByGlobalId.values()));
     }
 
+    // Anti-wipe guard: refuse accidental mass playlist deletion (>=75% of local playlists in a single delta when >=4 exist)
+    const localUserPlaylists = (await repo.getPlaylists()).filter(
+      (p) => !p.isDailyMix && !['pl-liked', 'pl-downloads', 'pl-cached', 'pl-history'].includes(p.id)
+    );
+    const localUserIds = new Set(localUserPlaylists.map((p) => p.id));
+    const incomingDeletes = playlists.filter((pl) => pl.deletedAt && pl.clientId && localUserIds.has(pl.clientId));
+    const blockMassDelete =
+      localUserPlaylists.length >= 4 &&
+      incomingDeletes.length >= Math.ceil(localUserPlaylists.length * 0.75);
+    if (blockMassDelete) {
+      console.warn(
+        `[OtofyCloud] Anti-wipe guard blocked mass deletion of ${incomingDeletes.length}/${localUserPlaylists.length} local playlists.`
+      );
+    }
+
     // Apply playlist metadata updates / deletions
     for (const pl of playlists) {
       if (!pl.clientId) continue;
       if (pl.deletedAt) {
-        if (pl.clientId !== 'pl-liked' && pl.clientId !== 'pl-downloads') {
+        if (
+          !blockMassDelete &&
+          pl.clientId !== 'pl-liked' &&
+          pl.clientId !== 'pl-downloads' &&
+          pl.clientId !== 'pl-cached' &&
+          pl.clientId !== 'pl-history'
+        ) {
           await repo.deletePlaylist(pl.clientId);
         }
         continue;

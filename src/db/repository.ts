@@ -662,6 +662,22 @@ export const repo = {
       ...(removedTrackIds !== undefined ? { removedTrackIds } : {}),
     });
 
+    if (toAdd.length > 0 && isSyncablePlaylistId(playlistId)) {
+      for (const entry of toAdd) {
+        const tr = incomingMap.get(entry.trackId);
+        if (!tr) continue;
+        const payload = toCloudTrackPayload(tr);
+        if (!payload) continue;
+        emitCloudSyncOp({
+          type: 'add_track',
+          playlistClientId: playlistId,
+          track: payload,
+          position: entry.position,
+          addedAt: Math.floor((entry.addedAt || now) / 1000),
+        });
+      }
+    }
+
     return toAdd.length;
   },
 
@@ -672,6 +688,8 @@ export const repo = {
    */
   async importPlaylistTracksBatch(playlistId: string, tracks: Track[]): Promise<void> {
     if (!tracks || tracks.length === 0) return;
+
+    const syncedAdds: Array<{ track: Track; position: number; addedAt: number }> = [];
 
     await db.transaction('rw', db.tracks, db.playlistTracks, db.playlists, async () => {
       await db.tracks.bulkPut(tracks.map(trackToDbTrack));
@@ -701,13 +719,15 @@ export const repo = {
 
       for (const track of tracks) {
         if (dedupeIndex.hasOrAdd(track)) continue;
+        const position = nextPosition++;
         toAdd.push({
           playlistId,
           trackId: track.id,
-          position: nextPosition++,
+          position,
           addedAt: now,
         });
         addedTracks.push(track);
+        syncedAdds.push({ track, position, addedAt: now });
       }
 
       if (toAdd.length > 0) {
@@ -741,6 +761,21 @@ export const repo = {
         updatedAt: now,
       });
     });
+
+    // Push imported tracks to Otofy Cloud so link-imported playlists (Spotify / YT / SC / .oto) never appear empty on other devices
+    if (syncedAdds.length > 0 && isSyncablePlaylistId(playlistId)) {
+      for (const item of syncedAdds) {
+        const payload = toCloudTrackPayload(item.track);
+        if (!payload) continue;
+        emitCloudSyncOp({
+          type: 'add_track',
+          playlistClientId: playlistId,
+          track: payload,
+          position: item.position,
+          addedAt: Math.floor(item.addedAt / 1000),
+        });
+      }
+    }
   },
 
   async reorderPlaylistTracks(playlistId: string, orderedTrackIds: string[]): Promise<void> {

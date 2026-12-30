@@ -149,9 +149,20 @@ export const useConnectStore = create<ConnectStoreState>((set) => ({
       }
     });
 
+    let transferredAwayUntil = 0;
+
     const unsubStatus = window.electronAPI.onConnectStatusChanged?.((snap: ConnectStatusSnapshot) => {
       if (!disposed && snap) {
         set({ snapshot: snap, initialized: true });
+        // Enforce single-active-device invariant: if a remote device is active, ensure Desktop is paused
+        if (snap.activeDeviceId && snap.activeDeviceId !== snap.localDeviceId) {
+          transferredAwayUntil = Date.now() + 2500;
+          void import('./playerStore').then(({ usePlayerStore }) => {
+            if (usePlayerStore.getState().isPlaying) {
+              usePlayerStore.getState().pause();
+            }
+          });
+        }
       }
     });
 
@@ -211,6 +222,12 @@ export const useConnectStore = create<ConnectStoreState>((set) => ({
               ? cmd.queue.map((q, idx) => connectSummaryToTrack(q, idx))
               : [track];
             await ps.playTrack(track, queue);
+            // Abort if active device switched away while this track was buffering
+            const latestSnap = useConnectStore.getState().snapshot;
+            if (latestSnap && latestSnap.activeDeviceId !== latestSnap.localDeviceId) {
+              usePlayerStore.getState().pause();
+              break;
+            }
             if (typeof cmd.positionSec === 'number' && cmd.positionSec > 1) {
               usePlayerStore.getState().seek(cmd.positionSec);
             }
@@ -242,6 +259,17 @@ export const useConnectStore = create<ConnectStoreState>((set) => ({
       if (disposed) return;
       const pushSnapshot = (force = false) => {
         const s = usePlayerStore.getState();
+        // During handoff cooldown to Phone, kill any late-finishing Desktop buffer instead of reclaiming active
+        const curSnap = useConnectStore.getState().snapshot;
+        if (
+          curSnap &&
+          curSnap.activeDeviceId !== curSnap.localDeviceId &&
+          s.isPlaying &&
+          Date.now() < transferredAwayUntil
+        ) {
+          s.pause();
+          return;
+        }
         const tid = s.activeTrack?.id || '';
         const now = Date.now();
         const structural =
